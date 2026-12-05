@@ -9,7 +9,10 @@ mod proxy;
 mod routing;
 mod service;
 #[cfg(windows)]
+mod startup;
+#[cfg(windows)]
 mod system_proxy;
+mod traffic;
 
 #[cfg(windows)]
 mod tray;

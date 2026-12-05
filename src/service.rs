@@ -1,14 +1,15 @@
 //! Own the upstream service on a dedicated runtime and report lifecycle events to the UI.
 
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use shadowsocks_service::{config::Config, local::Server};
+use shadowsocks_service::{config::Config, local::Server, net::FlowStat};
 use tokio::sync::oneshot;
 
 pub enum Event {
-    Ready,
+    Ready(Arc<FlowStat>),
     Finished(Result<(), String>),
 }
 
@@ -60,7 +61,8 @@ impl Worker {
                             .map(crate::system_proxy::Lease::acquire)
                             .transpose()?;
 
-                        if sender.send(Event::Ready).is_err() {
+                        let flow = server.server_balancer().context().flow_stat();
+                        if sender.send(Event::Ready(flow)).is_err() {
                             return Ok(());
                         }
 

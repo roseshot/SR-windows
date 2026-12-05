@@ -44,6 +44,12 @@ pub enum Message {
     #[cfg(windows)]
     SystemProxy(bool),
     #[cfg(windows)]
+    StartOnLogin(bool),
+    #[cfg(windows)]
+    StartMinimized(bool),
+    #[cfg(windows)]
+    StartProxyOnLogin(bool),
+    #[cfg(windows)]
     DefaultRoute(crate::routing::DefaultRoute),
     Start,
     Stop,
@@ -85,6 +91,13 @@ pub struct App {
     #[cfg(windows)]
     downloading: bool,
     worker: Option<Worker>,
+    traffic: crate::traffic::Traffic,
+    #[cfg(windows)]
+    login_registered: bool,
+    #[cfg(windows)]
+    recovery_failed: bool,
+    #[cfg(windows)]
+    startup_pending: bool,
     status: Status,
     notice: String,
     window: Option<window::Id>,
@@ -110,6 +123,15 @@ impl App {
         #[cfg(windows)]
         if let Err(error) = crate::system_proxy::recover() {
             app.notice = error;
+            app.recovery_failed = true;
+        }
+        #[cfg(windows)]
+        {
+            app.startup_pending = std::env::args_os().any(|arg| arg == "--startup");
+            match crate::startup::enabled() {
+                Ok(enabled) => app.login_registered = enabled,
+                Err(error) => app.notice = error,
+            }
         }
         app
     }
@@ -374,6 +396,26 @@ impl App {
                     .unwrap_or_else(|error| error);
             }
             #[cfg(windows)]
+            Message::StartOnLogin(enabled) if self.worker.is_none() => {
+                self.notice = match crate::startup::set_enabled(enabled) {
+                    Ok(()) => {
+                        self.login_registered = enabled;
+                        "Windows startup registration updated.".into()
+                    }
+                    Err(error) => error,
+                };
+            }
+            #[cfg(windows)]
+            Message::StartMinimized(enabled) if self.worker.is_none() => {
+                self.proxies.start_minimized = enabled;
+                self.changed("Startup window setting updated.");
+            }
+            #[cfg(windows)]
+            Message::StartProxyOnLogin(enabled) if self.worker.is_none() => {
+                self.proxies.start_proxy_on_login = enabled;
+                self.changed("Startup proxy setting updated.");
+            }
+            #[cfg(windows)]
             Message::SystemProxy(enabled) if self.worker.is_none() => {
                 self.proxies.system_proxy = enabled;
                 self.changed("System proxy setting updated.");
@@ -413,6 +455,19 @@ impl App {
                         Err(_) => {
                             self.notice = "Tray unavailable. Closing the window will quit.".into();
                         }
+                    }
+                }
+                #[cfg(windows)]
+                if std::mem::take(&mut self.startup_pending) {
+                    if self.proxies.start_proxy_on_login
+                        && self.auto_save
+                        && !self.recovery_failed
+                        && self.proxies.selected.is_some()
+                    {
+                        self.start_selected();
+                    }
+                    if self.proxies.start_minimized && self.has_tray() && !self.recovery_failed {
+                        return window::set_mode(id, window::Mode::Hidden);
                     }
                 }
             }
@@ -462,13 +517,15 @@ impl App {
     fn tick(&mut self) -> Task<Message> {
         while let Some(event) = self.worker.as_ref().and_then(Worker::poll) {
             match event {
-                Event::Ready if self.status == Status::Starting => {
+                Event::Ready(flow) if self.status == Status::Starting => {
+                    self.traffic.attach(flow);
                     self.status = Status::Running;
                     self.notice =
                         "Local listeners are ready. Remote connectivity is not verified.".into();
                 }
-                Event::Ready => {}
+                Event::Ready(_) => {}
                 Event::Finished(result) => {
+                    self.traffic.detach();
                     self.worker = None;
                     self.status = Status::Idle;
                     let stopped_cleanly = result.is_ok();
@@ -489,6 +546,8 @@ impl App {
                 }
             }
         }
+
+        self.traffic.sample();
 
         #[cfg(windows)]
         if let Some(action) = self.tray.as_ref().and_then(crate::tray::Tray::poll) {
@@ -663,9 +722,40 @@ impl App {
         #[cfg(not(windows))]
         let system_proxy = button("System proxy unavailable");
 
+        #[cfg(windows)]
+        let startup_controls = column![
+            text("Startup").size(22),
+            button(if self.login_registered {
+                "Disable launch on login"
+            } else {
+                "Launch on login"
+            })
+            .on_press_maybe(editable.then_some(Message::StartOnLogin(!self.login_registered))),
+            button(if self.proxies.start_minimized {
+                "Show window on login"
+            } else {
+                "Hide to tray on login"
+            })
+            .on_press_maybe(
+                editable.then_some(Message::StartMinimized(!self.proxies.start_minimized))
+            ),
+            button(if self.proxies.start_proxy_on_login {
+                "Do not start proxy on login"
+            } else {
+                "Start proxy on login"
+            })
+            .on_press_maybe(
+                editable.then_some(Message::StartProxyOnLogin(!self.proxies.start_proxy_on_login))
+            ),
+        ]
+        .spacing(8);
+        #[cfg(not(windows))]
+        let startup_controls = column![];
+
         let content = column![
             text("SR Windows").size(32),
             text(status).size(20),
+            text(self.traffic.summary()).size(14),
             row![start, stop, hide, button("Quit").on_press(Message::Quit)].spacing(8),
             text("Proxy list").size(22),
             proxy_rows,
@@ -701,6 +791,7 @@ impl App {
             ]
             .spacing(12),
             text("Listeners bind to 127.0.0.1 only."),
+            startup_controls,
             system_proxy,
             button("Open Windows proxy settings").on_press(Message::ProxySettings),
             text("Automatic system proxy is opt-in. Original Windows LAN settings are restored when the local service stops.").size(14),

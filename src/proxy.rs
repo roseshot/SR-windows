@@ -19,6 +19,10 @@ pub struct ProxyList {
     pub routing: crate::routing::Policy,
     #[cfg(windows)]
     pub system_proxy: bool,
+    #[cfg(windows)]
+    pub start_minimized: bool,
+    #[cfg(windows)]
+    pub start_proxy_on_login: bool,
 }
 
 impl Default for ProxyList {
@@ -32,6 +36,10 @@ impl Default for ProxyList {
             routing: crate::routing::Policy::default(),
             #[cfg(windows)]
             system_proxy: false,
+            #[cfg(windows)]
+            start_minimized: false,
+            #[cfg(windows)]
+            start_proxy_on_login: false,
         }
     }
 }

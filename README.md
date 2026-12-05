@@ -14,6 +14,8 @@ A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/sh
 - Multiple named proxies with stable IDs, editing, selection, duplication, removal, ordering, and batch SIP002 import.
 - A single portable TOML configuration with opt-in automatic saving.
 - Opt-in Windows LAN proxy management with ownership checks and crash recovery.
+- Live proxy transport byte totals and transfer rates.
+- Opt-in Windows logon registration, tray startup, and automatic proxy startup.
 - TCP connection timing, share URL export, HTTPS subscription import, and verified routing database downloads.
 - Credentials and share URLs are excluded from application debug output.
 
@@ -71,6 +73,8 @@ selected = 1
 socks_port = 1080
 http_port = 1081
 system_proxy = false
+start_minimized = false
+start_proxy_on_login = false
 
 [routing]
 enabled = false
@@ -101,6 +105,12 @@ Routing uses the native shadowsocks ACL, not V2Ray's ordered router. Explicit pr
 
 Automatic system proxy is disabled by default. Enable it before starting the local service. The current user's WinINet LAN proxy is changed only after local listeners are constructed, and the original flags and server are restored on shutdown. Existing bypass exclusions and the PAC URL are left unchanged; PAC and automatic detection are inactive while SR Windows owns the proxy. A global mutex prevents competing SR Windows instances from acquiring the same lease. A durable per-user registry recovery record (not application configuration) is flushed before modifying Windows settings. Restart SR Windows after an unexpected exit to recover the original settings, provided the current settings still match the values SR Windows applied. External changes are not overwritten. If recovery reports an error, inspect Windows proxy settings before continuing. This is not WinHTTP, VPN, TUN, or a system-wide kill switch.
 
+## Startup and traffic
+
+Use **Launch on login** to register the current executable with the current user's Windows Run key. The registration is an operating-system setting, not a second application configuration. A different executable copy's registration is not overwritten. If the executable is moved, disable the previous registration before moving it. **Hide to tray on login** and **Start proxy on login** are opt-in settings in config.toml and apply only to launches with the startup flag. Save the configuration before signing out. Automatic proxy startup is skipped after a recovery error or without a valid saved selection.
+
+The traffic display uses the upstream shared transport counters. It shows upload and download rates and per-worker cumulative bytes; switching nodes or starting a new worker resets the counters. These are transport-level values, not application payload, per-destination usage, or total system traffic.
+
 ## Node tools
 
 Use **TCP test** to measure the time to establish a direct TCP connection to a server, including DNS lookup. This does not authenticate the server or measure tunneled latency. **Copy URL** exports credentials to the clipboard. HTTPS subscription import accepts plain or Base64-encoded Shadowsocks URL lists; it appends nodes, does not synchronize existing subscriptions, and rejects a malformed batch without partial import. Stop the local service before importing subscriptions or updating resources.
@@ -116,6 +126,8 @@ Use **TCP test** to measure the time to establish a direct TCP connection to a s
 - src/routing.rs: protobuf geodata decoding and native ACL compilation.
 - src/downloads.rs: bounded HTTPS downloads, subscription decoding, and checksum verification.
 - src/system_proxy.rs: recoverable WinINet LAN proxy lease.
+- src/startup.rs: opt-in Windows logon registration.
+- src/traffic.rs: shared upstream traffic counters and rate sampling.
 
 The UI owns the active worker and allows edits only while it is stopped. A dedicated runtime isolates networking from the GUI, and shutdown disposes of the runtime before another worker can start. Local listeners are loopback-only by design.
 
@@ -134,7 +146,7 @@ Use English for source code, comments, documentation, and commit messages. Comme
 
 ## Scope
 
-This is the initial client implementation. It does not yet synchronize subscriptions, measure tunneled latency, provide traffic statistics, start on login, or support TUN. Those features require additional Windows integration and testing.
+This is the initial client implementation. It does not yet synchronize subscriptions, measure tunneled latency, or support TUN. Those features require additional Windows integration and testing.
 
 ## License
 

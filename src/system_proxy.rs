@@ -255,6 +255,7 @@ pub fn recover() -> Result<(), String> {
 
 pub struct Lease {
     _lock: Lock,
+    released: bool,
 }
 
 impl Lease {
@@ -290,10 +291,14 @@ impl Lease {
                 Err(restore) => format!("{error} Recovery: {restore}"),
             });
         }
-        Ok(Self { _lock: lock })
+        Ok(Self {
+            _lock: lock,
+            released: false,
+        })
     }
 
-    pub fn release(self) -> Result<(), String> {
+    pub fn release(mut self) -> Result<(), String> {
+        self.released = true;
         recover_locked()
     }
 }
@@ -301,7 +306,9 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         // Best effort on unwinding; a failed recovery leaves its durable record.
-        let _ = recover_locked();
+        if !self.released {
+            let _ = recover_locked();
+        }
     }
 }
 
