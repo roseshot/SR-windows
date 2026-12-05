@@ -120,7 +120,7 @@ public numeric candidate through the proxy without remote DNS. Invalid or empty
 answers fail rather than switching resolver. Explicit Proxy, unknown domains
 and IP-only destinations retain their original policy. DNS relay still selects
 a source by domain rule and does not authorize subsequent IP-only requests.
-GeoIP is not DNS authentication. The option defaults off, requires geoip.dat
+A validated CNAME chain participates in outbound splitting: any explicit Proxy alias takes precedence over CN membership, including across A/AAAA answers. A Direct alias does not override the enabled GeoIP gate or authorize an originally proxied domain to use Direct DNS. Adaptive direct candidate resolution also honors a Proxy alias by using the already resolved numeric proxy target. DNS relay records Proxy alias restrictions on reachable IPs, never authorizes direct from an IP hint. No new query is issued for an alias. GeoIP is not DNS authentication. The option defaults off, requires geoip.dat
 with a non-inverted CN category when routing is enabled, and does not change
 protocols or general IP ACL rules.
 

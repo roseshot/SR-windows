@@ -313,7 +313,7 @@ diff --git a/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs b/c
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
-@@ -0,0 +1,362 @@
+@@ -0,0 +1,415 @@
 +//! Resolve opt-in adaptive direct TCP destinations using only the selected local resolver.
 +//!
 +//! Responses are untrusted candidates, not authenticated DNS data. Never query the
@@ -348,7 +348,29 @@ new file mode 100644
 +const RETRY_SUPPRESSION: Duration = Duration::from_secs(3);
 +
 +type CacheKey = (String, SocketAddr);
-+type Answer = Result<Vec<IpAddr>, DnsFailure>;
++// Only a bounded decision bit is cached, not the alias names. ACL is immutable
++// within the SR Windows service generation.
++type Answer = Result<(Vec<IpAddr>, bool), DnsFailure>;
++
++pub(crate) struct ResolvedCandidates {
++    pub(crate) addresses: Vec<SocketAddr>,
++    pub(crate) proxy_alias: bool,
++}
++
++pub(crate) struct AnswerChain {
++    pub(crate) addresses: Vec<(IpAddr, u32)>,
++    aliases: Vec<Name>,
++}
++
++impl AnswerChain {
++    pub(crate) fn proxy_alias(&self, context: &ServiceContext) -> bool {
++        self.aliases.iter().any(|name| {
++            let ascii = name.to_ascii();
++            let host = ascii.trim_end_matches('.').to_ascii_lowercase();
++            context.explicit_proxy_rule(&Address::DomainNameAddress(host, 0)) == Some(true)
++        })
++    }
++}
 +type Slot = Arc<AsyncMutex<Option<Entry>>>;
 +
 +struct Entry {
@@ -400,7 +422,7 @@ new file mode 100644
 +        context: &ServiceContext,
 +        target: &Address,
 +        opts: &ConnectOpts,
-+    ) -> Result<Vec<SocketAddr>, DnsFailure> {
++    ) -> Result<ResolvedCandidates, DnsFailure> {
 +        let local = context.adaptive_router().and_then(|router| router.direct_dns_endpoint())
 +            .ok_or(DnsFailure::Unavailable)?;
 +        self.select_at(context, target, opts, local).await
@@ -412,7 +434,7 @@ new file mode 100644
 +        target: &Address,
 +        opts: &ConnectOpts,
 +        local: SocketAddr,
-+    ) -> Result<Vec<SocketAddr>, DnsFailure> {
++    ) -> Result<ResolvedCandidates, DnsFailure> {
 +        let Address::DomainNameAddress(host, port) = target else {
 +            return Err(DnsFailure::InvalidName);
 +        };
@@ -424,7 +446,7 @@ new file mode 100644
 +        let mut entry = tokio::time::timeout(LOOKUP_TIMEOUT + Duration::from_millis(200), slot.lock())
 +            .await.map_err(|_| DnsFailure::Busy)?;
 +        let now = Instant::now();
-+        let answer = if let Some(cached) = entry.as_ref().filter(|cached| cached.expires > now) {
++        let (answer, proxy_alias) = if let Some(cached) = entry.as_ref().filter(|cached| cached.expires > now) {
 +            cached.answer.clone()
 +        } else {
 +            let _permit = self.queries.try_acquire().map_err(|_| DnsFailure::Busy)?;
@@ -436,14 +458,17 @@ new file mode 100644
 +            let a = a.ok().flatten();
 +            let aaaa = aaaa.ok().flatten();
 +            let answered = a.is_some() || aaaa.is_some();
++            // A Proxy rule on either validated A/AAAA CNAME chain wins.
++            // Do not allow an inconsistent family to authorize direct access.
++            let proxy_alias = a.iter().chain(aaaa.iter()).any(|chain| chain.proxy_alias(context));
 +            let mut seen = HashSet::new();
 +            let mut ttl = MAX_TTL;
 +            let mut addresses = Vec::new();
 +            // Reject invalid and duplicate addresses before consuming either
 +            // family's quota. An invalid prefix of answers must not hide good candidates.
-+            for family in [a.unwrap_or_default(), aaaa.unwrap_or_default()] {
++            for family in [a, aaaa].into_iter().flatten() {
 +                let mut count = 0;
-+                for (ip, record_ttl) in family {
++                for (ip, record_ttl) in family.addresses {
 +                    if !public_candidate(ip) || !seen.insert(ip) {
 +                        continue;
 +                    }
@@ -462,7 +487,7 @@ new file mode 100644
 +                    DnsFailure::Unavailable
 +                })
 +            } else {
-+                Ok(addresses)
++                Ok((addresses, proxy_alias))
 +            };
 +            // Short retry suppression, not an authoritative NXDOMAIN cache.
 +            let lifetime = if answer.is_ok() { Duration::from_secs(ttl) } else { RETRY_SUPPRESSION };
@@ -483,7 +508,7 @@ new file mode 100644
 +        if context.context_ref().ipv6_first() {
 +            candidates.sort_by_key(|address| address.is_ipv4());
 +        }
-+        Ok(candidates)
++        Ok(ResolvedCandidates { addresses: candidates, proxy_alias })
 +    }
 +}
 +
@@ -493,7 +518,7 @@ new file mode 100644
 +    local: SocketAddr,
 +    name: &Name,
 +    record_type: RecordType,
-+) -> Option<Vec<(IpAddr, u32)>> {
++) -> Option<AnswerChain> {
 +    let mut query = Query::new();
 +    query.set_name(name.clone());
 +    query.set_query_class(DNSClass::IN);
@@ -507,10 +532,10 @@ new file mode 100644
 +        Arc::new(context.clone()), Address::SocketAddress(local), opts,
 +    ).await.ok()?;
 +    let answer = stream_query(&mut stream, &request).await.ok()?;
-+    answer_addresses(&answer, &query, request.metadata.id)
++    answer_chain(&answer, &query, request.metadata.id)
 +}
 +
-+pub(crate) fn answer_addresses(message: &Message, query: &Query, id: u16) -> Option<Vec<(IpAddr, u32)>> {
++pub(crate) fn answer_chain(message: &Message, query: &Query, id: u16) -> Option<AnswerChain> {
 +    if query.query_class() != DNSClass::IN
 +        || !matches!(query.query_type(), RecordType::A | RecordType::AAAA)
 +        || message.metadata.id != id
@@ -526,6 +551,7 @@ new file mode 100644
 +    let mut owner = query.name().clone();
 +    let mut visited = HashSet::new();
 +    let mut ttl = u32::MAX;
++    let mut aliases = Vec::new();
 +    for depth in 0..=16 {
 +        if !visited.insert(owner.clone()) { return None; }
 +        let mut next: Option<Name> = None;
@@ -556,13 +582,14 @@ new file mode 100644
 +        }
 +        if let Some(alias) = next {
 +            if has_address || depth == 16 { return None; }
++            aliases.push(alias.clone());
 +            owner = alias;
 +        } else {
 +            // Each returned TTL must also respect every traversed CNAME.
 +            for (_, record_ttl) in &mut addresses {
 +                *record_ttl = (*record_ttl).min(ttl);
 +            }
-+            return Some(addresses);
++            return Some(AnswerChain { addresses, aliases });
 +        }
 +    }
 +    None
@@ -601,7 +628,7 @@ new file mode 100644
 +        assert!(Arc::ptr_eq(&first, &second));
 +        let mut guard = first.lock().await;
 +        *guard = Some(Entry {
-+            answer: Ok(vec!["1.1.1.1".parse().unwrap()]),
++            answer: Ok((vec!["1.1.1.1".parse().unwrap()], false)),
 +            expires: Instant::now() + Duration::from_secs(60),
 +        });
 +        assert!(second.try_lock().is_err());
@@ -647,9 +674,10 @@ new file mode 100644
 +            ("final.invalid", 1, 60, vec![1, 2, 3, 4]),
 +        ]);
 +        let query = &message.queries[0];
-+        assert_eq!(answer_addresses(&message, query, 42),
-+            Some(vec![("1.2.3.4".parse().unwrap(), 8)]));
-+        assert!(answer_addresses(&message, query, 43).is_none());
++        let chain = answer_chain(&message, query, 42).unwrap();
++        assert_eq!(chain.addresses, vec![("1.2.3.4".parse().unwrap(), 8)]);
++        assert_eq!(chain.aliases.iter().map(Name::to_ascii).collect::<Vec<_>>(), vec!["alias.invalid.", "final.invalid."]);
++        assert!(answer_chain(&message, query, 43).is_none());
 +    }
 +
 +    #[test]
@@ -661,10 +689,35 @@ new file mode 100644
 +            vec![alias.clone(), ("target.invalid", 1, 30, vec![1, 2, 3, 4])],
 +        ] {
 +            let message = response(&records);
-+            assert!(answer_addresses(&message, &message.queries[0], 42).is_none());
++            assert!(answer_chain(&message, &message.queries[0], 42).is_none());
 +        }
 +        let message = response(&[alias]);
-+        assert_eq!(answer_addresses(&message, &message.queries[0], 42), Some(vec![]));
++        assert!(answer_chain(&message, &message.queries[0], 42).unwrap().addresses.is_empty());
++    }
++
++    #[test]
++    fn cname_acl_only_uses_validated_aliases_and_proxy_wins() {
++        let path = std::env::temp_dir().join(format!("ss-cname-acl-{}", std::process::id()));
++        std::fs::write(&path, "[bypass_all]\n[bypass_list]\n||direct.invalid\n[proxy_list]\n||proxy.invalid\n").unwrap();
++        let acl = Arc::new(crate::acl::AccessControl::load_from_file(&path).unwrap());
++        std::fs::remove_file(path).unwrap();
++        let mut context = ServiceContext::new();
++        context.set_acl(acl);
++        for (alias, expected) in [("direct.invalid", false), ("proxy.invalid", true), ("unknown.invalid", false)] {
++            let message = response(&[
++                ("target.invalid", 5, 30, wire_name(alias)),
++                (alias, 1, 30, vec![1, 2, 3, 4]),
++                ("unrelated.invalid", 5, 30, wire_name("proxy.invalid")),
++            ]);
++            let chain = answer_chain(&message, &message.queries[0], 42).unwrap();
++            assert_eq!(chain.proxy_alias(&context), expected);
++        }
++        let message = response(&[
++            ("target.invalid", 5, 30, wire_name("direct.invalid")),
++            ("direct.invalid", 5, 30, wire_name("proxy.invalid")),
++            ("proxy.invalid", 1, 30, vec![1, 2, 3, 4]),
++        ]);
++        assert!(answer_chain(&message, &message.queries[0], 42).unwrap().proxy_alias(&context));
 +    }
 +
 +    #[test]
@@ -1072,7 +1125,7 @@ diff --git a/crates/shadowsocks-service/src/local/context/extension.rs b/crates/
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/context/extension.rs
-@@ -0,0 +1,295 @@
+@@ -0,0 +1,320 @@
 +//! Instance-scoped routing extension. No state is allocated for the default path.
 +use std::{io, sync::Arc};
 +use shadowsocks::relay::socks5::Address;
@@ -1133,10 +1186,14 @@ new file mode 100644
 +        let result = async {
 +            let cache = extension.candidate_cache.as_ref().ok_or(adaptive::DnsFailure::Unavailable)?;
 +            let candidates = cache.select_at(self, addr, opts, endpoint).await?;
-+            let selected = candidates.iter().find(|candidate| router.explicit_direct_ip_bypassed(candidate.ip()));
++            let selected = if candidates.proxy_alias {
++                None
++            } else {
++                candidates.addresses.iter().find(|candidate| router.explicit_direct_ip_bypassed(candidate.ip()))
++            };
 +            let (direct, candidate) = match selected {
 +                Some(candidate) => (true, *candidate),
-+                None => (false, *candidates.first().ok_or(adaptive::DnsFailure::NoAnswer)?),
++                None => (false, *candidates.addresses.first().ok_or(adaptive::DnsFailure::NoAnswer)?),
 +            };
 +            Ok((direct, Address::SocketAddress(candidate)))
 +        }.await;
@@ -1223,13 +1280,14 @@ new file mode 100644
 +        let Some(extension) = &self.extension else { return; };
 +        // The transport owns response-ID correlation. This layer validates the
 +        // question and reachable answer records, not DNS authenticity.
-+        let Some(addresses) = dns::adaptive_candidates::answer_addresses(
++        let Some(chain) = dns::adaptive_candidates::answer_chain(
 +            response, query, response.metadata.id,
 +        ) else { return; };
++        let proxy = forward || chain.proxy_alias(self);
 +        let mut provenance = extension.provenance.lock().await;
 +        let now = std::time::Instant::now();
-+        for (ip, ttl) in addresses {
-+            provenance.observe(ip, query.name(), forward, ttl, now);
++        for (ip, ttl) in chain.addresses {
++            provenance.observe(ip, query.name(), proxy, ttl, now);
 +        }
 +    }
 +
@@ -1279,7 +1337,15 @@ new file mode 100644
 +                let name = query.name().to_ascii();
 +                observed.fetch_add(1, Ordering::Relaxed);
 +                let a = query.query_type() == RecordType::A;
-+                let ips: Vec<IpAddr> = if name.starts_with("mixed.") && a {
++                let alias = name.starts_with("alias-proxy.") || name.starts_with("alias-direct.");
++                let alias_wire: &[u8] = if name.starts_with("alias-proxy.") {
++                    b"\x05proxy\x06direct\x07invalid\0"
++                } else {
++                    b"\x06direct\x07invalid\0"
++                };
++                let ips: Vec<IpAddr> = if alias && a {
++                    vec!["1.2.3.4".parse().unwrap()]
++                } else if name.starts_with("mixed.") && a {
 +                    vec!["8.8.8.8".parse().unwrap(), "1.2.3.4".parse().unwrap()]
 +                } else if name.starts_with("v6.") && !a {
 +                    vec!["2400:3200::1".parse().unwrap()]
@@ -1298,11 +1364,20 @@ new file mode 100644
 +                end += 5;
 +                let mut response = bytes[..2].to_vec();
 +                response.extend_from_slice(&[0x81, 0x80, 0, 1]);
-+                response.extend_from_slice(&(ips.len() as u16).to_be_bytes());
++                response.extend_from_slice(&((ips.len() + usize::from(alias)) as u16).to_be_bytes());
 +                response.extend_from_slice(&[0; 4]);
 +                response.extend_from_slice(&bytes[12..end]);
++                if alias {
++                    response.extend_from_slice(&[0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 30]);
++                    response.extend_from_slice(&(alias_wire.len() as u16).to_be_bytes());
++                    response.extend_from_slice(alias_wire);
++                }
 +                for ip in ips {
-+                    response.extend_from_slice(&[0xc0, 0x0c]);
++                    if alias {
++                        response.extend_from_slice(alias_wire);
++                    } else {
++                        response.extend_from_slice(&[0xc0, 0x0c]);
++                    }
 +                    response.extend_from_slice(&(if a { 1u16 } else { 28 }).to_be_bytes());
 +                    response.extend_from_slice(&[0, 1, 0, 0, 0, 30]);
 +                    match ip {
@@ -1353,18 +1428,21 @@ new file mode 100644
 +            ("mixed.direct.invalid", 80, true, "1.2.3.4:80"),
 +            ("foreign.direct.invalid", 443, false, "8.8.8.8:443"),
 +            ("v6.direct.invalid", 443, true, "[2400:3200::1]:443"),
++            ("alias-proxy.direct.invalid", 443, false, "1.2.3.4:443"),
++            ("alias-proxy.direct.invalid", 80, false, "1.2.3.4:80"),
++            ("alias-direct.direct.invalid", 443, true, "1.2.3.4:443"),
 +        ] {
 +            let (actual, target) = context.explicit_direct_destination(&named(host, port), &opts)
 +                .await.unwrap().unwrap();
 +            assert_eq!(actual, direct);
 +            assert_eq!(target, Address::SocketAddress(expected.parse().unwrap()));
 +        }
-+        assert_eq!(calls.load(Ordering::Relaxed), 6, "two A/AAAA requests per uncached name");
++        assert_eq!(calls.load(Ordering::Relaxed), 10, "two A/AAAA requests per uncached name");
 +        for _ in 0..2 {
 +            assert!(matches!(context.explicit_direct_destination(&named("private.direct.invalid", 443), &opts).await,
 +                Some(Err(_))));
 +        }
-+        assert_eq!(calls.load(Ordering::Relaxed), 8, "failure suppression uses the same source");
++        assert_eq!(calls.load(Ordering::Relaxed), 12, "failure suppression uses the same source");
 +        fixture.abort();
 +    }
 +}
@@ -1661,7 +1739,7 @@ diff --git a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream/exte
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream/extension.rs
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,84 @@
 +//! Opt-in TCP routing; the upstream connector remains the default.
 +use super::*;
 +
@@ -1701,12 +1779,21 @@ new file mode 100644
 +                            return Err(io::Error::other(format!("Direct DNS candidate: {failure:?}")));
 +                        }
 +                    };
++                    // An authorized direct resolution may discover an explicit
++                    // proxy alias. Keep that DNS result and route the numeric target,
++                    // without a second lookup or a direct success/failure label.
++                    if candidates.proxy_alias {
++                        let candidate = *candidates.addresses.first().ok_or_else(|| io::Error::other("No proxy candidate"))?;
++                        return Self::connect_proxied_with_opts_inner(
++                            context, server, Address::SocketAddress(candidate), opts,
++                        ).await;
++                    }
 +                    // All attempts use numerical candidates from the same DNS source.
 +                    // Bound total time, and never send application data during retries.
 +                    let dial_started = std::time::Instant::now();
 +                    let result = tokio::time::timeout(std::time::Duration::from_secs(4), async {
 +                        let mut last_error = io::Error::other("No direct candidate connected");
-+                        for candidate in candidates {
++                        for candidate in candidates.addresses {
 +                            match tokio::time::timeout(
 +                                std::time::Duration::from_secs(1),
 +                                Self::connect_bypassed_with_opts_inner(

@@ -115,7 +115,13 @@ The candidate parser accepts only a bounded, non-cyclic single CNAME path and
 terminal reachable A/AAAA records, caps TTL by the traversed aliases, rejects
 conflicting aliases and alias/address coexistence, and filters invalid or
 duplicate addresses before family quotas. It never follows an alias with a new
-query. Wire-format regressions cover these cases; this is not DNS authenticity
+query. Validated aliases are checked against explicit domain ACL rules; any
+Proxy hit forces numeric proxy egress for the authorized direct candidate
+path, including a CN result. A Direct alias cannot override GeoIP or promote
+an initially proxied target. Relay provenance can tighten but never authorize
+direct. Cached candidate answers retain the Proxy decision bit, not alias
+names. New tests exercise explicit alias matches, conflicts, unrelated aliases
+and repeated cached port selection. Wire-format regressions cover these cases; this is not DNS authenticity
 or DNSSEC verification.
 
 ## Recorded baseline
