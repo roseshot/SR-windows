@@ -240,7 +240,6 @@ proxy = []
 [routing.adaptive]
 enabled = false
 allow_direct_unknown = false
-direct_dns = "223.5.5.5:53"
 
 [[proxies]]
 id = 1
@@ -305,11 +304,13 @@ method = "aes-256-gcm"
 
     #[test]
     fn obsolete_fields_and_incomplete_configuration_are_rejected() {
-        let obsolete_dns = EXAMPLE.replace(
-            "direct_dns = \"223.5.5.5:53\"",
-            "direct_dns = \"223.5.5.5:53\"\nproxy_dns = \"1.1.1.1:53\"",
-        );
-        assert!(decode(&obsolete_dns).is_err());
+        for obsolete in ["direct_dns", "proxy_dns"] {
+            let document = EXAMPLE.replace(
+                "allow_direct_unknown = false",
+                &format!("allow_direct_unknown = false\n{obsolete} = \"1.1.1.1:53\""),
+            );
+            assert!(decode(&document).is_err());
+        }
         assert!(decode(&EXAMPLE.replace("geosite:cn", "geoip:cn")).is_err());
         assert!(decode(&EXAMPLE.replace("system_proxy = true\n", "")).is_err());
     }

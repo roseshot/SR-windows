@@ -42,7 +42,15 @@ impl Worker {
                     #[cfg(windows)]
                     let (config, _acl_file) = crate::routing::configure(config, &policy)?;
                     #[cfg(windows)]
-                    let router = policy.adaptive.router();
+                    let router = {
+                        use shadowsocks_service::{config::DnsConfig, local::dns::NameServerAddr};
+
+                        let DnsConfig::LocalDns(NameServerAddr::SocketAddr(direct)) = &config.dns
+                        else {
+                            return Err("Missing configured direct DNS endpoint.".into());
+                        };
+                        policy.adaptive.router(*direct)
+                    };
                     #[cfg(not(windows))]
                     let router = None;
                     let runtime = tokio::runtime::Builder::new_current_thread()

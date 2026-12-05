@@ -5,7 +5,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use serde::{Deserialize, Serialize};
 use shadowsocks::config::Mode;
 use shadowsocks_service::{
-    config::{Config, LocalConfig, LocalInstanceConfig, ProtocolType},
+    config::{Config, DnsConfig, LocalConfig, LocalInstanceConfig, ProtocolType},
     local::dns::NameServerAddr,
 };
 
@@ -14,8 +14,8 @@ use shadowsocks_service::{
 pub struct Settings {
     pub enabled: bool,
     pub port: u16,
-    pub direct: String,
-    pub remote: String,
+    pub direct: SocketAddr,
+    pub remote: SocketAddr,
 }
 
 impl Default for Settings {
@@ -23,51 +23,47 @@ impl Default for Settings {
         Self {
             enabled: false,
             port: 1053,
-            direct: "223.5.5.5:53".into(),
-            remote: "1.1.1.1:53".into(),
+            direct: SocketAddr::from(([223, 5, 5, 5], 53)),
+            remote: SocketAddr::from(([1, 1, 1, 1], 53)),
         }
     }
 }
 
 impl Settings {
-    fn endpoints(&self, socks: u16, http: u16) -> Result<(SocketAddr, SocketAddr), String> {
-        if self.port == 0 || self.port == socks || self.port == http {
+    pub fn validate(&self, socks: u16, http: u16) -> Result<(), String> {
+        if self.enabled && (self.port == 0 || self.port == socks || self.port == http) {
             return Err("DNS listener must use a distinct, nonzero port.".into());
         }
-        let parse = |value: &str| -> Result<SocketAddr, String> {
-            let address: SocketAddr = value
-                .parse()
-                .map_err(|_| "DNS endpoints must be IP addresses with ports.")?;
+        for address in [self.direct, self.remote] {
             if address.port() == 0 || address.ip().is_unspecified() {
                 return Err("Invalid DNS endpoint.".into());
             }
-            if address.ip().is_loopback() && address.port() == self.port {
-                return Err("DNS endpoint would loop back to the relay.".into());
-            }
-            Ok(address)
-        };
-        Ok((parse(&self.direct)?, parse(&self.remote)?))
-    }
-
-    pub fn validate(&self, socks: u16, http: u16) -> Result<(), String> {
-        if self.enabled {
-            self.endpoints(socks, http)?;
+        }
+        if self.direct.ip().is_loopback()
+            && (self.direct.port() == socks
+                || self.direct.port() == http
+                || (self.enabled && self.direct.port() == self.port))
+        {
+            return Err("Direct DNS endpoint would loop back to a local listener.".into());
         }
         Ok(())
     }
 
     pub fn apply(&self, config: &mut Config, socks: u16, http: u16) -> Result<(), String> {
+        self.validate(socks, http)?;
+        // One configured direct resolver for named connections, bootstrap and DNS relay.
+        // The listener toggle does not select a different resolver.
+        config.dns = DnsConfig::LocalDns(NameServerAddr::SocketAddr(self.direct));
         if !self.enabled {
             return Ok(());
         }
-        let (direct, remote) = self.endpoints(socks, http)?;
         let mut listener = LocalConfig::new_with_addr(
             SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)).into(),
             ProtocolType::Dns,
         );
         listener.mode = Mode::TcpAndUdp;
-        listener.local_dns_addr = Some(NameServerAddr::SocketAddr(direct));
-        listener.remote_dns_addr = Some(remote.into());
+        listener.local_dns_addr = Some(NameServerAddr::SocketAddr(self.direct));
+        listener.remote_dns_addr = Some(self.remote.into());
         config
             .local
             .push(LocalInstanceConfig::with_local_config(listener));
@@ -91,16 +87,21 @@ mod tests {
         };
         assert!(settings.validate(1080, 1081).is_err());
         settings.port = 1053;
-        settings.direct = "127.0.0.1:1053".into();
+        settings.direct = "127.0.0.1:1053".parse().unwrap();
         assert!(settings.validate(1080, 1081).is_err());
-        settings.direct = "[::1]:53".into();
+        settings.direct = "[::1]:53".parse().unwrap();
         assert!(settings.validate(1080, 1081).is_ok());
     }
 
     #[test]
-    fn disabled_relay_leaves_configuration_unchanged() {
+    fn disabled_relay_still_configures_direct_resolution() {
         let mut config = Config::new(ConfigType::Local);
-        Settings::default().apply(&mut config, 1080, 1081).unwrap();
+        let settings = Settings::default();
+        settings.apply(&mut config, 1080, 1081).unwrap();
         assert!(config.local.is_empty());
+        assert!(matches!(
+            config.dns,
+            DnsConfig::LocalDns(NameServerAddr::SocketAddr(address)) if address == settings.direct
+        ));
     }
 }

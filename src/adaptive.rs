@@ -17,7 +17,6 @@ const MAX_HISTORY: usize = 4096;
 pub struct Settings {
     pub enabled: bool,
     pub allow_direct_unknown: bool,
-    pub direct_dns: SocketAddr,
 }
 
 impl Default for Settings {
@@ -25,27 +24,16 @@ impl Default for Settings {
         Self {
             enabled: false,
             allow_direct_unknown: false,
-            direct_dns: SocketAddr::from(([223, 5, 5, 5], 53)),
         }
     }
 }
 
 impl Settings {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.enabled
-            && self.allow_direct_unknown
-            && (self.direct_dns.port() == 0 || self.direct_dns.ip().is_unspecified())
-        {
-            return Err("Invalid adaptive direct DNS endpoint.".into());
-        }
-        Ok(())
-    }
-
-    pub fn router(&self) -> Option<Arc<dyn AdaptiveRouter>> {
+    pub fn router(&self, direct_dns: SocketAddr) -> Option<Arc<dyn AdaptiveRouter>> {
         self.enabled.then(|| {
             Arc::new(Router {
                 allow_direct: self.allow_direct_unknown,
-                dns: self.direct_dns,
+                dns: direct_dns,
                 state: Mutex::new(State::default()),
             }) as Arc<dyn AdaptiveRouter>
         })
@@ -216,7 +204,7 @@ mod tests {
             enabled: true,
             ..Settings::default()
         };
-        let router = settings.router().unwrap();
+        let router = settings.router("223.5.5.5:53".parse().unwrap()).unwrap();
         let address = Address::DomainNameAddress("example.com".into(), 443);
         for _ in 0..100 {
             assert_eq!(router.bypass(&address), Some(false));
@@ -229,14 +217,15 @@ mod tests {
             enabled: true,
             ..Settings::default()
         };
-        assert_eq!(settings.router().unwrap().direct_dns_endpoint(), None);
+        let direct = "223.5.5.5:53".parse().unwrap();
+        assert_eq!(settings.router(direct).unwrap().direct_dns_endpoint(), None);
         let settings = Settings {
             allow_direct_unknown: true,
             ..settings
         };
         assert_eq!(
-            settings.router().unwrap().direct_dns_endpoint(),
-            Some(settings.direct_dns)
+            settings.router(direct).unwrap().direct_dns_endpoint(),
+            Some(direct)
         );
     }
 
