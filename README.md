@@ -107,6 +107,22 @@ The routing table in config.toml controls split routing. Edit direct and proxy c
 Routing uses the native shadowsocks ACL, not V2Ray's ordered router. Explicit proxy domains take precedence over direct domains; direct IP rules take precedence over proxy IP rules. Unmatched domains may be resolved locally for CIDR matching according to the upstream ACL strategy. Use disjoint categories where possible. Reject rules, inverse IP categories, negative attribute selectors, incompatible regexes and V2Ray's full routing configuration are not supported. This is split routing for the local listeners, not system-wide routing or DNS leak prevention.
 
 
+## Adaptive routing (experimental)
+
+The v1 Shadowsocks API and wire protocol are retained; dependencies are pinned to the Roseshot fork.
+Enable routing with a proxy default and set `[routing.adaptive]` `enabled = true` in config.toml.
+Existing explicit domain and IP ACL rules take precedence over learned decisions.
+By default unknown destinations remain proxied. `allow_direct_unknown = true` explicitly permits
+occasional direct attempts on otherwise unmatched destinations; this may disclose the destination
+and client address and may use an untrusted local DNS answer. Do not enable it if direct access is
+not acceptable. The learner uses bounded, in-memory hashed features and transport observations,
+not verified TLS/application success. Passive TLS ClientHello SNI is inspected only after connection
+establishment, for feedback; ECH and unsupported records are ignored. No MITM, TLS termination,
+certificate installation, application payload logging, destination rewriting, or request replay.
+Models are reset when the service stops. The existing optional DNS relay is unchanged; independent
+DNS candidate verification and selection, QUIC inspection, and network-aware learning are not yet implemented.
+No claim of DNS hijack protection is made.
+
 ## DNS relay
 
 Enable DNS relay before starting the service. The optional loopback listener uses the upstream shadowsocks-rust DNS relay and shares the configured ACL and active server balancer. Queries may use the direct resolver, the proxied remote resolver, or the upstream ACL's response-based decision logic. Without an ACL, queries use the proxied resolver except for upstream server bootstrap lookups. The example endpoints are explicit, configurable IP:port values; use resolvers appropriate to your network and trust preferences.

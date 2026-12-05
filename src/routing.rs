@@ -83,6 +83,7 @@ pub struct Policy {
     pub default: DefaultRoute,
     pub direct: Vec<String>,
     pub proxy: Vec<String>,
+    pub adaptive: crate::adaptive::Settings,
 }
 
 impl Default for Policy {
@@ -92,6 +93,7 @@ impl Default for Policy {
             default: DefaultRoute::Proxy,
             direct: Vec::new(),
             proxy: Vec::new(),
+            adaptive: crate::adaptive::Settings::default(),
         }
     }
 }
@@ -128,6 +130,9 @@ pub fn parse_selectors(value: &str) -> Vec<String> {
 
 impl Policy {
     pub fn validate(&self) -> Result<(), String> {
+        if self.adaptive.enabled && (!self.enabled || self.default != DefaultRoute::Proxy) {
+            return Err("Adaptive routing requires enabled routing with a proxy default.".into());
+        }
         for selector in self.direct.iter().chain(&self.proxy) {
             let valid = if let Some(code) = selector.strip_prefix("geoip:") {
                 valid_code(code)
@@ -312,7 +317,11 @@ pub fn configure(
     if !policy.enabled {
         return Ok((config, None));
     }
-    let directory = crate::resources::active(&crate::resources::root()?)?;
+    let directory = if policy.direct.is_empty() && policy.proxy.is_empty() {
+        std::path::PathBuf::new()
+    } else {
+        crate::resources::active(&crate::resources::root()?)?
+    };
     // Invalid or missing geodata must not silently change the traffic route.
     let acl = compile(&directory, policy)?;
     config.acl = Some(

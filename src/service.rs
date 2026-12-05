@@ -41,6 +41,10 @@ impl Worker {
                     // Parsing large rule databases belongs on the worker, not the UI thread.
                     #[cfg(windows)]
                     let (config, _acl_file) = crate::routing::configure(config, &policy)?;
+                    #[cfg(windows)]
+                    let router = policy.adaptive.router();
+                    #[cfg(not(windows))]
+                    let router = None;
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
@@ -52,7 +56,7 @@ impl Worker {
                             _ = &mut cancellation => return Ok(()),
                             result = tokio::time::timeout(
                                 Duration::from_secs(15),
-                                Server::new(config),
+                                Server::new_with_adaptive_router(config, router),
                             ) => match result {
                                 Ok(Ok(server)) => server,
                                 Ok(Err(_)) => return Err(

@@ -1,0 +1,204 @@
+//! Bounded, opt-in online route scoring. No TLS termination or persisted history.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use shadowsocks::relay::Address;
+use shadowsocks_service::local::adaptive::AdaptiveRouter;
+
+const DIMENSIONS: usize = 4096;
+const MAX_HISTORY: usize = 4096;
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    pub enabled: bool,
+    pub allow_direct_unknown: bool,
+}
+
+impl Settings {
+    pub fn router(&self) -> Option<Arc<dyn AdaptiveRouter>> {
+        self.enabled.then(|| {
+            Arc::new(Router {
+                allow_direct: self.allow_direct_unknown,
+                state: Mutex::new(State::default()),
+            }) as Arc<dyn AdaptiveRouter>
+        })
+    }
+}
+
+struct Model {
+    weights: Box<[f32]>,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Self {
+            weights: vec![0.0; DIMENSIONS].into_boxed_slice(),
+        }
+    }
+}
+
+impl Model {
+    fn predict(&self, features: &[usize]) -> f32 {
+        let score = features.iter().map(|&i| self.weights[i]).sum::<f32>();
+        1.0 / (1.0 + (-score.clamp(-16.0, 16.0)).exp())
+    }
+
+    fn update(&mut self, features: &[usize], outcome: f32) {
+        let delta = 0.05 * (outcome - self.predict(features));
+        for &i in features {
+            self.weights[i] = (self.weights[i] + delta).clamp(-4.0, 4.0);
+        }
+    }
+}
+
+#[derive(Default)]
+struct History {
+    direct_samples: u32,
+    direct_failures: u32,
+}
+
+#[derive(Default)]
+struct State {
+    direct: Model,
+    proxy: Model,
+    history: HashMap<u64, History>,
+    requests: u64,
+}
+
+struct Router {
+    allow_direct: bool,
+    state: Mutex<State>,
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325, |value, byte| {
+        (value ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
+fn features(address: &Address) -> (u64, [usize; 4]) {
+    let key = address.to_string().to_ascii_lowercase();
+    let identity = hash(key.as_bytes());
+    let (host, port) = match address {
+        Address::DomainNameAddress(host, port) => (host.to_ascii_lowercase(), *port),
+        Address::SocketAddress(addr) => (addr.ip().to_string(), addr.port()),
+    };
+    let suffix = host.rsplit_once('.').map_or(host.as_str(), |(_, suffix)| suffix);
+    let index = |value: u64| 1 + (value as usize % (DIMENSIONS - 1));
+    (
+        identity,
+        [
+            0,
+            index(identity),
+            index(hash(suffix.as_bytes())),
+            index(hash(&port.to_be_bytes())),
+        ],
+    )
+}
+
+impl AdaptiveRouter for Router {
+    fn bypass(&self, address: &Address) -> Option<bool> {
+        if !self.allow_direct {
+            return Some(false);
+        }
+        let mut state = self.state.lock().ok()?;
+        let (key, features) = features(address);
+        state.requests = state.requests.wrapping_add(1);
+        // No silent direct exploration for an IP-only target: its domain may be hidden.
+        if !matches!(address, Address::DomainNameAddress(..)) {
+            return Some(false);
+        }
+        let proven = state.history.get(&key).is_some_and(|h| {
+            h.direct_samples >= 3 && h.direct_failures == 0
+        });
+        let direct = state.direct.predict(&features);
+        let proxy = state.proxy.predict(&features);
+        Some((proven && direct + 0.10 >= proxy) || state.requests.is_multiple_of(32))
+    }
+
+    fn observe_direct_dial(&self, address: &Address, connected: bool, _elapsed: Duration) {
+        // A successful dial is not a successful application exchange.
+        if connected {
+            return;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            let (key, features) = features(address);
+            state.direct.update(&features, 0.0);
+            if state.history.len() >= MAX_HISTORY && !state.history.contains_key(&key) {
+                state.history.clear();
+            }
+            let history = state.history.entry(key).or_default();
+            history.direct_failures = history.direct_failures.saturating_add(1);
+        }
+    }
+
+    fn observe_tunnel(
+        &self,
+        address: &Address,
+        direct: bool,
+        sni: Option<&str>,
+        up: u64,
+        down: u64,
+    ) {
+        // Two-way transport is weak positive evidence. Missing bytes are unknown,
+        // not a failure: cancellations and server-first protocols are common.
+        if up == 0 || down == 0 {
+            return;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            let (key, features) = features(address);
+            let model = if direct {
+                &mut state.direct
+            } else {
+                &mut state.proxy
+            };
+            model.update(&features, 0.75);
+            // SNI is an unverified hint, never an instruction to rewrite the target.
+            if let (Address::DomainNameAddress(host, _), Some(sni)) = (address, sni) {
+                if host.eq_ignore_ascii_case(sni) {
+                    model.update(&features, 0.75);
+                }
+            }
+            if direct {
+                if state.history.len() >= MAX_HISTORY && !state.history.contains_key(&key) {
+                    state.history.clear();
+                }
+                let history = state.history.entry(key).or_default();
+                history.direct_samples = history.direct_samples.saturating_add(1);
+                history.direct_failures = history.direct_failures.saturating_sub(1);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_never_explore() {
+        let settings = Settings {
+            enabled: true,
+            ..Settings::default()
+        };
+        let router = settings.router().unwrap();
+        let address = Address::DomainNameAddress("example.com".into(), 443);
+        for _ in 0..100 {
+            assert_eq!(router.bypass(&address), Some(false));
+        }
+    }
+
+    #[test]
+    fn model_learns_positive_evidence() {
+        let mut model = Model::default();
+        let features = [0, 1, 2, 3];
+        for _ in 0..100 {
+            model.update(&features, 0.75);
+        }
+        assert!(model.predict(&features) > 0.65);
+    }
+}

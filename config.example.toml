@@ -13,6 +13,10 @@ default = "proxy"
 direct = ["geoip:private", "geoip:cn", "geosite:cn"]
 proxy = []
 
+[routing.adaptive]
+enabled = false
+allow_direct_unknown = false
+
 [dns]
 enabled = false
 port = 1053
