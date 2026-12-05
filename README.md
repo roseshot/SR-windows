@@ -26,7 +26,13 @@ The executable is produced at:
 
 The MSVC C runtime is configured for static linking. Tokio and the GUI renderer are linked into the application; they do not require a separately installed runtime. Verify native DLL dependencies with dumpbin /DEPENDENTS and test the release on a clean Windows VM before distribution.
 
-Windows CI builds and tests the application and publishes an executable artifact when successful. Cargo.lock should be generated and committed once the first dependency resolution is verified.
+Windows CI checks formatting, runs Clippy and tests, and builds the executable without uploading GitHub Actions artifacts. Cargo.lock must be generated and committed before a versioned release.
+
+## Releases
+
+Version tags matching `v*` trigger the Windows release workflow. It builds and tests the tagged source with the committed lockfile, then creates a draft GitHub Release with the executable and SHA-256 checksum directly attached. No GitHub Actions artifacts are used. Review the binary, verify the corresponding source and third-party license notices, and complete the required license materials before publishing the draft.
+
+Published downloads will be available under [Releases](https://github.com/roseshot/SR-windows/releases).
 
 ## Usage
 

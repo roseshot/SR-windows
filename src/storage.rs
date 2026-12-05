@@ -110,8 +110,8 @@ pub fn load() -> Result<Profile, String> {
     if value.vtype != REG_BINARY {
         return Err("Invalid saved profile format.".into());
     }
-    let plaintext = protect(&value.bytes, true)
-        .map_err(|_| "Windows could not decrypt the saved profile.")?;
+    let plaintext =
+        protect(&value.bytes, true).map_err(|_| "Windows could not decrypt the saved profile.")?;
     let stored: StoredProfile =
         serde_json::from_slice(&plaintext).map_err(|_| "Invalid saved profile format.")?;
     stored.into_profile()
