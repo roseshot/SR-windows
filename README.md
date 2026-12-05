@@ -16,7 +16,7 @@ A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/sh
 
 ## Build
 
-Requires Windows 10/11, the Rust MSVC toolchain (Rust 1.91 or later), and Visual Studio Build Tools with the Desktop development with C++ workload.
+Requires Windows 10/11, the Rust MSVC toolchain (Rust 1.100.1 or later), and Visual Studio Build Tools with the Desktop development with C++ workload.
 
     cargo build --release --target x86_64-pc-windows-msvc
 
@@ -25,6 +25,8 @@ The executable is produced at:
     target/x86_64-pc-windows-msvc/release/sr-windows.exe
 
 The MSVC C runtime is configured for static linking. Tokio and the GUI renderer are linked into the application; they do not require a separately installed runtime. Verify native DLL dependencies with dumpbin /DEPENDENTS and test the release on a clean Windows VM before distribution.
+
+CI and release builds explicitly update and select the latest stable Rust toolchain. The manifest records the current minimum supported compiler version.
 
 The [Windows Validation workflow](.github/workflows/windows-validation.yml) checks formatting, runs Clippy and tests, and verifies standalone executable linking in the debug profile. All Cargo compilation steps target x86_64-pc-windows-msvc to reuse debug dependencies within the same job. Optimized release compilation is reserved for version tags. No GitHub Actions artifacts are uploaded. Cargo.lock must be generated and committed before a versioned release.
 
