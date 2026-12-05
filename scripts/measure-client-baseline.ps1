@@ -107,6 +107,17 @@ password = "ci-fixture-only"
 method = "aes-256-gcm"
 "@ | Set-Content -Encoding utf8 (Join-Path $folder 'config.toml')
     Invoke-Sample -Phase release-core-idle -StartCore -Ports @($socks, $http)
+
+    # Same profile, with deterministic selected and unselected categories.
+    # No real domains, rule downloads or network traffic are needed.
+    python "$PSScriptRoot/generate-geosite-fixture.py" --destination "$folder/resources/geosite.dat" --metadata "$OutputDirectory/geosite-fixture.json"
+    if ($LASTEXITCODE -ne 0) {
+        throw "GeoSite fixture generation failed."
+    }
+    $config = Get-Content -Raw (Join-Path $folder 'config.toml')
+    $config = $config.Replace('direct = []', 'direct = ["geosite:direct"]').Replace('proxy = []', 'proxy = ["geosite:proxy"]')
+    $config | Set-Content -Encoding utf8 (Join-Path $folder 'config.toml')
+    Invoke-Sample -Phase release-geosite-idle -StartCore -Ports @($socks, $http)
 } finally {
     Remove-Item -LiteralPath $folder -Recurse -Force
 }

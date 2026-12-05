@@ -44,8 +44,11 @@ driven workload; this sampler does not generate network traffic.
 
 The Windows Validation workflow tests sampler mechanics against PowerShell.
 On main pushes (or with the optional memory_baseline dispatch input), it builds
-an optimized release client and samples two isolated processes: unconfigured GUI
-idle and configured core idle with adaptive learning enabled and exploration off.
+an optimized release client and samples isolated processes: unconfigured GUI
+idle, configured core idle with adaptive learning enabled and exploration off,
+and a third idle process with 20,000 selected synthetic GeoSite rules (10,000
+suffix direct and 10,000 exact proxy) out of 100,000 domains. The deterministic
+fixture's size, SHA-256 and category counts are recorded alongside samples.
 The test confirms the configured TCP listeners belong to the sampled process.
 No system proxy setting is changed; the synthetic profile targets loopback. The
 results and build receipt are uploaded as windows-memory-samples. These are
@@ -63,4 +66,17 @@ proxy/UDP workload or proof of the full 32 MB budget. The CI workflow uses a dis
 
 An additional mixed proxy workload uses a standalone ssserver built from the same verified upstream tree (server feature only, debug build; only client memory is measured). It runs 16 SOCKS TCP connections and 8 UDP associations concurrently through AEAD aes-256-gcm to loopback echo fixtures. Every exchange checks returned payload and UDP source address. Stopping ssserver while both echo fixtures remain alive must break a new TCP tunnel and an existing UDP association; the SOCKS listener must still answer. This negative control checks that the workload did not bypass the server. The release-proxy-tcp-udp CSV/JSON and workload summary are uploaded. No joint DNS lookup, real credentials, remote targets or system proxy changes are used. It does not cover domain resolution, AEAD-2022, real-network loss or representative GeoSite loads.
 
-No representative workload measurements have yet been recorded.
+The lifecycle regression also exercises three worker start/stop cycles and three
+node switches per cycle. Weak flow-counter references must become unreachable
+when a generation is replaced or stopped. This is an ownership regression, not
+proof of allocator or full-process memory reclamation. Real network transitions,
+production GeoSite categories and post-stop private bytes still require desktop
+measurements.
+
+## Recorded baseline
+
+Commit c074ff6 (Windows Validation run 47520394098) measured 7,798,784 private
+bytes at GUI idle and 8,646,656 at core idle, both sampled maxima and P95.
+Peak working sets were 27,480,064 and 28,811,264 bytes respectively. Both pass
+the 32,000,000-byte private budget for those isolated idle phases. These values
+are not representative active-load or production GeoSite measurements.

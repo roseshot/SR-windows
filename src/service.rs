@@ -290,4 +290,44 @@ mod tests {
         let finished = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(matches!(finished, Event::Finished(Ok(()))));
     }
+
+    #[test]
+    fn repeated_generations_release_previous_flow_owners() {
+        for _ in 0..3 {
+            let policy = crate::routing::Policy {
+                enabled: true,
+                adaptive: crate::adaptive::Settings {
+                    enabled: true,
+                    allow_direct_unknown: false,
+                },
+                ..crate::routing::Policy::default()
+            };
+            let mut worker = Worker::start(profile(8388), policy, None).unwrap();
+            let Event::Ready(flow) = worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
+            else {
+                panic!("Expected initial generation");
+            };
+            let mut previous = Arc::downgrade(&flow);
+            drop(flow);
+
+            for id in 2..=4 {
+                worker.switch(id, profile(8389)).unwrap();
+                let Event::Reconnected(flow) =
+                    worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
+                else {
+                    panic!("Expected replacement generation");
+                };
+                assert!(previous.upgrade().is_none(), "Old flow still retained");
+                previous = Arc::downgrade(&flow);
+                drop(flow);
+                let switched = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
+                assert!(matches!(switched, Event::Switched(current, Ok(())) if current == id));
+            }
+
+            worker.stop();
+            let finished = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert!(matches!(finished, Event::Finished(Ok(()))));
+            assert!(previous.upgrade().is_none(), "Stopped flow still retained");
+        }
+    }
 }

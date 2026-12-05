@@ -100,12 +100,15 @@ jobs:
       - name: Build optimized client for process baseline
         if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
         run: cargo build --release --target x86_64-pc-windows-msvc
-      - name: Sample release client at idle and with the local core
+      - name: Sample release client at idle, with local core and GeoSite rules
         if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
         run: |
-          ./scripts/measure-client-baseline.ps1 -Executable target/x86_64-pc-windows-msvc/release/sr-windows.exe
+          New-Item -ItemType Directory -Path memory-results -Force | Out-Null
           Copy-Item core-input/UPSTREAM.json memory-results/UPSTREAM.json
           Set-Content -Path memory-results/BUILD.txt -Value "${{ github.sha }}"
+          ./scripts/measure-client-baseline.ps1 -Executable target/x86_64-pc-windows-msvc/release/sr-windows.exe
+      - name: Check Python memory workload syntax
+        run: python -m py_compile scripts/memory_fixture.py scripts/measure-client-workload.py scripts/measure-proxy-workload.py scripts/generate-geosite-fixture.py
       - name: Sample concurrent local direct TCP traffic
         if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
         run: python scripts/measure-client-workload.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe

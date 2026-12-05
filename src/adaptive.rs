@@ -435,9 +435,11 @@ impl AdaptiveRouter for Router {
             if self.allow_direct
                 && let Ok(mut state) = self.state.lock()
             {
-                state
-                    .get_or_insert_with(State::default)
-                    .dns_failure(&target, failure, Instant::now());
+                state.get_or_insert_with(State::default).dns_failure(
+                    &target,
+                    failure,
+                    Instant::now(),
+                );
             }
         }
     }
