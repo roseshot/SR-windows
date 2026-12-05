@@ -317,8 +317,8 @@ diff --git a/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs b/c
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
-@@ -0,0 +1,433 @@
-+//! Resolve opt-in adaptive direct TCP destinations using only the selected local resolver.
+@@ -0,0 +1,511 @@
++//! Resolve authorized direct domain destinations using only the selected local resolver.
 +//!
 +//! Responses are untrusted candidates, not authenticated DNS data. Never query the
 +//! proxy resolver to compare results or re-resolve the selected numerical destination.
@@ -344,6 +344,8 @@ new file mode 100644
 +};
 +
 +use super::upstream::stream_query;
++
++const UDP_TIMEOUT: Duration = Duration::from_millis(350);
 +
 +const CAPACITY: usize = 1024;
 +const MAX_TTL: u64 = 60;
@@ -536,6 +538,30 @@ new file mode 100644
 +    request.metadata.recursion_desired = true;
 +    request.add_query(query.clone());
 +
++    // Match the upstream resolver's UDP-first transport policy. A connected
++    // socket restricts the response peer; the DNS ID and question are checked
++    // before accepting a response. Truncation/transport failure retries only
++    // the very same endpoint using TCP, never the other DNS source.
++    let udp = tokio::time::timeout(UDP_TIMEOUT, async {
++        let socket: tokio::net::UdpSocket =
++            shadowsocks::net::UdpSocket::connect_with_opts(&local, opts).await.ok()?.into();
++        let bytes = request.to_vec().ok()?;
++        socket.send(&bytes).await.ok()?;
++        let mut buffer = [0u8; 512];
++        let size = socket.recv(&mut buffer).await.ok()?;
++        if size < 12 || size == buffer.len() || buffer[2] & 0x02 != 0 {
++            return None;
++        }
++        let answer = Message::from_vec(&buffer[..size]).ok()?;
++        (answer.metadata.id == request.metadata.id
++            && answer.metadata.message_type == MessageType::Response
++            && answer.queries.as_slice() == std::slice::from_ref(&query)).then_some(answer)
++    }).await.ok().flatten();
++    if let Some(answer) = udp {
++        // Valid NXDOMAIN/SERVFAIL or a rejected alias chain is not a reason
++        // to issue another query. Only the transport is allowed to fall back.
++        return answer_chain(&answer, &query, request.metadata.id);
++    }
 +    let mut stream = AutoProxyClientStream::connect_bypassed_with_opts(
 +        Arc::new(context.clone()), Address::SocketAddress(local), opts,
 +    ).await.ok()?;
@@ -737,6 +763,58 @@ new file mode 100644
 +            ("proxy.invalid", 1, 30, vec![1, 2, 3, 4]),
 +        ]);
 +        assert!(answer_chain(&message, &message.queries[0], 42).unwrap().proxy_alias(&context));
++    }
++
++    fn fixture_answer(request: &[u8], flags: u16) -> Vec<u8> {
++        let mut end = 12;
++        while request[end] != 0 { end += 1 + usize::from(request[end]); }
++        end += 5;
++        let mut response = request[..2].to_vec();
++        response.extend_from_slice(&flags.to_be_bytes());
++        response.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 0]);
++        response.extend_from_slice(&request[12..end]);
++        response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 1, 2, 3, 4]);
++        response
++    }
++
++    #[tokio::test]
++    async fn udp_only_resolver_and_truncated_same_endpoint_tcp_fallback() {
++        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, UdpSocket}};
++        let context = ServiceContext::new();
++        let opts = ConnectOpts::default();
++        let name = Name::from_ascii("target.invalid.").unwrap();
++        for truncated in [false, true] {
++            let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
++            let endpoint = tcp.local_addr().unwrap();
++            let udp = UdpSocket::bind(endpoint).await.unwrap();
++            let udp_task = tokio::spawn(async move {
++                let mut buffer = [0u8; 512];
++                let (size, peer) = udp.recv_from(&mut buffer).await.unwrap();
++                let response = fixture_answer(&buffer[..size], if truncated { 0x8380 } else { 0x8180 });
++                udp.send_to(&response, peer).await.unwrap();
++            });
++            let tcp_task = tokio::spawn(async move {
++                let (mut stream, _) = tcp.accept().await.unwrap();
++                let length = stream.read_u16().await.unwrap();
++                let mut request = vec![0; length as usize];
++                stream.read_exact(&mut request).await.unwrap();
++                let response = fixture_answer(&request, 0x8180);
++                stream.write_u16(response.len() as u16).await.unwrap();
++                stream.write_all(&response).await.unwrap();
++            });
++            let answer = tokio::time::timeout(LOOKUP_TIMEOUT,
++                lookup_direct(&context, &opts, endpoint, &name, RecordType::A))
++                .await.unwrap().unwrap();
++            assert_eq!(answer.addresses, vec![("1.2.3.4".parse().unwrap(), 30)]);
++            udp_task.await.unwrap();
++            if truncated {
++                tcp_task.await.unwrap();
++            } else {
++                // No TCP query is permitted after a valid UDP response.
++                assert!(!tcp_task.is_finished());
++                tcp_task.abort();
++            }
++        }
 +    }
 +
 +    #[test]
@@ -1150,7 +1228,7 @@ diff --git a/crates/shadowsocks-service/src/local/context/extension.rs b/crates/
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/context/extension.rs
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,346 @@
 +//! Instance-scoped routing extension. No state is allocated for the default path.
 +use std::{io, sync::Arc};
 +use shadowsocks::relay::socks5::Address;
@@ -1193,29 +1271,33 @@ new file mode 100644
 +        self.extension.as_ref()?.router.as_ref().filter(|router| router.adaptive_enabled()).cloned()
 +    }
 +
-+    /// Resolve only explicitly bypassed domains at the selected direct source.
++    /// Resolve explicitly bypassed or default-direct domains at the selected source.
 +    /// Honor Proxy aliases and optional IP refinement; pin numerical targets.
 +    pub(crate) async fn explicit_direct_destination(
 +        &self,
 +        addr: &Address,
 +        opts: &shadowsocks::net::ConnectOpts,
 +    ) -> Option<Result<(bool, Vec<std::net::SocketAddr>), adaptive::DnsFailure>> {
-+        if !matches!(addr, Address::DomainNameAddress(..))
-+            || self.explicit_proxy_rule(addr) != Some(false)
-+        {
++        if !matches!(addr, Address::DomainNameAddress(..)) {
 +            return None;
 +        }
++        let explicit = match self.explicit_proxy_rule(addr) {
++            Some(true) => return None,
++            Some(false) => true,
++            None if self.extension_default().is_direct() => false,
++            None => return None,
++        };
 +        let extension = self.extension.as_ref()?;
 +        let router = extension.router.as_ref()?;
 +        let endpoint = router.explicit_direct_dns_endpoint()?;
 +        let result = async {
 +            let cache = extension.candidate_cache.as_ref().ok_or(adaptive::DnsFailure::Unavailable)?;
-+            let candidates = cache.select_at(self, addr, opts, endpoint, router.explicit_direct_allows_local()).await?;
++            let candidates = cache.select_at(self, addr, opts, endpoint, !explicit || router.explicit_direct_allows_local()).await?;
 +            let direct: Vec<_> = if candidates.proxy_alias {
 +                Vec::new()
 +            } else {
 +                candidates.addresses.iter().copied()
-+                    .filter(|candidate| router.explicit_direct_ip_bypassed(candidate.ip())).collect()
++                    .filter(|candidate| !explicit || router.explicit_direct_ip_bypassed(candidate.ip())).collect()
 +            };
 +            if direct.is_empty() {
 +                // Proxy a numeric candidate only; no replay or remote re-resolution.
@@ -1446,7 +1528,6 @@ new file mode 100644
 +        context.set_adaptive_router(Some(Arc::new(GeoPolicy(endpoint, false))));
 +        assert!(context.adaptive_router().is_none());
 +        for target in [
-+            named("unknown.invalid", 443),
 +            named("proxy.direct.invalid", 443),
 +            Address::SocketAddress("1.2.3.4:443".parse().unwrap()),
 +        ] {
@@ -1462,18 +1543,20 @@ new file mode 100644
 +            ("alias-proxy.direct.invalid", 443, false, "1.2.3.4:443"),
 +            ("alias-proxy.direct.invalid", 80, false, "1.2.3.4:80"),
 +            ("alias-direct.direct.invalid", 443, true, "1.2.3.4:443"),
++            ("foreign.unknown.invalid", 443, true, "8.8.8.8:443"),
++            ("alias-proxy.unknown.invalid", 443, false, "1.2.3.4:443"),
 +        ] {
 +            let (actual, target) = context.explicit_direct_destination(&named(host, port), &opts)
 +                .await.unwrap().unwrap();
 +            assert_eq!(actual, direct);
 +            assert_eq!(target[0], expected.parse::<SocketAddr>().unwrap());
 +        }
-+        assert_eq!(calls.load(Ordering::Relaxed), 10, "two A/AAAA requests per uncached name");
++        assert_eq!(calls.load(Ordering::Relaxed), 14, "two A/AAAA requests per uncached name");
 +        for _ in 0..2 {
 +            assert!(matches!(context.explicit_direct_destination(&named("private.direct.invalid", 443), &opts).await,
 +                Some(Err(_))));
 +        }
-+        assert_eq!(calls.load(Ordering::Relaxed), 12, "failure suppression uses the same source");
++        assert_eq!(calls.load(Ordering::Relaxed), 16, "failure suppression uses the same source");
 +        // Ordinary explicit Direct policy, no GeoIP loaded. Private unicast
 +        // remains direct, but a Proxy alias may never export a private target.
 +        context.set_adaptive_router(Some(Arc::new(GeoPolicy(endpoint, true))));
@@ -1488,7 +1571,7 @@ new file mode 100644
 +            assert_eq!(targets[0], expected.parse::<SocketAddr>().unwrap());
 +        }
 +        assert!(matches!(context.explicit_direct_destination(&named("alias-private.direct.invalid", 443), &opts).await, Some(Err(_))));
-+        assert_eq!(calls.load(Ordering::Relaxed), 20);
++        assert_eq!(calls.load(Ordering::Relaxed), 24);
 +        fixture.abort();
 +    }
 +}

@@ -124,7 +124,7 @@ names. Ordinary explicit Direct rules also use this path without GeoIP; the
 cache separates local-eligible and public-only resolution modes, and a Proxy
 alias always requires a public candidate. Alias-only response TTL also limits
 the combined cache entry. The real TCP DNS fixture tests both modes and
-private-only Proxy alias rejection. No default-direct unmatched path change. New tests exercise explicit alias matches, conflicts, unrelated aliases
+private-only Proxy alias rejection. Default-direct unmatched domains now use the same CNAME-aware candidate path without applying GeoIP. The resolver uses a connected UDP socket first (350 ms budget) and falls back to TCP at the same endpoint on truncation, transport or response-correlation failure, within the existing total family timeout. Valid DNS error responses and rejected alias chains are not retried. A local UDP/TCP fixture tests successful UDP-only resolution and truncated-response fallback, and the explicit-domain fixture now tests unmatched default-direct names. New tests exercise explicit alias matches, conflicts, unrelated aliases
 and repeated cached port selection. Wire-format regressions cover these cases; this is not DNS authenticity
 or DNSSEC verification.
 
