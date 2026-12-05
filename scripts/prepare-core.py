@@ -34,6 +34,11 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def write_receipt(path, receipt):
+    # Canonical LF bytes on every platform, including Windows.
+    path.write_bytes((json.dumps(receipt, indent=2) + "\n").encode("utf-8"))
+
+
 def patch_series():
     names = (PATCH_DIR / "series").read_text(encoding="utf-8").splitlines()
     if not names or len(names) != len(set(names)):
@@ -118,9 +123,7 @@ def prepare(args):
         if replay and receipt != replay:
             raise RuntimeError("Prepared source differs from validation build inputs")
         verify(staging, receipt)
-        (staging / ".git" / "sr-build.json").write_text(
-            json.dumps(receipt, indent=2) + "\n", encoding="utf-8"
-        )
+        write_receipt(staging / ".git" / "sr-build.json", receipt)
         os.rename(staging, DEST)
         return receipt
     finally:
@@ -141,9 +144,7 @@ def main():
     receipt = prepare(args)
     if args.output:
         args.output.mkdir(parents=True, exist_ok=True)
-        (args.output / "UPSTREAM.json").write_text(
-            json.dumps(receipt, indent=2) + "\n", encoding="utf-8"
-        )
+        write_receipt(args.output / "UPSTREAM.json", receipt)
         shutil.copyfile(DEST / "Cargo.lock", args.output / "Cargo.lock")
 
 

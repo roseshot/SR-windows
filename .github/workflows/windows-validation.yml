@@ -6,6 +6,7 @@ on:
   pull_request:
     branches: [main]
     types: [opened, reopened, synchronize]
+  workflow_call:
   workflow_dispatch:
     inputs:
       upstream_tag:
@@ -16,7 +17,7 @@ on:
     - cron: "21 4 * * 2"
 
 concurrency:
-  group: windows-validation-${{ github.event.pull_request.number || github.ref }}
+  group: windows-validation-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.upstream_tag || 'selected' }}
   cancel-in-progress: true
 
 permissions:

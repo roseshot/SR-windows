@@ -45,7 +45,7 @@ by concern, and regenerate only the relevant patch with git diff --binary
 are added or removed. The generated .upstream/ checkout must not be committed.
 Move or remove it explicitly after saving local changes when inputs change.
 
-The tagged SR Windows release verifies and compares independently generated
+The tagged SR Windows release requires the full selected-version validation workflow to pass before packaging. It then verifies and compares independently generated
 build receipts from every platform before creating one draft with client,
 patched service binaries, corresponding source, licenses and checksums.
 The upstream package version and wire protocol are not rewritten by patches.

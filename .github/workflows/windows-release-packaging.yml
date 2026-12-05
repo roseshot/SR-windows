@@ -12,7 +12,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate:
+    name: Validate selected upstream and patches before packaging
+    uses: ./.github/workflows/windows-validation.yml
+
   windows:
+    needs: validate
     name: Package Windows x64 client and patched services
     runs-on: windows-latest
     timeout-minutes: 45
@@ -70,6 +75,7 @@ jobs:
           retention-days: 3
 
   linux:
+    needs: validate
     name: Package patched Linux server and services (${{ matrix.arch }})
     strategy:
       fail-fast: false

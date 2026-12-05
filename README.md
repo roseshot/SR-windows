@@ -38,7 +38,7 @@ The [Windows Validation workflow](.github/workflows/windows-validation.yml) chec
 
 ## Releases
 
-Version tags matching `v*` trigger the [Windows Release Packaging workflow](.github/workflows/windows-release-packaging.yml). The same verified patched upstream tree is used for the SR Windows client and standalone Shadowsocks programs. Only after every platform build succeeds does the workflow create one draft GitHub Release with the following assets:
+Version tags matching `v*` trigger the [Windows Release Packaging workflow](.github/workflows/windows-release-packaging.yml). The same verified patched upstream tree is used for the SR Windows client and standalone Shadowsocks programs. Only after the complete selected-version validation workflow and every platform build succeed does the workflow create one draft GitHub Release with the following assets:
 
 - `sr-windows-x64.exe` (Windows client).
 - `shadowsocks-rust-patched-windows-x64.zip` (`ssserver.exe`, `ssservice.exe`, `sswinservice.exe`).
