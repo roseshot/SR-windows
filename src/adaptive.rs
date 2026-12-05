@@ -1,6 +1,6 @@
-//! Bounded, opt-in online route scoring. No TLS termination or persisted history.
+//! Local, bounded contextual learning. Transport evidence is not application success.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -11,6 +11,12 @@ use shadowsocks_service::local::adaptive::{AdaptiveRouter, DnsFailure};
 
 const DIMENSIONS: usize = 4096;
 const MAX_HISTORY: usize = 4096;
+const HISTORY_TTL: Duration = Duration::from_secs(30 * 60);
+const GLOBAL_PROBE_INTERVAL: Duration = Duration::from_secs(10);
+const TARGET_PROBE_INTERVAL: Duration = Duration::from_secs(60);
+const DIAL_COOLDOWN: Duration = Duration::from_secs(120);
+const SNI_COOLDOWN: Duration = Duration::from_secs(300);
+const WEAK_SUCCESS: f32 = 0.75;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -33,12 +39,14 @@ impl Settings {
 
 struct Model {
     weights: Box<[f32]>,
+    squared_gradients: Box<[f32]>,
 }
 
 impl Default for Model {
     fn default() -> Self {
         Self {
             weights: vec![0.0; DIMENSIONS].into_boxed_slice(),
+            squared_gradients: vec![0.001; DIMENSIONS].into_boxed_slice(),
         }
     }
 }
@@ -50,60 +58,310 @@ impl Model {
     }
 
     fn update(&mut self, features: &[usize], outcome: f32) {
-        let delta = 0.05 * (outcome - self.predict(features));
+        let gradient = outcome - self.predict(features);
         for &i in features {
-            self.weights[i] = (self.weights[i] + delta).clamp(-4.0, 4.0);
+            let sum = &mut self.squared_gradients[i];
+            *sum = (*sum + gradient * gradient).min(1024.0);
+            self.weights[i] =
+                (self.weights[i] + 0.1 * gradient / sum.sqrt()).clamp(-4.0, 4.0);
         }
     }
 }
 
-#[derive(Default)]
-struct History {
-    direct_samples: u32,
-    direct_failures: u32,
-    dns_unavailable_until: Option<Instant>,
+// Authorization uses the exact canonical destination, not a feature hash.
+// Limit retained names and reject ambiguous/non-ASCII domain forms.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Target {
+    host: String,
+    port: u16,
 }
 
+fn canonical_host(host: &str) -> Option<String> {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.is_empty()
+        || host.len() > 253
+        || !host.contains('.')
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || !host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
+
+impl Target {
+    fn from_address(address: &Address) -> Option<Self> {
+        let Address::DomainNameAddress(host, port) = address else {
+            return None;
+        };
+        Some(Self {
+            host: canonical_host(host)?,
+            port: *port,
+        })
+    }
+
+    fn features(&self) -> Vec<usize> {
+        let suffix = self.host.rsplit_once('.').map_or("", |(_, suffix)| suffix);
+        // A suffix feature, not a public-suffix/registrable-domain assertion.
+        let parent = self.host.split_once('.').map_or("", |(_, rest)| rest);
+        let index = |tag, value: &[u8]| 1 + (hash(tag, value) as usize % (DIMENSIONS - 1));
+        let mut features = vec![
+            0,
+            index(1, self.host.as_bytes()),
+            index(2, parent.as_bytes()),
+            index(3, suffix.as_bytes()),
+            index(4, &self.port.to_be_bytes()),
+            index(5, &[self.host.split('.').count() as u8]),
+        ];
+        features.sort_unstable();
+        features.dedup();
+        features
+    }
+}
+
+fn hash(tag: u8, bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(0xcbf29ce484222325 ^ u64::from(tag), |value, byte| {
+            (value ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        })
+}
+
+// Fractional evidence with a bounded effective sample size. The posterior
+// describes the weak transport reward, not a calibrated success probability.
 #[derive(Default)]
+struct Evidence {
+    positive: f32,
+    negative: f32,
+}
+
+impl Evidence {
+    fn count(&self) -> f32 {
+        self.positive + self.negative
+    }
+
+    fn update(&mut self, reward: f32) {
+        if self.count() >= 32.0 {
+            self.positive *= 0.95;
+            self.negative *= 0.95;
+        }
+        self.positive += reward;
+        self.negative += 1.0 - reward;
+    }
+
+    fn lower_score(&self) -> f32 {
+        let alpha = 1.0 + self.positive;
+        let beta = 1.0 + self.negative;
+        let mean = alpha / (alpha + beta);
+        let deviation = (mean * (1.0 - mean) / (alpha + beta + 1.0)).sqrt();
+        (mean - deviation).max(0.0)
+    }
+
+    fn proven(&self) -> bool {
+        self.count() >= 8.0 && self.lower_score() >= 0.55
+    }
+}
+
+struct History {
+    direct: Evidence,
+    proxy: Evidence,
+    dial_ms: Option<f32>,
+    blocked_until: Option<Instant>,
+    last_probe: Option<Instant>,
+    observed: Instant,
+    touched: Instant,
+}
+
+impl History {
+    fn new(now: Instant) -> Self {
+        Self {
+            direct: Evidence::default(),
+            proxy: Evidence::default(),
+            dial_ms: None,
+            blocked_until: None,
+            last_probe: None,
+            observed: now,
+            touched: now,
+        }
+    }
+
+    fn block(&mut self, now: Instant, duration: Duration) {
+        let until = now + duration;
+        self.blocked_until = Some(self.blocked_until.map_or(until, |old| old.max(until)));
+    }
+
+    fn blocked(&self, now: Instant) -> bool {
+        self.blocked_until.is_some_and(|until| until > now)
+    }
+}
+
+// Two bounded indexes maintain O(log n) recency updates without a full scan
+// on eviction. Expiry is based on observations, not decision reads.
+#[derive(Default)]
+struct HistoryCache {
+    entries: HashMap<Target, History>,
+    recency: BTreeSet<(Instant, Target)>,
+}
+
+impl HistoryCache {
+    fn remove(&mut self, target: &Target) {
+        if let Some(history) = self.entries.remove(target) {
+            self.recency.remove(&(history.touched, target.clone()));
+        }
+    }
+
+    fn touch(&mut self, target: &Target, now: Instant) -> Option<&mut History> {
+        if self
+            .entries
+            .get(target)
+            .is_some_and(|history| now.duration_since(history.observed) >= HISTORY_TTL)
+        {
+            self.remove(target);
+        }
+        let history = self.entries.get_mut(target)?;
+        self.recency.remove(&(history.touched, target.clone()));
+        history.touched = now;
+        self.recency.insert((now, target.clone()));
+        Some(history)
+    }
+
+    fn observe(&mut self, target: &Target, now: Instant) -> &mut History {
+        if self.touch(target, now).is_none() {
+            if self.entries.len() >= MAX_HISTORY
+                && let Some((_, oldest)) = self.recency.first().cloned()
+            {
+                self.remove(&oldest);
+            }
+            self.entries.insert(target.clone(), History::new(now));
+            self.recency.insert((now, target.clone()));
+        }
+        let history = self.entries.get_mut(target).expect("inserted history");
+        history.observed = now;
+        history
+    }
+}
+
 struct State {
     direct: Model,
     proxy: Model,
-    history: HashMap<u64, History>,
-    requests: u64,
+    history: HistoryCache,
+    last_probe: Option<Instant>,
+    epoch: Instant,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self::new(Instant::now())
+    }
+}
+
+impl State {
+    fn new(now: Instant) -> Self {
+        Self {
+            direct: Model::default(),
+            proxy: Model::default(),
+            history: HistoryCache::default(),
+            last_probe: None,
+            epoch: now,
+        }
+    }
+
+    fn expire(&mut self, now: Instant) {
+        if now.duration_since(self.epoch) >= HISTORY_TTL {
+            // Bound cross-destination model aging as well as exact history.
+            // Network identity and in-flight observation epochs are future work.
+            *self = Self::new(now);
+        }
+    }
+
+    fn choose(&mut self, target: &Target, now: Instant) -> bool {
+        self.expire(now);
+        let Some(history) = self.history.touch(target, now) else {
+            return false;
+        };
+        if history.blocked(now) {
+            return false;
+        }
+        let features = target.features();
+        if history.direct.proven() {
+            // Only direct dial latency is observed. Do not invent proxy RTT.
+            let latency_penalty = history.dial_ms.unwrap_or(0.0).min(2000.0) / 10000.0;
+            return self.direct.predict(&features) + 0.10
+                >= self.proxy.predict(&features) + latency_penalty;
+        }
+        // No cold-start direct disclosure. An opted-in user allows a probe only
+        // after observed proxy exchanges, with global and destination rate caps.
+        if history.proxy.count() < 2.0
+            || history
+                .last_probe
+                .is_some_and(|last| now.duration_since(last) < TARGET_PROBE_INTERVAL)
+            || self
+                .last_probe
+                .is_some_and(|last| now.duration_since(last) < GLOBAL_PROBE_INTERVAL)
+        {
+            return false;
+        }
+        history.last_probe = Some(now);
+        self.last_probe = Some(now);
+        true
+    }
+
+    fn dns_failure(&mut self, target: &Target, failure: DnsFailure, now: Instant) {
+        self.expire(now);
+        let seconds = match failure {
+            DnsFailure::Busy => 1,
+            DnsFailure::Timeout | DnsFailure::Unavailable => 5,
+            DnsFailure::InvalidName | DnsFailure::NoAnswer | DnsFailure::PolicyFiltered => 30,
+        };
+        self.history
+            .observe(target, now)
+            .block(now, Duration::from_secs(seconds));
+    }
+
+    fn direct_dial(&mut self, target: &Target, connected: bool, elapsed: Duration, now: Instant) {
+        self.expire(now);
+        let history = self.history.observe(target, now);
+        if connected {
+            let ms = (elapsed.as_secs_f32() * 1000.0).min(4000.0);
+            history.dial_ms = Some(history.dial_ms.map_or(ms, |old| old * 0.8 + ms * 0.2));
+        } else {
+            history.direct.update(0.0);
+            history.block(now, DIAL_COOLDOWN);
+            self.direct.update(&target.features(), 0.0);
+        }
+    }
+
+    fn tunnel(&mut self, target: &Target, direct: bool, sni: Option<&str>, now: Instant) {
+        self.expire(now);
+        let history = self.history.observe(target, now);
+        // SNI is an untrusted consistency hint: a mismatch can only restrict
+        // direct access. Matching SNI contributes no additional positive label.
+        if sni.is_some_and(|name| canonical_host(name).as_ref() != Some(&target.host)) {
+            history.block(now, SNI_COOLDOWN);
+            return;
+        }
+        let (model, evidence) = if direct {
+            (&mut self.direct, &mut history.direct)
+        } else {
+            (&mut self.proxy, &mut history.proxy)
+        };
+        evidence.update(WEAK_SUCCESS);
+        model.update(&target.features(), WEAK_SUCCESS);
+    }
 }
 
 struct Router {
     allow_direct: bool,
     dns: SocketAddr,
     state: Mutex<State>,
-}
-
-fn hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf29ce484222325, |value, byte| {
-        (value ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
-    })
-}
-
-fn features(address: &Address) -> (u64, [usize; 4]) {
-    let key = address.to_string().to_ascii_lowercase();
-    let identity = hash(key.as_bytes());
-    let (host, port) = match address {
-        Address::DomainNameAddress(host, port) => (host.to_ascii_lowercase(), *port),
-        Address::SocketAddress(addr) => (addr.ip().to_string(), addr.port()),
-    };
-    let suffix = host
-        .rsplit_once('.')
-        .map_or(host.as_str(), |(_, suffix)| suffix);
-    let index = |value: u64| 1 + (value as usize % (DIMENSIONS - 1));
-    (
-        identity,
-        [
-            0,
-            index(identity),
-            index(hash(suffix.as_bytes())),
-            index(hash(&port.to_be_bytes())),
-        ],
-    )
 }
 
 impl AdaptiveRouter for Router {
@@ -115,100 +373,40 @@ impl AdaptiveRouter for Router {
         if !self.allow_direct {
             return Some(false);
         }
-        let mut state = self.state.lock().ok()?;
-        let (key, features) = features(address);
-        state.requests = state.requests.wrapping_add(1);
-        // No silent direct exploration for an IP-only target: its domain may be hidden.
-        if !matches!(address, Address::DomainNameAddress(..)) {
+        let Some(target) = Target::from_address(address) else {
             return Some(false);
-        }
-        if state
-            .history
-            .get(&key)
-            .and_then(|h| h.dns_unavailable_until)
-            .is_some_and(|until| until > Instant::now())
-        {
+        };
+        let Ok(mut state) = self.state.lock() else {
             return Some(false);
-        }
-        let proven = state
-            .history
-            .get(&key)
-            .is_some_and(|h| h.direct_samples >= 3 && h.direct_failures == 0);
-        let direct = state.direct.predict(&features);
-        let proxy = state.proxy.predict(&features);
-        Some((proven && direct + 0.10 >= proxy) || state.requests.is_multiple_of(32))
+        };
+        Some(state.choose(&target, Instant::now()))
     }
 
     fn observe_dns_failure(&self, address: &Address, failure: DnsFailure) {
-        if let Ok(mut state) = self.state.lock() {
-            let (key, _) = features(address);
-            if state.history.len() >= MAX_HISTORY && !state.history.contains_key(&key) {
-                return;
-            }
-            // No TCP label: resolver failure, filtering and saturation are not
-            // evidence that the destination is unreachable by direct TCP.
-            let cooldown = match failure {
-                DnsFailure::Busy => 1,
-                DnsFailure::Timeout | DnsFailure::Unavailable => 5,
-                DnsFailure::InvalidName | DnsFailure::NoAnswer | DnsFailure::PolicyFiltered => 30,
-            };
-            let history = state.history.entry(key).or_default();
-            let until = Instant::now() + Duration::from_secs(cooldown);
-            history.dns_unavailable_until = Some(
-                history
-                    .dns_unavailable_until
-                    .map_or(until, |previous| previous.max(until)),
-            );
+        if let Some(target) = Target::from_address(address)
+            && let Ok(mut state) = self.state.lock()
+        {
+            state.dns_failure(&target, failure, Instant::now());
         }
     }
 
-    fn observe_direct_dial(&self, address: &Address, connected: bool, _elapsed: Duration) {
-        // A successful dial is not a successful application exchange.
-        if connected {
-            return;
-        }
-        if let Ok(mut state) = self.state.lock() {
-            let (key, features) = features(address);
-            state.direct.update(&features, 0.0);
-            if state.history.len() >= MAX_HISTORY && !state.history.contains_key(&key) {
-                state.history.clear();
-            }
-            let history = state.history.entry(key).or_default();
-            history.direct_failures = history.direct_failures.saturating_add(1);
+    fn observe_direct_dial(&self, address: &Address, connected: bool, elapsed: Duration) {
+        if let Some(target) = Target::from_address(address)
+            && let Ok(mut state) = self.state.lock()
+        {
+            state.direct_dial(&target, connected, elapsed, Instant::now());
         }
     }
 
-    fn observe_tunnel(
-        &self,
-        address: &Address,
-        direct: bool,
-        _sni: Option<&str>,
-        up: u64,
-        down: u64,
-    ) {
-        // Two-way transport is weak positive evidence. Missing bytes are unknown,
-        // not a failure: cancellations and server-first protocols are common.
+    fn observe_tunnel(&self, address: &Address, direct: bool, sni: Option<&str>, up: u64, down: u64) {
+        // Missing bytes are unknown, not a negative reward.
         if up == 0 || down == 0 {
             return;
         }
-        if let Ok(mut state) = self.state.lock() {
-            let (key, features) = features(address);
-            let model = if direct {
-                &mut state.direct
-            } else {
-                &mut state.proxy
-            };
-            model.update(&features, 0.75);
-            // SNI is an unverified hint, not an independent positive observation.
-            // Do not count the same tunnel twice.
-            if direct {
-                if state.history.len() >= MAX_HISTORY && !state.history.contains_key(&key) {
-                    state.history.clear();
-                }
-                let history = state.history.entry(key).or_default();
-                history.direct_samples = history.direct_samples.saturating_add(1);
-                history.direct_failures = history.direct_failures.saturating_sub(1);
-            }
+        if let Some(target) = Target::from_address(address)
+            && let Ok(mut state) = self.state.lock()
+        {
+            state.tunnel(&target, direct, sni, Instant::now());
         }
     }
 }
@@ -217,27 +415,30 @@ impl AdaptiveRouter for Router {
 mod tests {
     use super::*;
 
-    #[test]
-    fn defaults_never_explore() {
-        let settings = Settings {
-            enabled: true,
-            ..Settings::default()
-        };
-        let router = settings.router("223.5.5.5:53".parse().unwrap()).unwrap();
-        let address = Address::DomainNameAddress("example.com".into(), 443);
-        for _ in 0..100 {
-            assert_eq!(router.bypass(&address), Some(false));
+    fn target(host: &str) -> Target {
+        Target::from_address(&Address::DomainNameAddress(host.into(), 443)).unwrap()
+    }
+
+    fn proxy_evidence(state: &mut State, target: &Target, now: Instant) {
+        for _ in 0..2 {
+            state.tunnel(target, false, None, now);
         }
     }
 
     #[test]
-    fn direct_resolver_is_available_only_with_authorization() {
+    fn defaults_never_explore_and_resolver_requires_authorization() {
         let settings = Settings {
             enabled: true,
             ..Settings::default()
         };
         let direct = "223.5.5.5:53".parse().unwrap();
-        assert_eq!(settings.router(direct).unwrap().direct_dns_endpoint(), None);
+        let router = settings.router(direct).unwrap();
+        let address = Address::DomainNameAddress("example.com".into(), 443);
+        for _ in 0..100 {
+            router.observe_tunnel(&address, false, None, 10, 10);
+            assert_eq!(router.bypass(&address), Some(false));
+        }
+        assert_eq!(router.direct_dns_endpoint(), None);
         let settings = Settings {
             allow_direct_unknown: true,
             ..settings
@@ -249,48 +450,115 @@ mod tests {
     }
 
     #[test]
-    fn dns_unavailability_suppresses_exploration_without_tcp_label() {
-        let router = Router {
-            allow_direct: true,
-            dns: "223.5.5.5:53".parse().unwrap(),
-            state: Mutex::new(State::default()),
-        };
-        let address = Address::DomainNameAddress("example.com".into(), 443);
-        let (key, slots) = features(&address);
-        router.observe_dns_failure(&address, DnsFailure::NoAnswer);
-        for _ in 0..64 {
-            assert_eq!(router.bypass(&address), Some(false));
+    fn exact_identity_normalizes_but_ip_and_invalid_names_never_learn() {
+        assert_eq!(target("Example.COM."), target("example.com"));
+        for name in ["127.0.0.1", "single", "-bad.com", "bad..com", "例子.com"] {
+            assert!(Target::from_address(&Address::DomainNameAddress(name.into(), 443)).is_none());
         }
-        let state = router.state.lock().unwrap();
-        assert_eq!(state.direct.predict(&slots), 0.5);
-        assert_eq!(state.history[&key].direct_failures, 0);
+        assert!(Target::from_address(&Address::SocketAddress("1.1.1.1:443".parse().unwrap())).is_none());
+        let mut other_port = target("example.com");
+        other_port.port = 80;
+        assert_ne!(other_port, target("example.com"));
     }
 
     #[test]
-    fn temporary_resolver_saturation_does_not_shorten_existing_cooldown() {
-        let router = Router {
-            allow_direct: true,
-            dns: "223.5.5.5:53".parse().unwrap(),
-            state: Mutex::new(State::default()),
-        };
-        let address = Address::DomainNameAddress("example.com".into(), 443);
-        let (key, _) = features(&address);
-        router.observe_dns_failure(&address, DnsFailure::PolicyFiltered);
-        let until = router.state.lock().unwrap().history[&key].dns_unavailable_until;
-        router.observe_dns_failure(&address, DnsFailure::Busy);
-        assert_eq!(
-            router.state.lock().unwrap().history[&key].dns_unavailable_until,
-            until
-        );
+    fn exploration_requires_evidence_and_is_rate_limited() {
+        let now = Instant::now();
+        let mut state = State::new(now);
+        let a = target("a.example.com");
+        let b = target("b.example.com");
+        assert!(!state.choose(&a, now));
+        proxy_evidence(&mut state, &a, now);
+        proxy_evidence(&mut state, &b, now);
+        assert!(state.choose(&a, now));
+        assert!(!state.choose(&a, now));
+        assert!(!state.choose(&b, now));
+        assert!(state.choose(&b, now + GLOBAL_PROBE_INTERVAL));
+        assert!(!state.choose(&a, now + GLOBAL_PROBE_INTERVAL * 2));
+        assert!(state.choose(&a, now + TARGET_PROBE_INTERVAL));
     }
 
     #[test]
-    fn model_learns_positive_evidence() {
+    fn bounded_weak_evidence_and_latency_are_used_without_double_counting() {
+        let now = Instant::now();
+        let mut state = State::new(now);
+        let key = target("example.com");
+        proxy_evidence(&mut state, &key, now);
+        for _ in 0..8 {
+            state.tunnel(&key, true, Some("EXAMPLE.COM"), now);
+        }
+        assert!(state.history.entries[&key].direct.proven());
+        assert_eq!(state.history.entries[&key].direct.count(), 8.0);
+        assert!(state.choose(&key, now));
+        state.direct_dial(&key, true, Duration::from_millis(100), now);
+        state.direct_dial(&key, true, Duration::from_millis(200), now);
+        assert!((state.history.entries[&key].dial_ms.unwrap() - 120.0).abs() < 0.01);
+        assert_eq!(state.history.entries[&key].direct.count(), 8.0);
+        state.direct_dial(&key, false, Duration::from_millis(1000), now);
+        assert!(!state.choose(&key, now));
+        assert_eq!(state.history.entries[&key].direct.count(), 9.0);
+    }
+
+    #[test]
+    fn dns_and_sni_restrictions_do_not_train_transport() {
+        let now = Instant::now();
+        let mut state = State::new(now);
+        let key = target("example.com");
+        proxy_evidence(&mut state, &key, now);
+        state.dns_failure(&key, DnsFailure::PolicyFiltered, now);
+        let blocked = state.history.entries[&key].blocked_until;
+        state.dns_failure(&key, DnsFailure::Busy, now);
+        assert_eq!(state.history.entries[&key].blocked_until, blocked);
+        assert_eq!(state.direct.predict(&key.features()), 0.5);
+        assert_eq!(state.history.entries[&key].direct.count(), 0.0);
+        assert!(!state.choose(&key, now));
+        state.tunnel(&key, true, Some("other.example.com"), now);
+        assert_eq!(state.history.entries[&key].direct.count(), 0.0);
+        assert!(!state.choose(&key, now + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn lru_evicts_one_entry_and_reads_do_not_extend_ttl() {
+        let now = Instant::now();
+        let mut cache = HistoryCache::default();
+        let keep = target("keep.example.com");
+        cache.observe(&keep, now);
+        for n in 0..MAX_HISTORY - 1 {
+            cache.observe(&target(&format!("{n}.example.com")), now);
+        }
+        cache.touch(&keep, now + Duration::from_secs(1)).unwrap();
+        cache.observe(&target("new.example.com"), now + Duration::from_secs(2));
+        assert_eq!(cache.entries.len(), MAX_HISTORY);
+        assert_eq!(cache.recency.len(), MAX_HISTORY);
+        assert!(cache.entries.contains_key(&keep));
+        assert!(cache.touch(&keep, now + HISTORY_TTL).is_none());
+    }
+
+    #[test]
+    fn epoch_expiry_discards_stale_evidence_and_weights() {
+        let now = Instant::now();
+        let mut state = State::new(now);
+        let key = target("example.com");
+        proxy_evidence(&mut state, &key, now);
+        assert!(state.proxy.predict(&key.features()) > 0.5);
+        assert!(!state.choose(&key, now + HISTORY_TTL));
+        assert!(state.history.entries.is_empty());
+        assert_eq!(state.proxy.predict(&key.features()), 0.5);
+    }
+
+    #[test]
+    fn model_optimizer_is_bounded_and_learns_weak_reward() {
         let mut model = Model::default();
         let features = [0, 1, 2, 3];
         for _ in 0..100 {
-            model.update(&features, 0.75);
+            model.update(&features, WEAK_SUCCESS);
         }
         assert!(model.predict(&features) > 0.65);
+        assert_eq!(model.weights.len() + model.squared_gradients.len(), 8192);
+        let mut evidence = Evidence::default();
+        for _ in 0..1000 {
+            evidence.update(WEAK_SUCCESS);
+        }
+        assert!(evidence.count() <= 33.0);
     }
 }

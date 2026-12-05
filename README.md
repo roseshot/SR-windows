@@ -151,12 +151,10 @@ Typed DNS failures pause direct exploration for one, five or thirty seconds with
 TCP model as a dial failure. A proxy attempt preserves the domain for
 resolution on the Shadowsocks server. DNS responses remain untrusted;
 there is no joint lookup or cross-resolver comparison. Do not enable exploration if direct access
-is not acceptable. The learner uses bounded, in-memory hashed features and transport observations,
-not verified TLS/application success. Passive TLS ClientHello SNI is inspected only after connection
+is not acceptable. The learner uses separate direct/proxy logistic models with AdaGrad, exact canonical host/port history (4096 LRU entries), bounded fractional Bayesian transport-reward evidence, and direct-dial EWMA latency. Weights and optimizer arrays total 64 KiB. Unknown targets initially use proxy; exploration requires at least two observed two-way proxy exchanges, with one probe per 10 seconds globally and per 60 seconds per target. Direct promotion requires at least eight effective direct observations and a conservative reward score, not a calibrated application-success probability. Dial failures cool down for two minutes. The learner ages all model/history state in 30-minute epochs. It does not infer proxy RTT or verified TLS/application success. Passive TLS ClientHello SNI is inspected only after connection
 establishment, for feedback. The parser handles TCP segmentation and fragmented TLS records,
 collects at most 4096 handshake bytes across 32 records, releases the handshake buffer when
-finished, and ignores ECH, oversized and unsupported messages. SNI is not yet a model feature or
-a first-connection routing input. No MITM, TLS termination,
+finished, and ignores ECH, oversized and unsupported messages. Observed SNI mismatch suppresses learned direct routing for five minutes; matching SNI is not an extra reward. SNI does not authorize direct access, rewrite a target, or participate in first-connection routing. No MITM, TLS termination,
 certificate installation, application payload logging, destination rewriting, or request replay.
 Adaptive selection is restricted to TCP; UDP uses rule/default decisions pinned per association and destination (up to 256 destinations per association; new destinations are dropped when full).
 Models are reset when the service stops. The optional DNS relay selects one resolver before the
