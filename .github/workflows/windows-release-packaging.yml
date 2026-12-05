@@ -188,6 +188,8 @@ jobs:
             cmp dist/UPSTREAM.json "dist/$receipt"
             rm "dist/$receipt"
           done
+      - name: Verify archive contents and native executable architectures
+        run: python3 scripts/verify_release_packages.py --dist dist --core .upstream/shadowsocks-rust --client-license LICENSE
       - name: Verify complete asset set and create checksums
         run: |
           set -euo pipefail

@@ -157,6 +157,8 @@ jobs:
             executable_sha256 = (Get-FileHash target/x86_64-pc-windows-msvc/release/sr-windows.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           } | ConvertTo-Json | Set-Content -Encoding utf8 memory-results/client-build.json
           ./scripts/measure-client-baseline.ps1 -Executable target/x86_64-pc-windows-msvc/release/sr-windows.exe
+      - name: Test release archive integrity checker
+        run: python scripts/test_release_packages.py
       - name: Check Python memory workload syntax
         run: python -m py_compile scripts/memory_fixture.py scripts/measure-client-workload.py scripts/measure-proxy-workload.py scripts/generate-geosite-fixture.py scripts/validate-dns-sources.py scripts/measure-ml-feedback.py scripts/measure-throughput.py scripts/verify-release-evidence.py
       - name: Sample concurrent local direct TCP traffic

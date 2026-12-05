@@ -323,3 +323,16 @@ sub-1% overhead relative to unpatched upstream or real traffic. Do not
 enforce the noisy performance threshold as a hard gate. Workload failures
 still fail CI. First measurements pending. The previous lifecycle
 benchmark's exact service.rs rustfmt difference is corrected.
+
+## Final release archive verification
+
+The no-artifact draft finalization job additionally validates native PE32+
+x64 and little-endian ELF64 x64/arm64 headers, executable mode on Linux,
+exact archive member sets (no links, traversal or duplicates), byte-identical
+embedded UPSTREAM.json and upstream LICENSE, and original systemd template
+bytes before creating SHA256SUMS. The standalone checker reads archive members
+without extracting paths, and ordinary Windows validation runs synthetic
+positive and negative archive tests. Header validation is not a substitute
+for running the packaged executables or auditing all third-party licenses.
+The release pipeline still builds independently after validation; no claim
+of identical compiled binaries is made. No new Actions Artifact is used.
