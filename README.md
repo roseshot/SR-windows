@@ -11,7 +11,7 @@ A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/sh
 - Loopback SOCKS5 (TCP/UDP) and HTTP (TCP) listeners.
 - Windows system tray with show and quit actions.
 - Explicit start, stop, and shutdown states.
-- Optional save, load, and delete of a single profile using user-scoped Windows DPAPI.
+- Optional save, load, and delete of a single DPAPI-protected profile beside the executable.
 - Credentials and share URLs are excluded from application debug output.
 
 ## Build
@@ -49,7 +49,11 @@ Local readiness does not prove that the remote server is reachable or that its c
 
 ## Profile storage
 
-Saving is opt-in. Select **Save profile** to store the current profile, **Load profile** to restore it, or **Delete saved profile** to remove the stored copy. The complete serialized profile is encrypted using Windows DPAPI with the current user's credentials and stored as one binary value under HKCU. Share URLs are not stored separately. DPAPI protects data at rest; it does not protect against malicious processes running as the same user. Deleting a profile does not guarantee forensic erasure.
+Saving is opt-in. Select **Save profile** to store the current profile, **Load profile** to restore it, or **Delete saved profile** to remove the stored copy. The file `config.dat` is saved beside the running executable, regardless of the working directory. No application profile is stored in the registry or AppData.
+
+The complete versioned JSON profile is encrypted with user-scoped Windows DPAPI before writing to disk. Saves replace the existing file through a temporary file in the same directory. Share URLs are not stored separately. DPAPI protects data at rest, not against malicious processes running as the same user. The file may not decrypt under a different Windows account or on another computer. Keep the executable in a writable directory; saving fails rather than silently choosing another location. Deleting a profile does not guarantee forensic erasure.
+
+Older development builds stored profiles under HKCU. Those values are not automatically imported or deleted; load the profile in the old build and re-enter or import it in the new build before removing the legacy value.
 
 ## Architecture
 
@@ -57,7 +61,7 @@ Saving is opt-in. Select **Save profile** to store the current profile, **Load p
 - src/config.rs: validation and translation into upstream service configuration.
 - src/service.rs: dedicated Tokio runtime, cancellation, and lifecycle events.
 - src/tray.rs: native Windows tray integration.
-- src/storage.rs: versioned profile persistence and user-scoped DPAPI protection.
+- src/storage.rs: executable-relative profile persistence and user-scoped DPAPI protection.
 
 The UI owns the active worker and allows edits only while it is stopped. A dedicated runtime isolates networking from the GUI, and shutdown disposes of the runtime before another worker can start. Local listeners are loopback-only by design.
 

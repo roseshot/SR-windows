@@ -85,7 +85,7 @@ impl App {
             #[cfg(windows)]
             Message::SaveProfile if self.worker.is_none() => {
                 self.notice = crate::storage::save(&self.profile)
-                    .map(|()| "Profile saved with Windows DPAPI protection.".into())
+                    .map(|()| "Profile saved to config.dat beside the executable.".into())
                     .unwrap_or_else(|error| error);
             }
             #[cfg(windows)]
@@ -308,7 +308,7 @@ impl App {
             button("Open Windows proxy settings").on_press(Message::ProxySettings),
             text("To use the system proxy, manually configure the HTTP listener in Windows. Disable or restore it before stopping the proxy.").size(14),
             text(&self.notice).size(15),
-            text("Saving is optional. Saved profiles are protected by Windows DPAPI.").size(13),
+            text("Saved profiles use DPAPI and config.dat beside the executable.").size(13),
         ]
         .spacing(10)
         .padding(24);
