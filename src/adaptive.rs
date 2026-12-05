@@ -10,7 +10,7 @@ use shadowsocks::relay::Address;
 use shadowsocks_service::local::adaptive::{AdaptiveRouter, DnsFailure};
 
 const DIMENSIONS: usize = 4096;
-const MAX_HISTORY: usize = 4096;
+const MAX_HISTORY: usize = 2048;
 const HISTORY_TTL: Duration = Duration::from_secs(30 * 60);
 const GLOBAL_PROBE_INTERVAL: Duration = Duration::from_secs(10);
 const TARGET_PROBE_INTERVAL: Duration = Duration::from_secs(60);
@@ -62,8 +62,7 @@ impl Model {
         for &i in features {
             let sum = &mut self.squared_gradients[i];
             *sum = (*sum + gradient * gradient).min(1024.0);
-            self.weights[i] =
-                (self.weights[i] + 0.1 * gradient / sum.sqrt()).clamp(-4.0, 4.0);
+            self.weights[i] = (self.weights[i] + 0.1 * gradient / sum.sqrt()).clamp(-4.0, 4.0);
         }
     }
 }
@@ -277,7 +276,8 @@ impl State {
     fn expire(&mut self, now: Instant) {
         if now.duration_since(self.epoch) >= HISTORY_TTL {
             // Bound cross-destination model aging as well as exact history.
-            // Network identity and in-flight observation epochs are future work.
+            // Worker rebuilds isolate network and node generations. In-flight
+            // observations within a generation are not time-epoch tagged.
             *self = Self::new(now);
         }
     }
@@ -398,7 +398,14 @@ impl AdaptiveRouter for Router {
         }
     }
 
-    fn observe_tunnel(&self, address: &Address, direct: bool, sni: Option<&str>, up: u64, down: u64) {
+    fn observe_tunnel(
+        &self,
+        address: &Address,
+        direct: bool,
+        sni: Option<&str>,
+        up: u64,
+        down: u64,
+    ) {
         // Missing bytes are unknown, not a negative reward.
         if up == 0 || down == 0 {
             return;
@@ -455,7 +462,9 @@ mod tests {
         for name in ["127.0.0.1", "single", "-bad.com", "bad..com", "例子.com"] {
             assert!(Target::from_address(&Address::DomainNameAddress(name.into(), 443)).is_none());
         }
-        assert!(Target::from_address(&Address::SocketAddress("1.1.1.1:443".parse().unwrap())).is_none());
+        assert!(
+            Target::from_address(&Address::SocketAddress("1.1.1.1:443".parse().unwrap())).is_none()
+        );
         let mut other_port = target("example.com");
         other_port.port = 80;
         assert_ne!(other_port, target("example.com"));

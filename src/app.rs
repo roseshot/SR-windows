@@ -600,6 +600,12 @@ impl App {
                         "Local listeners are ready. Remote connectivity is not verified.".into();
                 }
                 Event::Ready(_) => {}
+                Event::Reconnected(flow) if self.status == Status::Running => {
+                    self.traffic.attach(flow);
+                    self.notice = "Network or proxy changed. Connections re-established on demand."
+                        .into();
+                }
+                Event::Reconnected(_) => {}
                 Event::Switched(id, result) => {
                     if self.status == Status::Running && self.pending_switch == Some(id) {
                         self.pending_switch = None;
@@ -607,7 +613,7 @@ impl App {
                             Ok(()) => {
                                 self.proxies.selected = Some(id);
                                 self.sync_draft();
-                                self.changed("Proxy switched. Existing connections may drain.");
+                                self.changed("Proxy switched. Existing connections must reconnect.");
                             }
                             Err(error) => self.notice = error,
                         }

@@ -5,7 +5,6 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use shadowsocks::config::ServerSource;
 use shadowsocks_service::{
     config::{Config, ServerInstanceConfig},
     local::Server,
@@ -15,8 +14,16 @@ use tokio::sync::{mpsc as async_mpsc, oneshot};
 
 pub enum Event {
     Ready(Arc<FlowStat>),
+    Reconnected(Arc<FlowStat>),
     Switched(u64, Result<(), String>),
     Finished(Result<(), String>),
+}
+
+enum GenerationExit {
+    Stop,
+    Switch(u64, Vec<ServerInstanceConfig>),
+    #[cfg(windows)]
+    Network(Option<u64>),
 }
 
 pub struct Worker {
@@ -38,92 +45,138 @@ impl Worker {
             .name("shadowsocks-local".into())
             .spawn(move || {
                 let result = (|| {
-                    // Parsing large rule databases belongs on the worker, not the UI thread.
+                    // Keep only the small, uncompiled configuration between generations.
+                    // Drop each runtime before allocating the next core, ACL, DNS cache
+                    // or learner. No old tunnel observer can train a new generation.
+                    let mut config = config;
+                    let mut pending_switch = None;
+                    let mut first = true;
                     #[cfg(windows)]
-                    let (config, _acl_file) = crate::routing::configure(config, &policy)?;
+                    let mut network = crate::network::snapshot();
                     #[cfg(windows)]
-                    let router = {
-                        use shadowsocks_service::{config::DnsConfig, local::dns::NameServerAddr};
+                    let mut lease = None;
 
-                        let DnsConfig::LocalDns(NameServerAddr::SocketAddr(direct)) = &config.dns
-                        else {
-                            return Err("Missing configured direct DNS endpoint.".into());
-                        };
-                        policy.adaptive.router(*direct)
-                    };
-                    #[cfg(not(windows))]
-                    let router = None;
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|_| "Unable to initialize the network runtime.".to_owned())?;
-
-                    let result = runtime.block_on(async {
-                        // Cancellation also covers initialization, which may perform network I/O.
-                        let server = tokio::select! {
-                            _ = &mut cancellation => return Ok(()),
-                            result = tokio::time::timeout(
-                                Duration::from_secs(15),
-                                // Explicitly opt into single-source DNS even without a learner.
-                                Server::new_with_adaptive_router(config, router),
-                            ) => match result {
-                                Ok(Ok(server)) => server,
-                                Ok(Err(_)) => return Err(
-                                    "Unable to start the local proxy. Check the ports and configuration."
-                                        .to_owned(),
-                                ),
-                                Err(_) => return Err("Local proxy startup timed out.".to_owned()),
-                            },
-                        };
-
-                        // Take ownership only after the HTTP listener is constructed.
+                    let result = loop {
                         #[cfg(windows)]
-                        let lease = system_proxy_port
-                            .map(crate::system_proxy::Lease::acquire)
-                            .transpose()?;
+                        let (generation_config, _acl_file) =
+                            crate::routing::configure(config.clone(), &policy)?;
+                        #[cfg(not(windows))]
+                        let generation_config = config.clone();
+                        #[cfg(windows)]
+                        let router = {
+                            use shadowsocks_service::{config::DnsConfig, local::dns::NameServerAddr};
 
-                        let balancer = server.server_balancer().clone();
-                        let flow = balancer.context().flow_stat();
-                        if sender.send(Event::Ready(flow)).is_err() {
-                            return Ok(());
-                        }
+                            let DnsConfig::LocalDns(NameServerAddr::SocketAddr(direct)) =
+                                &generation_config.dns
+                            else {
+                                return Err("Missing configured direct DNS endpoint.".into());
+                            };
+                            let mut settings = policy.adaptive.clone();
+                            if network.is_none() {
+                                // An unknown network must never authorize learned direct access.
+                                settings.allow_direct_unknown = false;
+                            }
+                            settings.router(*direct)
+                        };
+                        #[cfg(not(windows))]
+                        let router = None;
 
-                        // The upstream balancer swaps its context only after constructing the
-                        // replacement; keep listeners and existing connections alive meanwhile.
-                        let switch_task = async {
-                            while let Some((id, servers)) = requests.recv().await {
-                                let result = tokio::time::timeout(
+                        let runtime = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|_| "Unable to initialize the network runtime.".to_owned())?;
+
+                        let exit = runtime.block_on(async {
+                            let server = tokio::select! {
+                                biased;
+                                _ = &mut cancellation => return Ok(GenerationExit::Stop),
+                                result = tokio::time::timeout(
                                     Duration::from_secs(15),
-                                    balancer.reset_servers(servers, &[ServerSource::Default]),
-                                )
-                                .await;
-                                let result = match result {
-                                    Ok(Ok(())) => Ok(()),
-                                    Ok(Err(_)) => Err("Unable to switch upstream proxy.".into()),
-                                    Err(_) => Err("Proxy switch timed out.".into()),
-                                };
-                                if sender.send(Event::Switched(id, result)).is_err() {
-                                    break;
+                                    Server::new_with_adaptive_router(generation_config, router),
+                                ) => match result {
+                                    Ok(Ok(server)) => server,
+                                    Ok(Err(_)) => return Err(
+                                        "Unable to start the local proxy. Check the ports and configuration."
+                                            .to_owned(),
+                                    ),
+                                    Err(_) => return Err("Local proxy startup timed out.".to_owned()),
+                                },
+                            };
+
+                            // Keep the lease throughout a reconnect. Do not temporarily
+                            // restore direct system access while listeners are being rebuilt.
+                            #[cfg(windows)]
+                            if lease.is_none() {
+                                lease = system_proxy_port
+                                    .map(crate::system_proxy::Lease::acquire)
+                                    .transpose()?;
+                            }
+
+                            let flow = server.server_balancer().context().flow_stat();
+                            let event = if first {
+                                Event::Ready(flow)
+                            } else {
+                                Event::Reconnected(flow)
+                            };
+                            if sender.send(event).is_err() {
+                                return Ok(GenerationExit::Stop);
+                            }
+                            first = false;
+                            if let Some(id) = pending_switch.take()
+                                && sender.send(Event::Switched(id, Ok(()))).is_err()
+                            {
+                                return Ok(GenerationExit::Stop);
+                            }
+
+                            #[cfg(windows)]
+                            let network_change = crate::network::changed(network);
+                            #[cfg(not(windows))]
+                            let network_change = std::future::pending::<()>();
+
+                            tokio::select! {
+                                biased;
+                                _ = &mut cancellation => Ok(GenerationExit::Stop),
+                                request = requests.recv() => Ok(match request {
+                                    Some((id, servers)) => GenerationExit::Switch(id, servers),
+                                    None => GenerationExit::Stop,
+                                }),
+                                changed = network_change => {
+                                    #[cfg(windows)]
+                                    { Ok(GenerationExit::Network(changed)) }
+                                    #[cfg(not(windows))]
+                                    { let _ = changed; Ok(GenerationExit::Stop) }
+                                },
+                                result = server.run() => match result {
+                                    Ok(()) => Err("The local proxy stopped unexpectedly.".to_owned()),
+                                    Err(_) => Err("The local proxy failed while running.".to_owned()),
+                                },
+                            }
+                        });
+
+                        // Shutdown cancels all spawned tasks and releases their sockets,
+                        // per-generation DNS caches, UDP associations and observers.
+                        drop(runtime);
+                        match exit {
+                            Ok(GenerationExit::Stop) => break Ok(()),
+                            Ok(GenerationExit::Switch(id, servers)) => {
+                                config.server = servers;
+                                pending_switch = Some(id);
+                                #[cfg(windows)]
+                                {
+                                    network = crate::network::snapshot();
                                 }
                             }
-                        };
-                        let result = tokio::select! {
-                            _ = &mut cancellation => Ok(()),
-                            _ = switch_task => Ok(()),
-                            result = server.run() => match result {
-                                Ok(()) => Err("The local proxy stopped unexpectedly.".to_owned()),
-                                Err(_) => Err("The local proxy failed while running.".to_owned()),
-                            },
-                        };
-                        #[cfg(windows)]
-                        if let Some(lease) = lease {
-                            lease.release()?;
+                            #[cfg(windows)]
+                            Ok(GenerationExit::Network(current)) => {
+                                network = current;
+                            }
+                            Err(error) => break Err(error),
                         }
-                        result
-                    });
-
-                    // Dropping the runtime ends background tasks before the UI permits a restart.
-                    drop(runtime);
+                    };
+                    #[cfg(windows)]
+                    if let Some(lease) = lease {
+                        lease.release()?;
+                    }
                     result
                 })();
 
@@ -196,13 +249,20 @@ mod tests {
         let mut worker =
             Worker::start(profile(8388), crate::routing::Policy::default(), None).unwrap();
         let ready = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
-        match ready {
-            Event::Ready(_) => (),
+        let previous_flow = match ready {
+            Event::Ready(flow) => flow,
             Event::Finished(result) => panic!("Worker exited before readiness: {result:?}"),
-            Event::Switched(..) => panic!("Unexpected switch event before readiness"),
-        }
+            Event::Switched(..) | Event::Reconnected(_) => {
+                panic!("Unexpected reconnect event before readiness")
+            }
+        };
 
         worker.switch(2, profile(8389)).unwrap();
+        let reconnected = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
+        let Event::Reconnected(new_flow) = reconnected else {
+            panic!("Expected a new core generation");
+        };
+        assert!(!Arc::ptr_eq(&previous_flow, &new_flow));
         let switched = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(matches!(switched, Event::Switched(2, Ok(()))));
 
