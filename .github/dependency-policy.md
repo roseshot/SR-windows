@@ -1,41 +1,36 @@
 # Dependency maintenance
 
-Dependabot checks Cargo dependencies and GitHub Actions every Tuesday at 05:00 UTC using its native schedule. Routine version updates are grouped into Cargo patch, Cargo minor/major, and GitHub Actions pull requests. Cargo has a limit of three open version-update pull requests; GitHub Actions has a limit of one. Security updates are independent of this schedule and are not suppressed. Grouping reduces redundant builds but does not guarantee a fixed number of pull requests.
+Dependabot checks Cargo and GitHub Actions every Tuesday at 05:00 UTC using its native schedule. Routine version updates are grouped by ecosystem, with one open version-update pull request per ecosystem. Security updates are independent of the schedule and may create additional pull requests.
 
-Only Cargo patch updates that modify Cargo.toml or Cargo.lock are eligible for automatic squash merging. Minor and major updates, changes to workflow dependencies, and updates without a lockfile require manual review. The privileged workflow does not check out or run pull request code. All pull requests must pass the required Windows CI check. The merge workflow is triggered only for changes to Cargo.toml or Cargo.lock and skips the grouped Cargo review branch. Verified metadata remains the final version-change gate. Concurrent runs for the same pull request are cancelled when superseded. Windows CI keeps its required build job for every pull request targeting main and verifies direct pushes to main; it cancels superseded runs without skipping required checks. No additional scheduled Actions workflow is needed.
+All non-draft Dependabot pull requests targeting main are eligible for automatic squash merging, regardless of ecosystem, semantic version change, or lockfile presence. The required Windows CI build must pass and the branch must be up to date. GitHub enforces all applicable repository rules, and the automation never requests an administrator bypass.
+
+The privileged workflow verifies the event actor and pull request author using GitHub-provided context. It never checks out or executes pull request code. It uses the built-in GitHub token and CLI, without a metadata action, separate scheduled workflow, or Actions artifacts. Superseded runs for the same pull request are cancelled.
 
 ## Repository settings
 
-Under **Settings > General > Pull Requests**, enable **Allow squash merging**, **Allow auto-merge**, and **Automatically delete head branches**. Disabling merge commits is optional.
+Under **Settings > General > Pull Requests**, enable **Allow squash merging**, **Allow auto-merge**, and **Automatically delete head branches**.
 
-Under **Settings > Rules > Rulesets**, create an active branch ruleset targeting main:
+Under **Settings > Rules > Rulesets**, keep an active branch ruleset targeting main:
 
 - Require a pull request before merging.
-- Required approvals: 0 (to permit unattended Dependabot updates).
+- Required approvals: 0.
 - Allowed merge methods: squash.
-- Require status checks to pass: select the **build** job from **GitHub Actions**.
+- Require the **build** check from **GitHub Actions** (integration ID 15368).
 - Require branches to be up to date before merging.
 - Block force pushes and restrict deletions.
 - Require linear history.
-- Leave merge queue and signed-commit requirements disabled unless the automation is updated accordingly.
 - Do not add GitHub Actions or Dependabot as bypass actors.
 
-For a repository owner who intentionally retains direct pushes, a repository administrator may be configured as an Always bypass actor. This bypass also exempts that actor from the required CI checks; use it only for reviewed and locally tested changes. For stronger protection, omit all bypass actors and use pull requests for every change.
+The repository administrator may retain an Always bypass for intentional direct pushes, but that exemption also bypasses CI requirements for the administrator. The automation does not use that exemption.
 
-Under **Settings > Actions > General**, keep the default workflow token permissions read-only. The auto-merge workflow requests write access only for its trusted merge job. It does not approve pull requests, require a personal access token, or use Actions artifacts.
-
-Enable Dependabot alerts and security updates under the repository security settings.
+Under **Settings > Actions > General**, keep default workflow token permissions read-only. Only the trusted auto-merge job requests write access. Enable Dependabot alerts and security updates under the repository security settings.
 
 ## Actions execution policy
 
-Since December 2, 2026, GitHub blocks pull_request_target by default in public repositories. Under **Settings > Actions > Policies**, create an active policy scoped only to `.github/workflows/dependabot-auto-merge.yml` that permits the `pull_request_target` event. If restricting actors, permit Dependabot. Do not allow the event repository-wide. The workflow must never check out or execute untrusted pull request code. Check **Policy insights** for blocked runs.
-
-See [GitHub's workflow execution policy documentation](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution).
+Keep the existing scoped policy permitting the pull_request_target event for .github/workflows/dependabot-auto-merge.yml. Do not enable privileged execution repository-wide. Check Policy insights if a run is blocked.
 
 ## Verification
 
-Commit Cargo.lock, confirm Windows CI is passing, and enable the ruleset and repository auto-merge setting before relying on automation. Check the first Dependabot patch pull request to confirm the auto-merge job succeeds and the pull request remains blocked until the required Windows CI build passes.
+Confirm the first eligible Dependabot pull request enables auto-merge and remains blocked until required CI succeeds. The workflow refuses to enable auto-merge if the required GitHub Actions build check or strict status-check policy is missing. Existing open pull requests may retain their previous grouping until Dependabot processes the new configuration.
 
-Existing open pull requests may retain their original grouping until Dependabot processes the new configuration. Minor and major updates, including potentially breaking pre-1.0 minor versions, must be reviewed manually.
-
-The workflow deliberately refuses to enable auto-merge when the required GitHub Actions build check (integration ID 15368) or strict status-check policy is missing. The owner can still review and merge updates manually.
+Cargo.lock should still be committed for reproducible application builds and releases. It is not an additional auto-merge eligibility gate.
