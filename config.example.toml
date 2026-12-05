@@ -10,6 +10,7 @@ start_proxy_on_login = false
 [routing]
 enabled = false
 default = "proxy"
+direct_geoip = false
 direct = ["geosite:cn"]
 proxy = []
 

@@ -46,7 +46,7 @@ fn checksum_matches(bytes: &[u8], checksum: &str) -> bool {
     expected.len() == 64 && format!("{:x}", Sha256::digest(bytes)).eq_ignore_ascii_case(expected)
 }
 
-pub fn update_rules() -> Result<(), String> {
+pub fn update_rules(include_geoip: bool) -> Result<(), String> {
     let directory = crate::resources::root()?;
     let staged = crate::resources::stage(&directory)?;
     let client = client()?;
@@ -61,22 +61,31 @@ pub fn update_rules() -> Result<(), String> {
     if tag.len() != 12 || !tag.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err("Unexpected routing database release tag.".into());
     }
-    // GeoIP is TUN-only; current listeners need only the GeoSite database.
-    let name = "geosite.dat";
-    let url = format!("{RULES}/{tag}/{name}");
-    let bytes = get(&client, &url, MAX_DATABASE)?;
-    let checksum = get(&client, &format!("{url}.sha256sum"), 4096)?;
-    let checksum = std::str::from_utf8(&checksum).map_err(|_| "Invalid checksum file.")?;
-    if !checksum_matches(&bytes, checksum) {
-        return Err("Routing database checksum mismatch.".into());
+    let names = if include_geoip {
+        &["geosite.dat", "geoip.dat"][..]
+    } else {
+        &["geosite.dat"][..]
+    };
+    for &name in names {
+        let url = format!("{RULES}/{tag}/{name}");
+        let bytes = get(&client, &url, MAX_DATABASE)?;
+        let checksum = get(&client, &format!("{url}.sha256sum"), 4096)?;
+        let checksum = std::str::from_utf8(&checksum).map_err(|_| "Invalid checksum file.")?;
+        if !checksum_matches(&bytes, checksum) {
+            return Err("Routing database checksum mismatch.".into());
+        }
+        if name == "geoip.dat" {
+            crate::geoip::validate_data(&bytes)?;
+        } else {
+            crate::routing::validate_data(name, &bytes)?;
+        }
+        crate::resources::write(staged.path(), name, &bytes)?;
+        crate::resources::write(
+            staged.path(),
+            &format!("{name}.sha256sum"),
+            checksum.as_bytes(),
+        )?;
     }
-    crate::routing::validate_data(name, &bytes)?;
-    crate::resources::write(staged.path(), name, &bytes)?;
-    crate::resources::write(
-        staged.path(),
-        &format!("{name}.sha256sum"),
-        checksum.as_bytes(),
-    )?;
     crate::resources::activate(&directory, staged)
 }
 

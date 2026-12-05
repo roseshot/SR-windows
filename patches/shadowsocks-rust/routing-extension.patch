@@ -1,9 +1,8 @@
 diff --git a/crates/shadowsocks-service/src/local/adaptive.rs b/crates/shadowsocks-service/src/local/adaptive.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..336396ea51cdda7503ecbfd022fa326dae3bc010
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/adaptive.rs
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,306 @@
 +//! Optional, instance-scoped routing extension for v1 local services.
 +//!
 +//! Implementations must be nonblocking. Only bounded TLS handshake metadata is exposed.
@@ -64,6 +63,15 @@ index 0000000000000000000000000000000000000000..336396ea51cdda7503ecbfd022fa326d
 +pub trait AdaptiveRouter: Send + Sync {
 +    /// Return true for direct, false for proxy, or None for safe proxy default.
 +    fn bypass(&self, address: &Address) -> Option<bool>;
++
++    /// Whether this policy also performs adaptive routing and observation.
++    fn adaptive_enabled(&self) -> bool { true }
++
++    /// Optional explicit-domain DNS source for a post-resolution IP policy.
++    fn explicit_direct_dns_endpoint(&self) -> Option<std::net::SocketAddr> { None }
++
++    /// Classify an already resolved candidate; never perform DNS here.
++    fn explicit_direct_ip_bypassed(&self, _ip: std::net::IpAddr) -> bool { false }
 +
 +    /// One direct DNS endpoint for an explicitly authorized adaptive direct route.
 +    fn direct_dns_endpoint(&self) -> Option<std::net::SocketAddr> {
@@ -303,10 +311,9 @@ index 0000000000000000000000000000000000000000..336396ea51cdda7503ecbfd022fa326d
 +}
 diff --git a/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c09f1cb49a497a06fbb1a521c5962632a843486b
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,281 @@
 +//! Resolve opt-in adaptive direct TCP destinations using only the selected local resolver.
 +//!
 +//! Responses are untrusted candidates, not authenticated DNS data. Never query the
@@ -394,11 +401,21 @@ index 0000000000000000000000000000000000000000..c09f1cb49a497a06fbb1a521c5962632
 +        target: &Address,
 +        opts: &ConnectOpts,
 +    ) -> Result<Vec<SocketAddr>, DnsFailure> {
++        let local = context.adaptive_router().and_then(|router| router.direct_dns_endpoint())
++            .ok_or(DnsFailure::Unavailable)?;
++        self.select_at(context, target, opts, local).await
++    }
++
++    pub(crate) async fn select_at(
++        &self,
++        context: &ServiceContext,
++        target: &Address,
++        opts: &ConnectOpts,
++        local: SocketAddr,
++    ) -> Result<Vec<SocketAddr>, DnsFailure> {
 +        let Address::DomainNameAddress(host, port) = target else {
 +            return Err(DnsFailure::InvalidName);
 +        };
-+        let local = context.adaptive_router().and_then(|router| router.direct_dns_endpoint())
-+            .ok_or(DnsFailure::Unavailable)?;
 +        let mut name = Name::from_utf8(host).map_err(|_| DnsFailure::InvalidName)?;
 +        name.set_fqdn(true);
 +        let key = (name.to_ascii().to_ascii_lowercase(), local);
@@ -737,7 +754,6 @@ index 5901dfffc64f22502623c07ad09edb027a07afac..508e475c94d5025ff274072eda274be5
  
                          let _ = match server_opt {
 diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crates/shadowsocks-service/src/local/net/udp/association.rs
-index c070145c2a461aac65220af6d022b736d3c69e4b..bc0ea885e6694147d265c862708eb481e62daebb 100644
 --- a/crates/shadowsocks-service/src/local/net/udp/association.rs
 +++ b/crates/shadowsocks-service/src/local/net/udp/association.rs
 @@ -309,6 +309,8 @@ where
@@ -745,7 +761,7 @@ index c070145c2a461aac65220af6d022b736d3c69e4b..bc0ea885e6694147d265c862708eb481
      server_session: Option<ServerSessionContext>,
      server_session_expire_duration: Duration,
 +    #[cfg(feature = "local-routing-extension")]
-+    route_pins: Option<std::collections::HashMap<Address, bool>>,
++    route_pins: Option<std::collections::HashMap<Address, (bool, Option<Address>)>>,
  }
  
  impl<W> Drop for UdpAssociationContext<W>
@@ -767,28 +783,37 @@ index c070145c2a461aac65220af6d022b736d3c69e4b..bc0ea885e6694147d265c862708eb481
          };
          let handle = tokio::spawn(async move { assoc.dispatch_packet(receiver).await });
  
-@@ -514,6 +520,25 @@ where
+@@ -514,6 +520,34 @@ where
  
      async fn dispatch_received_packet(&mut self, target_addr: &Address, data: &[u8]) {
          // Check if target should be bypassed. If so, send packets directly.
 +        #[cfg(feature = "local-routing-extension")]
-+        let bypassed = if let Some(pins) = &mut self.route_pins {
-+            if let Some(&route) = pins.get(target_addr) {
-+                route
++        let (bypassed, resolved) = if let Some(pins) = &mut self.route_pins {
++            if let Some(route) = pins.get(target_addr) {
++                route.clone()
 +            } else {
 +                // Never evict a live pin and silently change an existing flow's egress.
 +                if pins.len() >= 256 {
 +                    debug!("udp association route pin capacity reached");
 +                    return;
 +                }
-+                let route = self.balancer.is_empty()
-+                    || self.context.extension_decision(target_addr, false).await.is_direct();
-+                pins.insert(target_addr.clone(), route);
++                let route = if !self.balancer.is_empty() {
++                    match self.context.explicit_direct_destination(target_addr, self.context.connect_opts_ref()).await {
++                        Some(Ok((direct, target))) => (direct, Some(target)),
++                        Some(Err(_)) => return,
++                        None => (self.context.extension_decision(target_addr, false).await.is_direct(), None),
++                    }
++                } else {
++                    (true, None)
++                };
++                pins.insert(target_addr.clone(), route.clone());
 +                route
 +            }
 +        } else {
-+            self.balancer.is_empty() || self.context.check_target_bypassed(target_addr).await
++            (self.balancer.is_empty() || self.context.check_target_bypassed(target_addr).await, None)
 +        };
++        #[cfg(feature = "local-routing-extension")]
++        let target_addr = resolved.as_ref().unwrap_or(target_addr);
 +        #[cfg(not(feature = "local-routing-extension"))]
          let bypassed = self.balancer.is_empty() || self.context.check_target_bypassed(target_addr).await;
  
@@ -966,7 +991,7 @@ diff --git a/crates/shadowsocks-service/src/local/context/extension.rs b/crates/
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/context/extension.rs
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,169 @@
 +//! Instance-scoped routing extension. No state is allocated for the default path.
 +use std::{io, sync::Arc};
 +use shadowsocks::relay::socks5::Address;
@@ -1006,7 +1031,35 @@ new file mode 100644
 +    /// Obtain the optional instance-scoped routing observer.
 +    #[cfg(feature = "local-routing-extension")]
 +    pub(crate) fn adaptive_router(&self) -> Option<Arc<dyn adaptive::AdaptiveRouter>> {
-+        self.extension.as_ref()?.router.clone()
++        self.extension.as_ref()?.router.as_ref().filter(|router| router.adaptive_enabled()).cloned()
++    }
++
++    /// Resolve only explicitly bypassed domains at the selected direct source.
++    /// Prefer a domestic candidate; otherwise pin one numerical proxy target.
++    pub(crate) async fn explicit_direct_destination(
++        &self,
++        addr: &Address,
++        opts: &shadowsocks::net::ConnectOpts,
++    ) -> Option<Result<(bool, Address), adaptive::DnsFailure>> {
++        if !matches!(addr, Address::DomainNameAddress(..))
++            || self.explicit_proxy_rule(addr) != Some(false)
++        {
++            return None;
++        }
++        let extension = self.extension.as_ref()?;
++        let router = extension.router.as_ref()?;
++        let endpoint = router.explicit_direct_dns_endpoint()?;
++        let result = async {
++            let cache = extension.candidate_cache.as_ref().ok_or(adaptive::DnsFailure::Unavailable)?;
++            let candidates = cache.select_at(self, addr, opts, endpoint).await?;
++            let selected = candidates.iter().find(|candidate| router.explicit_direct_ip_bypassed(candidate.ip()));
++            let (direct, candidate) = match selected {
++                Some(candidate) => (true, *candidate),
++                None => (false, *candidates.first().ok_or(adaptive::DnsFailure::NoAnswer)?),
++            };
++            Ok((direct, Address::SocketAddress(candidate)))
++        }.await;
++        Some(result)
 +    }
 +
 +    /// Opt into exclusive DNS source selection and optional adaptive routing.
@@ -1401,7 +1454,7 @@ diff --git a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream/exte
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream/extension.rs
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,75 @@
 +//! Opt-in TCP routing; the upstream connector remains the default.
 +use super::*;
 +
@@ -1412,6 +1465,14 @@ new file mode 100644
 +        addr: Address,
 +        opts: &ConnectOpts,
 +    ) -> io::Result<Self> {
++        if let Some(resolved) = context.explicit_direct_destination(&addr, opts).await {
++            let (direct, target) = resolved.map_err(|error| io::Error::other(format!("Explicit direct DNS: {error:?}")))?;
++            return if direct {
++                Self::connect_bypassed_with_opts_inner(context, target, opts).await
++            } else {
++                Self::connect_proxied_with_opts_inner(context, server, target, opts).await
++            };
++        }
 +        let decision = context.extension_decision(&addr, true).await;
 +        if decision.is_direct() {
 +            if context.adaptive_router().is_some() {

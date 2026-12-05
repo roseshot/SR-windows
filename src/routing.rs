@@ -1,4 +1,4 @@
-//! Compile GeoSite rules for the current local listeners. GeoIP is reserved for TUN.
+//! Compile GeoSite rules; optional domain-scoped GeoIP is handled separately.
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
@@ -67,6 +67,8 @@ pub struct Policy {
     pub default: DefaultRoute,
     pub direct: Vec<String>,
     pub proxy: Vec<String>,
+    #[serde(default)]
+    pub direct_geoip: bool,
     pub adaptive: crate::adaptive::Settings,
 }
 
@@ -77,6 +79,7 @@ impl Default for Policy {
             default: DefaultRoute::Proxy,
             direct: Vec::new(),
             proxy: Vec::new(),
+            direct_geoip: false,
             adaptive: crate::adaptive::Settings::default(),
         }
     }
@@ -129,7 +132,7 @@ impl Policy {
             };
             if !valid {
                 return Err(
-                    "Invalid routing category. Use geosite: selectors; GeoIP requires TUN.".into(),
+                    "Invalid routing category. Use geosite: selectors; IP-only GeoIP requires TUN.".into(),
                 );
             }
         }
@@ -184,7 +187,7 @@ fn skip_bytes(input: &mut impl Read, length: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn visit_entries(
+pub(crate) fn visit_entries(
     input: impl Read,
     mut visit: impl FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<usize, String> {

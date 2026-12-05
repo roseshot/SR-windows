@@ -9,6 +9,8 @@ mod dns;
 #[cfg(windows)]
 mod downloads;
 #[cfg(windows)]
+mod geoip;
+#[cfg(windows)]
 mod instance;
 #[cfg(windows)]
 mod memory;

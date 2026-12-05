@@ -89,7 +89,12 @@ impl Worker {
                                 // An unknown network must never authorize learned direct access.
                                 settings.allow_direct_unknown = false;
                             }
-                            settings.router(*direct, generation_stats.clone())
+                            let router = settings.router(*direct, generation_stats.clone());
+                            if policy.enabled && policy.direct_geoip {
+                                Some(crate::geoip::wrap(*direct, router)?)
+                            } else {
+                                router
+                            }
                         };
                         #[cfg(not(windows))]
                         let router = None;

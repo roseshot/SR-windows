@@ -86,6 +86,7 @@ start_proxy_on_login = false
 [routing]
 enabled = false
 default = "proxy"
+direct_geoip = false
 direct = ["geosite:cn"]
 proxy = []
 
@@ -111,16 +112,23 @@ IDs are unique within the list and selection is independent of order. All proxie
 
 ## GeoSite routing
 
-GeoIP is reserved exclusively for a future TUN inbound. SR Windows currently provides SOCKS5,
-HTTP and DNS listeners, not TUN. These listeners never load GeoIP, including for IP-only requests,
-and never perform DNS lookups for GeoIP classification. Only `geosite:` selectors are accepted.
-GeoIP support will be introduced with a dedicated TUN inbound, not a global ACL.
+General IP-only GeoIP remains reserved for a future TUN inbound. The opt-in
+`[routing].direct_geoip = true` option is a narrow exception for explicit Direct
+domain targets in SOCKS5 TCP/UDP and HTTP. It queries only the configured Direct
+DNS endpoint, prefers a public CN candidate from geoip.dat, otherwise sends a
+public numeric candidate through the proxy without remote DNS. Invalid or empty
+answers fail rather than switching resolver. Explicit Proxy, unknown domains
+and IP-only destinations retain their original policy. DNS relay still selects
+a source by domain rule and does not authorize subsequent IP-only requests.
+GeoIP is not DNS authentication. The option defaults off, requires geoip.dat
+with a non-inverted CN category when routing is enabled, and does not change
+protocols or general IP ACL rules.
 
 Download the upstream [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat)
 GeoSite database into the resources directory beside the executable, as described in
-[resources/README.md](resources/README.md). Select **Update GeoSite** to download the database
+[resources/README.md](resources/README.md). Select **Update routing databases** to download the database
 over HTTPS, verify its upstream SHA-256 checksum and atomically activate a new resource generation.
-No GeoIP download is required.
+GeoIP is downloaded only when the Direct domain GeoIP option is enabled.
 
 The routing table in config.toml controls split routing. Edit direct and proxy categories in the UI,
 then select **Apply categories** before starting. Categories are case-insensitive; positive GeoSite
@@ -137,7 +145,7 @@ See [ROADMAP.md](ROADMAP.md) for implementation scope and release criteria.
 
 Shadowsocks package versions follow the selected official tag without local version rewrites; the wire protocol is retained. Dependencies use the official selected tag plus the independent patch series in this repository. SR Windows explicitly enables the `local-routing-extension` feature and uses the extension constructor even when adaptive learning is disabled. The patched core's normal `Server::new` path retains its pre-extension ACL and DNS behavior.
 Enable routing with a proxy default and set `[routing.adaptive]` `enabled = true` in config.toml.
-Existing explicit domain ACL rules take precedence over learned decisions. GeoIP is inactive outside TUN.
+Existing explicit domain ACL rules take precedence over learned decisions. The optional Direct-domain GeoIP policy is independent of learning.
 By default unknown destinations remain proxied. `allow_direct_unknown = true` explicitly permits
 occasional direct attempts on otherwise unmatched destinations; this may disclose the destination
 and client address. The route is selected before DNS. An adaptive direct attempt queries only

@@ -44,6 +44,8 @@ pub enum Message {
     #[cfg(windows)]
     RoutingEnabled(bool),
     #[cfg(windows)]
+    DirectGeoip(bool),
+    #[cfg(windows)]
     SystemProxy(bool),
     #[cfg(windows)]
     StartOnLogin(bool),
@@ -428,9 +430,10 @@ impl App {
             #[cfg(windows)]
             Message::UpdateRules if self.worker.is_none() && !self.downloading => {
                 self.downloading = true;
+                let include_geoip = self.proxies.routing.direct_geoip;
                 return Task::perform(
-                    async {
-                        tokio::task::spawn_blocking(crate::downloads::update_rules)
+                    async move {
+                        tokio::task::spawn_blocking(move || crate::downloads::update_rules(include_geoip))
                             .await
                             .map_err(|_| "Routing update failed.".to_owned())?
                     },
@@ -473,6 +476,11 @@ impl App {
             Message::RoutingEnabled(enabled) if self.worker.is_none() => {
                 self.proxies.routing.enabled = enabled;
                 self.changed("Routing setting updated.");
+            }
+            #[cfg(windows)]
+            Message::DirectGeoip(enabled) if self.worker.is_none() => {
+                self.proxies.routing.direct_geoip = enabled;
+                self.changed("Direct domain GeoIP option updated. Update routing databases if needed.");
             }
             #[cfg(windows)]
             Message::DnsEnabled(enabled) if self.worker.is_none() => {
@@ -776,7 +784,8 @@ impl App {
                 .on_press_maybe(
                     editable.then_some(Message::RoutingEnabled(!self.proxies.routing.enabled))
                 ),
-                button("Update GeoSite").on_press_maybe(editable.then_some(Message::UpdateRules)),
+                button("Update routing databases")
+                    .on_press_maybe(editable.then_some(Message::UpdateRules)),
             ]
             .spacing(8),
             pick_list(
@@ -787,6 +796,13 @@ impl App {
                 Some(self.proxies.routing.default),
                 Message::DefaultRoute,
             ),
+            button(if self.proxies.routing.direct_geoip {
+                "Direct domain GeoIP: on (CN)"
+            } else {
+                "Direct domain GeoIP: off"
+            })
+            .on_press_maybe(editable.then_some(Message::DirectGeoip(!self.proxies.routing.direct_geoip))),
+            text("Direct DNS first; CN IP direct, other public IP proxy.").size(13),
             text("Direct GeoSite categories"),
             text_input("geosite:cn", &self.direct_rules)
                 .on_input_maybe(editable.then_some(Message::DirectRules)),
