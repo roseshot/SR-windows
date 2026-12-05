@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use shadowsocks::relay::Address;
-use shadowsocks_service::local::adaptive::AdaptiveRouter;
+use shadowsocks_service::local::adaptive::{AdaptiveRouter, DnsFailure};
 
 const DIMENSIONS: usize = 4096;
 const MAX_HISTORY: usize = 4096;
@@ -139,7 +139,7 @@ impl AdaptiveRouter for Router {
         Some((proven && direct + 0.10 >= proxy) || state.requests.is_multiple_of(32))
     }
 
-    fn observe_dns_unavailable(&self, address: &Address) {
+    fn observe_dns_failure(&self, address: &Address, failure: DnsFailure) {
         if let Ok(mut state) = self.state.lock() {
             let (key, _) = features(address);
             if state.history.len() >= MAX_HISTORY && !state.history.contains_key(&key) {
@@ -147,8 +147,18 @@ impl AdaptiveRouter for Router {
             }
             // No TCP label: resolver failure, filtering and saturation are not
             // evidence that the destination is unreachable by direct TCP.
-            state.history.entry(key).or_default().dns_unavailable_until =
-                Some(Instant::now() + Duration::from_secs(30));
+            let cooldown = match failure {
+                DnsFailure::Busy => 1,
+                DnsFailure::Timeout | DnsFailure::Unavailable => 5,
+                DnsFailure::InvalidName | DnsFailure::NoAnswer | DnsFailure::PolicyFiltered => 30,
+            };
+            let history = state.history.entry(key).or_default();
+            let until = Instant::now() + Duration::from_secs(cooldown);
+            history.dns_unavailable_until = Some(
+                history
+                    .dns_unavailable_until
+                    .map_or(until, |previous| previous.max(until)),
+            );
         }
     }
 
@@ -247,13 +257,31 @@ mod tests {
         };
         let address = Address::DomainNameAddress("example.com".into(), 443);
         let (key, slots) = features(&address);
-        router.observe_dns_unavailable(&address);
+        router.observe_dns_failure(&address, DnsFailure::NoAnswer);
         for _ in 0..64 {
             assert_eq!(router.bypass(&address), Some(false));
         }
         let state = router.state.lock().unwrap();
         assert_eq!(state.direct.predict(&slots), 0.5);
         assert_eq!(state.history[&key].direct_failures, 0);
+    }
+
+    #[test]
+    fn temporary_resolver_saturation_does_not_shorten_existing_cooldown() {
+        let router = Router {
+            allow_direct: true,
+            dns: "223.5.5.5:53".parse().unwrap(),
+            state: Mutex::new(State::default()),
+        };
+        let address = Address::DomainNameAddress("example.com".into(), 443);
+        let (key, _) = features(&address);
+        router.observe_dns_failure(&address, DnsFailure::PolicyFiltered);
+        let until = router.state.lock().unwrap().history[&key].dns_unavailable_until;
+        router.observe_dns_failure(&address, DnsFailure::Busy);
+        assert_eq!(
+            router.state.lock().unwrap().history[&key].dns_unavailable_until,
+            until
+        );
     }
 
     #[test]

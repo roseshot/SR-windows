@@ -133,14 +133,22 @@ Existing explicit domain ACL rules take precedence over learned decisions. GeoIP
 By default unknown destinations remain proxied. `allow_direct_unknown = true` explicitly permits
 occasional direct attempts on otherwise unmatched destinations; this may disclose the destination
 and client address. The route is selected before DNS. An adaptive direct attempt queries only
-`dns.direct` and connects to a public candidate IP without resolving again. A bounded positive cache
-honors the response TTL, capped at 60 seconds. A missing candidate or failed direct dial returns an
-error, never an automatic cross-egress DNS fallback. Candidate unavailability pauses direct exploration for 30 seconds without training the TCP model as a dial failure. A proxy attempt preserves the domain for
+`dns.direct`. A bounded cache coalesces concurrent queries for the same hostname and resolver,
+retains up to four candidates per address family (eight total), and honors positive TTLs up to
+60 seconds. Unsuccessful lookups receive a three-second retry suppression interval, not an
+authoritative negative DNS cache. Up to eight numeric candidates may be attempted within a
+four-second dial budget, without sending application data until a connection is selected.
+A missing candidate or failed dial returns an error, never an automatic cross-egress DNS fallback.
+Typed DNS failures pause direct exploration for one, five or thirty seconds without training the
+TCP model as a dial failure. A proxy attempt preserves the domain for
 resolution on the Shadowsocks server. DNS responses remain untrusted;
 there is no joint lookup or cross-resolver comparison. Do not enable exploration if direct access
 is not acceptable. The learner uses bounded, in-memory hashed features and transport observations,
 not verified TLS/application success. Passive TLS ClientHello SNI is inspected only after connection
-establishment, for feedback; ECH and unsupported records are ignored. No MITM, TLS termination,
+establishment, for feedback. The parser handles TCP segmentation and fragmented TLS records,
+collects at most 4096 handshake bytes across 32 records, releases the handshake buffer when
+finished, and ignores ECH, oversized and unsupported messages. SNI is not yet a model feature or
+a first-connection routing input. No MITM, TLS termination,
 certificate installation, application payload logging, destination rewriting, or request replay.
 Adaptive selection is restricted to TCP; UDP uses rule/default decisions pinned per association and destination (up to 256 destinations per association; new destinations are dropped when full).
 Models are reset when the service stops. The optional DNS relay selects one resolver before the

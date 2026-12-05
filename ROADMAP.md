@@ -1,6 +1,6 @@
 # Development roadmap
 
-SR Windows is pre-release. Milestones are implementation/verification order, not staged releases. Keep the original upstream version and wire protocol. Commit and push directly to the respective branches. Do not add legacy SR Windows configuration migration or dead configuration fields.
+SR Windows is pre-release. Milestones are implementation/verification order, not staged releases. Keep the original upstream version and wire protocol. Commit and push directly to the respective branches, grouping each coherent work package into one commit per repository. Validate the pinned core before considering a package complete. Do not add legacy SR Windows configuration migration or dead configuration fields.
 
 ## Invariants
 
@@ -17,8 +17,8 @@ SR Windows is pre-release. Milestones are implementation/verification order, not
 | --- | --- | --- |
 | M0 Core compatibility | Verified at previous baseline | Original constructor and ACL behavior with feature off/on; minimal local build and Windows tests. Re-run on every pinned core revision. |
 | M1 Routing and DNS ownership | In progress | Typed per-connection decision and reason, consistent default policy, unified DNS endpoint configuration, bounded per-destination UDP egress pin. Conservative TTL-bounded DNS provenance now prevents direct promotion by shared IP; adaptive candidate unavailability and numeric TCP failure are separate signals. Remaining: authenticated flow identity is unavailable, detailed DNS outcomes and route diagnostics. |
-| M2 Passive metadata | Partial | Robust bounded ClientHello across TCP segments/records; ECH outer-name handling; HTTP Host and QUIC Initial metadata. First-connection sniffing only with a documented handshake contract; never rewrite a destination silently. |
-| M3 Single-source resolver | Partial | One configured source per route and both address families retained, per-source cache/TTL, same-source address selection, request coalescing, negative cache and failure classification. Preserve local CDN placement. Optional DNSSEC validation without assuming unsigned answers authentic. |
+| M2 Passive metadata | Partial | Bounded TLS ClientHello across TCP segments/records, early buffer release, ECH exclusion and parser tests implemented. Remaining: HTTP Host and QUIC Initial metadata, meaningful SNI feedback and global sniff memory budget. First-connection sniffing only with a documented handshake contract; never rewrite a destination silently. |
+| M3 Single-source resolver | Partial | Adaptive direct path now has resolver-scoped singleflight slots, bounded A/AAAA candidates, TTL-positive cache, short failure suppression, typed failures and bounded same-source pre-payload dials. Remaining: unify ordinary direct and relay caching, authoritative negative caching, detailed response error semantics and optional DNSSEC validation without assuming unsigned answers authentic. |
 | M4 Local adaptive policy | Partial | Independent lightweight models, contextual feature hashing, calibrated uncertainty and restricted exploration; use only actual path evidence, separate transport/DNS failures from application unknowns. LRU/TTL history, EWMA and bounded optimizer state. |
 | M5 Network lifecycle | Not implemented | Network and node identity, epoch-scoped cache/model invalidation, no stale observations following node switch. |
 | M6 TUN / GeoIP | Optional scope, not implemented | Dedicated TUN inbound, routing loop prevention, IPv4/IPv6, DNS handling and rollback, privilege/driver/distribution review. Do not add GeoIP before TUN. |
@@ -37,4 +37,4 @@ TCP learns only on explicitly enabled policy; UDP uses rules/default with an ass
 - Zero cross-source DNS lookups per resolution, zero non-TUN GeoIP loading, zero MITM/replay.
 - CI: formatting, Clippy, tests, Windows x64 link and opt-in/default core isolation.
 
-Current focus: finish M1/M3 failure classification and resolver cache/coalescing, then extend bounded passive metadata and learning. TUN is not assumed mandatory for the first release.
+Current focus: validate the integrated M2/M3 candidate and sniffer work package, then finish M4 bounded history, contextual features, confidence and exploration policy. Continue M1/M3 resolver and diagnostics integration without cross-source lookups. TUN is not assumed mandatory for the first release.

@@ -179,6 +179,11 @@ mod tests {
             ..Profile::default()
         };
         let mut config = profile.build().unwrap();
+        // Exercise the same DNS configuration path used by the application.
+        // The server is numeric and the DNS listener is disabled: no external lookup.
+        crate::dns::Settings::default()
+            .apply(&mut config, 1080, 1081)
+            .unwrap();
         // Request ephemeral listeners to avoid racing unrelated services on CI.
         for local in &mut config.local {
             local.config.addr = Some("127.0.0.1:0".parse().unwrap());
@@ -191,7 +196,11 @@ mod tests {
         let mut worker =
             Worker::start(profile(8388), crate::routing::Policy::default(), None).unwrap();
         let ready = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
-        assert!(matches!(ready, Event::Ready(_)));
+        match ready {
+            Event::Ready(_) => (),
+            Event::Finished(result) => panic!("Worker exited before readiness: {result:?}"),
+            Event::Switched(..) => panic!("Unexpected switch event before readiness"),
+        }
 
         worker.switch(2, profile(8389)).unwrap();
         let switched = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();

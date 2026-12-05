@@ -87,3 +87,9 @@ jobs:
       - name: Verify bounded DNS provenance
         working-directory: core
         run: cargo test -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib provenance_tests
+      - name: Verify single-source candidate cache and filtering
+        working-directory: core
+        run: cargo test -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib candidate_tests
+      - name: Verify bounded fragmented ClientHello parser
+        working-directory: core
+        run: cargo test -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib sniffing_tests
