@@ -23,5 +23,7 @@ rustc-ice-*.txt
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# Local encrypted application configuration
+# Local application configuration (contains credentials)
 config.dat
+config.yaml
+config.yaml.tmp-*

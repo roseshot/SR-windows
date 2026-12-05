@@ -1,21 +1,16 @@
-//! Store an explicitly saved, DPAPI-protected profile beside the executable.
+//! Store an explicitly saved YAML profile beside the executable.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
 
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
-use windows_sys::Win32::Foundation::LocalFree;
-use windows_sys::Win32::Security::Cryptography::{
-    CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-};
+use tempfile::Builder;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::{METHODS, Profile, Secret};
 
-const CONFIG_FILE: &str = "config.dat";
+const CONFIG_FILE: &str = "config.yaml";
 const MAX_CONFIG_SIZE: u64 = 1024 * 1024;
 const VERSION: u32 = 1;
 
@@ -25,18 +20,19 @@ struct ProfileRef<'a> {
     address: &'a str,
     password: &'a str,
     method: &'a str,
-    socks_port: &'a str,
-    http_port: &'a str,
+    socks_port: u16,
+    http_port: u16,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StoredProfile {
     version: u32,
     address: String,
     password: String,
     method: String,
-    socks_port: String,
-    http_port: String,
+    socks_port: u16,
+    http_port: u16,
 }
 
 impl Drop for StoredProfile {
@@ -59,8 +55,8 @@ impl StoredProfile {
             address: std::mem::take(&mut self.address),
             password: Secret(std::mem::take(&mut self.password)),
             method,
-            socks_port: std::mem::take(&mut self.socks_port),
-            http_port: std::mem::take(&mut self.http_port),
+            socks_port: self.socks_port.to_string(),
+            http_port: self.http_port.to_string(),
         };
         profile.build()?;
         Ok(profile)
@@ -86,35 +82,43 @@ pub fn save(profile: &Profile) -> Result<(), String> {
 
 fn save_to(path: &Path, profile: &Profile) -> Result<(), String> {
     profile.build()?;
-    let plaintext = Zeroizing::new(
-        serde_json::to_vec(&ProfileRef {
+    let yaml = Zeroizing::new(
+        serde_saphyr::to_string(&ProfileRef {
             version: VERSION,
             address: &profile.address,
             password: &profile.password.0,
             method: profile.method,
-            socks_port: &profile.socks_port,
-            http_port: &profile.http_port,
+            socks_port: profile
+                .socks_port
+                .trim()
+                .parse()
+                .map_err(|_| "Invalid SOCKS5 port.")?,
+            http_port: profile
+                .http_port
+                .trim()
+                .parse()
+                .map_err(|_| "Invalid HTTP port.")?,
         })
-        .map_err(|_| "Unable to encode the profile.")?,
+        .map_err(|_| "Unable to encode the YAML profile.")?,
     );
-    let encrypted =
-        protect(&plaintext, false).map_err(|_| "Windows could not encrypt the profile.")?;
-    if encrypted.len() as u64 > MAX_CONFIG_SIZE {
-        return Err("The encrypted profile exceeds the configuration size limit.".into());
+    if yaml.len() as u64 > MAX_CONFIG_SIZE {
+        return Err("The profile exceeds the configuration size limit.".into());
     }
-    write_config(path, &encrypted)
-        .map_err(|error| format!("Unable to save config.dat beside the executable: {error}"))
+    write_config(path, yaml.as_bytes())
+        .map_err(|error| format!("Unable to save config.yaml beside the executable: {error}"))
 }
 
-fn write_config(path: &Path, encrypted: &[u8]) -> io::Result<()> {
+fn write_config(path: &Path, contents: &[u8]) -> io::Result<()> {
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing config directory"))?;
 
-    // Encrypt before touching disk and replace the old file only after a complete write.
-    // A temporary file in the same directory keeps the replacement on the same volume.
-    let mut temporary = NamedTempFile::new_in(directory)?;
-    temporary.write_all(encrypted)?;
+    // Complete and flush the replacement before touching the existing configuration.
+    // A recognizable temporary filename also keeps interrupted saves out of version control.
+    let mut temporary = Builder::new()
+        .prefix("config.yaml.tmp-")
+        .tempfile_in(directory)?;
+    temporary.write_all(contents)?;
     temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|error| error.error)?;
     Ok(())
@@ -127,22 +131,22 @@ pub fn load() -> Result<Profile, String> {
 fn load_from(path: &Path) -> Result<Profile, String> {
     let file = File::open(path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
-            "No config.dat found beside the executable.".into()
+            "No config.yaml found beside the executable.".into()
         } else {
-            format!("Unable to open config.dat: {error}")
+            format!("Unable to open config.yaml: {error}")
         }
     })?;
-    let mut encrypted = Vec::new();
+    let mut contents = Zeroizing::new(Vec::new());
     file.take(MAX_CONFIG_SIZE + 1)
-        .read_to_end(&mut encrypted)
-        .map_err(|error| format!("Unable to read config.dat: {error}"))?;
-    if encrypted.len() as u64 > MAX_CONFIG_SIZE {
+        .read_to_end(&mut contents)
+        .map_err(|error| format!("Unable to read config.yaml: {error}"))?;
+    if contents.len() as u64 > MAX_CONFIG_SIZE {
         return Err("The saved profile exceeds the configuration size limit.".into());
     }
-    let plaintext =
-        protect(&encrypted, true).map_err(|_| "Windows could not decrypt the saved profile.")?;
+    let yaml = std::str::from_utf8(&contents).map_err(|_| "Configuration must be UTF-8.")?;
+    // Parser diagnostics can contain credentials from the source document.
     let stored: StoredProfile =
-        serde_json::from_slice(&plaintext).map_err(|_| "Invalid saved profile format.")?;
+        serde_saphyr::from_str(yaml).map_err(|_| "Invalid YAML configuration.")?;
     stored.into_profile()
 }
 
@@ -154,64 +158,8 @@ fn delete_from(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("Unable to delete config.dat: {error}")),
+        Err(error) => Err(format!("Unable to delete config.yaml: {error}")),
     }
-}
-
-fn protect(input: &[u8], decrypt: bool) -> io::Result<Zeroizing<Vec<u8>>> {
-    let size = u32::try_from(input.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "DPAPI input too large"))?;
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: size,
-        pbData: input.as_ptr().cast_mut(),
-    };
-    let mut output = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: null_mut(),
-    };
-
-    // SAFETY: The input and output blobs remain valid for the synchronous call.
-    // Optional arguments are null and the UI is explicitly disabled.
-    let success = unsafe {
-        if decrypt {
-            CryptUnprotectData(
-                &input,
-                null_mut(),
-                null(),
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        } else {
-            CryptProtectData(
-                &input,
-                null(),
-                null(),
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        }
-    };
-    if success == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if output.pbData.is_null() {
-        return Ok(Zeroizing::new(Vec::new()));
-    }
-
-    // SAFETY: DPAPI owns this allocation until LocalFree. Copy its bytes into
-    // Rust-owned storage, clear the original buffer, and release it exactly once.
-    let result = unsafe {
-        let bytes = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
-        let result = Zeroizing::new(bytes.to_vec());
-        bytes.zeroize();
-        LocalFree(output.pbData.cast());
-        result
-    };
-    Ok(result)
 }
 
 #[cfg(test)]
@@ -223,7 +171,7 @@ mod tests {
         let executable = Path::new(r"C:\Apps\SR Windows\sr-windows.exe");
         assert_eq!(
             path_for_executable(executable),
-            Some(PathBuf::from(r"C:\Apps\SR Windows\config.dat"))
+            Some(PathBuf::from(r"C:\Apps\SR Windows\config.yaml"))
         );
     }
 
@@ -233,17 +181,13 @@ mod tests {
         let path = directory.path().join(CONFIG_FILE);
         let mut profile = Profile {
             address: "127.0.0.1:8388".into(),
-            password: Secret("test-only-password".into()),
+            password: Secret("test-only-password: # unicode \u{2603}".into()),
             ..Profile::default()
         };
 
         save_to(&path, &profile).expect("save");
-        let encrypted = fs::read(&path).expect("read encrypted profile");
-        assert!(
-            !encrypted
-                .windows(b"test-only-password".len())
-                .any(|part| part == b"test-only-password")
-        );
+        let yaml = fs::read_to_string(&path).expect("read YAML profile");
+        assert!(yaml.contains("test-only-password"));
         let loaded = load_from(&path).expect("load");
         assert_eq!(loaded.password.0, profile.password.0);
 
@@ -266,17 +210,28 @@ mod tests {
     }
 
     #[test]
-    fn dpapi_round_trip() {
-        let plaintext = b"test-only profile";
-        let encrypted = protect(plaintext, false).expect("encrypt");
-        assert_ne!(encrypted.as_slice(), plaintext);
-        let decrypted = protect(&encrypted, true).expect("decrypt");
-        assert_eq!(decrypted.as_slice(), plaintext);
+    fn malformed_yaml_is_rejected_without_exposing_password() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join(CONFIG_FILE);
+        fs::write(&path, "password: [test-only-secret").expect("write");
+        let error = load_from(&path).err().expect("invalid YAML");
+        assert_eq!(error, "Invalid YAML configuration.");
+        assert!(!error.contains("test-only-secret"));
     }
 
     #[test]
-    fn invalid_ciphertext_is_rejected() {
-        assert!(protect(b"not a DPAPI blob", true).is_err());
+    fn invalid_profile_does_not_replace_existing_config() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join(CONFIG_FILE);
+        let mut profile = Profile {
+            address: "127.0.0.1:8388".into(),
+            password: Secret("test-only".into()),
+            ..Profile::default()
+        };
+        save_to(&path, &profile).expect("save");
+        profile.http_port = profile.socks_port.clone();
+        assert!(save_to(&path, &profile).is_err());
+        assert_eq!(load_from(&path).unwrap().http_port, "1081");
     }
 
     #[test]
@@ -286,8 +241,8 @@ mod tests {
             address: String::new(),
             password: String::new(),
             method: String::new(),
-            socks_port: String::new(),
-            http_port: String::new(),
+            socks_port: 1080,
+            http_port: 1081,
         };
         assert!(stored.into_profile().is_err());
     }
