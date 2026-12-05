@@ -298,3 +298,28 @@ change/active-traffic measurement. No strict 32 MB gate is applied to this
 test harness, nor is the last-minus-first value assumed to be a leak.
 The actual release GUI retains the eight-phase evidence gate. No Actions
 artifacts are used. New measurements are pending CI.
+
+## Paired forwarding throughput diagnostic
+
+measure-throughput.py uses the same release GUI binary and shared loopback
+AEAD server for six paired trials. Strict single-source mode remains enabled
+in both configurations. Baseline disables routing and adaptive observation;
+routed enables GeoSite ACL (20,000 selected rules), adaptive observation and
+route counters, with exploration off. Four warmed-up SOCKS TCP connections
+each transfer and verify 16 MiB in each direction per trial (64 MiB total
+per direction). AB/BA order alternates; connection setup is outside the timed
+region. The script records per-trial echo goodput in decimal Mbps, every
+paired loss (100 * (1 - routed / baseline)), its median and range. Both
+configurations must fail new encrypted exchanges after the server stops,
+without the client exiting. No new runtime hooks, system proxy changes,
+external network or Actions artifact.
+
+The 1% threshold is a diagnostic comparison of the incremental configured
+routing cost only. The shared debug server, Python echo and localhost may
+limit throughput; repeated echo is not one-way saturation, and numeric
+targets do not exercise DNS or adaptive named-target selection. Neither
+this paired median nor a single shared-runner result is evidence of
+sub-1% overhead relative to unpatched upstream or real traffic. Do not
+enforce the noisy performance threshold as a hard gate. Workload failures
+still fail CI. First measurements pending. The previous lifecycle
+benchmark's exact service.rs rustfmt difference is corrected.

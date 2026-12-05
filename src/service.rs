@@ -479,10 +479,7 @@ mod tests {
             ));
             assert!(previous.upgrade().is_some());
             worker.stop();
-            assert!(matches!(
-                event(&worker, &mut peak),
-                Event::Finished(Ok(()))
-            ));
+            assert!(matches!(event(&worker, &mut peak), Event::Finished(Ok(()))));
             assert!(previous.upgrade().is_none());
             drop(worker);
             stopped = settled(cycle, "stopped", &mut peak);
