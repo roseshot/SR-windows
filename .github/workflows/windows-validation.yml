@@ -21,7 +21,7 @@ on:
     - cron: "21 4 * * 2"
 
 concurrency:
-  group: windows-validation-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.upstream_tag || 'selected' }}
+  group: windows-validation-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}-${{ inputs.upstream_tag || 'selected' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -64,7 +64,7 @@ jobs:
     needs: prepare
     name: Validate Windows x64
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -109,6 +109,12 @@ jobs:
       - name: Sample concurrent local direct TCP traffic
         if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
         run: python scripts/measure-client-workload.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe
+      - name: Build standalone server fixture from the verified core
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
+        run: cargo build --locked --manifest-path .upstream/shadowsocks-rust/Cargo.toml --target-dir target/workload-server --target x86_64-pc-windows-msvc --no-default-features --features server,aead-cipher --bin ssserver
+      - name: Sample concurrent encrypted proxy TCP and UDP traffic
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
+        run: python scripts/measure-proxy-workload.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
       - name: Upload memory samples
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

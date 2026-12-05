@@ -59,7 +59,8 @@ Python standard-library loopback echo fixture exercises 16 simultaneous SOCKS5
 TCP connections, verifies both directions on every exchange, and records actual
 process memory during traffic. The workload JSON records counts, bytes and
 duration. This is a controlled direct TCP regression, not a representative
-proxy/UDP workload or proof of the full 32 MB budget. The CI workflow no longer
-cancels a main-branch measurement when a newer main commit is pushed.
+proxy/UDP workload or proof of the full 32 MB budget. The CI workflow uses a distinct concurrency group per main commit, so running and pending main measurements are not replaced by later pushes.
+
+An additional mixed proxy workload uses a standalone ssserver built from the same verified upstream tree (server feature only, debug build; only client memory is measured). It runs 16 SOCKS TCP connections and 8 UDP associations concurrently through AEAD aes-256-gcm to loopback echo fixtures. Every exchange checks returned payload and UDP source address. Stopping ssserver while both echo fixtures remain alive must break a new TCP tunnel and an existing UDP association; the SOCKS listener must still answer. This negative control checks that the workload did not bypass the server. The release-proxy-tcp-udp CSV/JSON and workload summary are uploaded. No joint DNS lookup, real credentials, remote targets or system proxy changes are used. It does not cover domain resolution, AEAD-2022, real-network loss or representative GeoSite loads.
 
 No representative workload measurements have yet been recorded.
