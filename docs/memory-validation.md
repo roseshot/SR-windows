@@ -53,7 +53,7 @@ The test confirms the configured TCP listeners belong to the sampled process.
 No system proxy setting is changed; the synthetic profile targets loopback. The
 results and build receipt are uploaded as windows-memory-samples. These are
 baselines only: CI desktop behavior, representative rules and real traffic differ
-from local acceptance. A sample above budget is reported, not a release gate.
+from local acceptance. Main-branch runs report an over-budget sample; the tagged release workflow now enforces the controlled synthetic budget.
 Failure to start or sample the process fails the baseline step.
 
 The same CI run also starts a separate, unconfigured-directory release instance
@@ -141,3 +141,29 @@ feature isolation and Linux x64/arm64. Maximum sampled Private Bytes: GUI
 7,786,496; core 8,486,912; 20,000 synthetic GeoSite rules 11,259,904; 16 direct TCP
 9,158,656; 16 encrypted TCP + 8 UDP 10,620,928. All five isolated phases were
 within 32,000,000 bytes, and the server-stop negative control passed.
+
+## Controlled release gate
+
+The reusable validation workflow resolves the application lockfile once and uses
+--locked for its subsequent builds. It uploads the actual Cargo.lock, core
+receipt, executable hash and compiler versions with memory evidence. A tagged
+release requires a committed client Cargo.lock before building. Candidate
+upstream checks may resolve a new lockfile; the release gate uses the committed
+lock. The lock artifact from a successful selected-upstream main run is a
+candidate for review and commit, not automatically committed.
+
+verify-release-evidence.py independently recomputes sampled maximum and P95
+from each of seven required CSVs, checks the matching summaries and build
+identity, and requires both encrypted workloads, their negative controls, the
+direct workload and all 16 exclusive-source DNS cases. Missing or inconsistent
+evidence fails verification; an over-budget controlled phase blocks tagged
+packaging. Main pushes report over-budget results without failing on the budget
+alone. The PowerShell sampler smoke is excluded. This gate does not prove
+production workload, live GeoIP named-target delivery, learned exploration,
+transition memory, P99 or throughput acceptance. The toolchain version is
+recorded, not pinned; bit-for-bit reproducibility is not claimed.
+
+Commit 465b5dc (run 47523082289) passed all 52 client tests, six controlled
+memory phases and the 16 DNS cases with zero cross-source queries. GeoSite idle
+was 11,124,736 private bytes; GeoSite+GeoIP idle 11,583,488. The observed
+difference between these isolated runs was 458,752 bytes.

@@ -7,6 +7,11 @@ on:
     branches: [main]
     types: [opened, reopened, synchronize]
   workflow_call:
+    inputs:
+      release_gate:
+        description: "Require committed client lockfile and enforce controlled release workloads"
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       upstream_tag:
@@ -84,46 +89,75 @@ jobs:
           path: core-input
       - name: Prepare verified upstream core
         run: python scripts/prepare-core.py --selection core-input/UPSTREAM.json --lock core-input/Cargo.lock
+      - name: Resolve client lockfile before all builds
+        env:
+          RELEASE_GATE: ${{ inputs.release_gate == true }}
+          CANDIDATE_TAG: ${{ inputs.upstream_tag || '' }}
+        run: |
+          if ($env:RELEASE_GATE -eq 'true') {
+            git ls-files --error-unmatch Cargo.lock
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path Cargo.lock)) { throw "Commit Cargo.lock before release." }
+          } elseif ($env:CANDIDATE_TAG -ne '' -or "${{ github.event_name }}" -eq 'schedule' -or -not (Test-Path Cargo.lock)) {
+            cargo generate-lockfile
+            if ($LASTEXITCODE -ne 0) { throw "Client lockfile resolution failed." }
+          }
+          New-Item -ItemType Directory -Path memory-results -Force | Out-Null
+          Copy-Item Cargo.lock memory-results/Cargo.lock
       - name: Verify Rust formatting
         run: cargo fmt --package sr-windows -- --check
       - name: Lint all targets with Clippy
-        run: cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+        run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
       - name: Run all target tests
-        run: cargo test --target x86_64-pc-windows-msvc --all-targets
+        run: cargo test --locked --target x86_64-pc-windows-msvc --all-targets
       - name: Verify Windows x64 executable linking
         # Test harnesses do not verify the standalone application entry point.
         # Reuse the debug dependencies compiled by the preceding test step.
-        run: cargo build --target x86_64-pc-windows-msvc
+        run: cargo build --locked --target x86_64-pc-windows-msvc
       - name: Test memory sampler against the current PowerShell process
         run: |
           ./scripts/measure-memory.ps1 -ProcessId $PID -Phase sampler-smoke -WarmupSeconds 0 -Samples 2 -IntervalMilliseconds 100
       - name: Build optimized client for process baseline
-        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
-        run: cargo build --release --target x86_64-pc-windows-msvc
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
       - name: Sample release client at idle, with local core and GeoSite rules
-        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
         run: |
           New-Item -ItemType Directory -Path memory-results -Force | Out-Null
           Copy-Item core-input/UPSTREAM.json memory-results/UPSTREAM.json
           Set-Content -Path memory-results/BUILD.txt -Value "${{ github.sha }}"
+          @{
+            commit = "${{ github.sha }}"
+            rustc = (rustc --version)
+            cargo = (cargo --version)
+            lock_sha256 = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
+            executable_sha256 = (Get-FileHash target/x86_64-pc-windows-msvc/release/sr-windows.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          } | ConvertTo-Json | Set-Content -Encoding utf8 memory-results/client-build.json
           ./scripts/measure-client-baseline.ps1 -Executable target/x86_64-pc-windows-msvc/release/sr-windows.exe
       - name: Check Python memory workload syntax
-        run: python -m py_compile scripts/memory_fixture.py scripts/measure-client-workload.py scripts/measure-proxy-workload.py scripts/generate-geosite-fixture.py scripts/validate-dns-sources.py
+        run: python -m py_compile scripts/memory_fixture.py scripts/measure-client-workload.py scripts/measure-proxy-workload.py scripts/generate-geosite-fixture.py scripts/validate-dns-sources.py scripts/verify-release-evidence.py
       - name: Sample concurrent local direct TCP traffic
-        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
         run: python scripts/measure-client-workload.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe
       - name: Build standalone server fixture from the verified core
-        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
         run: cargo build --locked --manifest-path .upstream/shadowsocks-rust/Cargo.toml --target-dir target/workload-server --target x86_64-pc-windows-msvc --no-default-features --features server,aead-cipher,aead-cipher-2022 --bin ssserver
       - name: Sample concurrent encrypted proxy TCP and UDP traffic
-        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
         run: python scripts/measure-proxy-workload.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
       - name: Sample AEAD-2022 with GeoSite, GeoIP, DNS relay and adaptive enabled
-        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
         run: python scripts/measure-proxy-workload.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe --method 2022-blake3-aes-256-gcm --combined
       - name: Validate exclusive DNS source selection over real local relay
-        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
         run: python scripts/validate-dns-sources.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
+      - name: Validate complete controlled release evidence
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
+        env:
+          RELEASE_GATE: ${{ inputs.release_gate == true }}
+        run: |
+          $arguments = @('--commit', "${{ github.sha }}")
+          if ($env:RELEASE_GATE -eq 'true') { $arguments += '--enforce' }
+          python scripts/verify-release-evidence.py @arguments
       - name: Upload memory samples
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
