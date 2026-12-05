@@ -16,6 +16,8 @@ proxy = []
 [routing.adaptive]
 enabled = false
 allow_direct_unknown = false
+direct_dns = "223.5.5.5:53"
+proxy_dns = "1.1.1.1:53"
 
 [dns]
 enabled = false

@@ -1,6 +1,7 @@
 //! Bounded, opt-in online route scoring. No TLS termination or persisted history.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,18 +12,43 @@ use shadowsocks_service::local::adaptive::AdaptiveRouter;
 const DIMENSIONS: usize = 4096;
 const MAX_HISTORY: usize = 4096;
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub enabled: bool,
     pub allow_direct_unknown: bool,
+    pub direct_dns: SocketAddr,
+    pub proxy_dns: SocketAddr,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allow_direct_unknown: false,
+            direct_dns: SocketAddr::from(([223, 5, 5, 5], 53)),
+            proxy_dns: SocketAddr::from(([1, 1, 1, 1], 53)),
+        }
+    }
 }
 
 impl Settings {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.enabled && self.allow_direct_unknown {
+            for address in [self.direct_dns, self.proxy_dns] {
+                if address.port() == 0 || address.ip().is_unspecified() {
+                    return Err("Invalid adaptive DNS endpoint.".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn router(&self) -> Option<Arc<dyn AdaptiveRouter>> {
         self.enabled.then(|| {
             Arc::new(Router {
                 allow_direct: self.allow_direct_unknown,
+                dns: (self.direct_dns, self.proxy_dns),
                 state: Mutex::new(State::default()),
             }) as Arc<dyn AdaptiveRouter>
         })
@@ -71,6 +97,7 @@ struct State {
 
 struct Router {
     allow_direct: bool,
+    dns: (SocketAddr, SocketAddr),
     state: Mutex<State>,
 }
 
@@ -87,7 +114,9 @@ fn features(address: &Address) -> (u64, [usize; 4]) {
         Address::DomainNameAddress(host, port) => (host.to_ascii_lowercase(), *port),
         Address::SocketAddress(addr) => (addr.ip().to_string(), addr.port()),
     };
-    let suffix = host.rsplit_once('.').map_or(host.as_str(), |(_, suffix)| suffix);
+    let suffix = host
+        .rsplit_once('.')
+        .map_or(host.as_str(), |(_, suffix)| suffix);
     let index = |value: u64| 1 + (value as usize % (DIMENSIONS - 1));
     (
         identity,
@@ -101,6 +130,10 @@ fn features(address: &Address) -> (u64, [usize; 4]) {
 }
 
 impl AdaptiveRouter for Router {
+    fn dns_endpoints(&self) -> Option<(SocketAddr, SocketAddr)> {
+        self.allow_direct.then_some(self.dns)
+    }
+
     fn bypass(&self, address: &Address) -> Option<bool> {
         if !self.allow_direct {
             return Some(false);

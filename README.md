@@ -114,14 +114,21 @@ Enable routing with a proxy default and set `[routing.adaptive]` `enabled = true
 Existing explicit domain and IP ACL rules take precedence over learned decisions.
 By default unknown destinations remain proxied. `allow_direct_unknown = true` explicitly permits
 occasional direct attempts on otherwise unmatched destinations; this may disclose the destination
-and client address and may use an untrusted local DNS answer. Do not enable it if direct access is
+and client address. For an adaptive direct attempt, TCP DNS queries are sent to the configured
+`direct_dns` and `proxy_dns` (the latter through Shadowsocks). Only a public address appearing in
+both responses is eligible, with explicit IP proxy rules taking precedence. A bounded positive cache
+honors the minimum response TTL, capped at 60 seconds. If the candidate is absent or the direct dial
+fails before forwarding any application bytes, the original domain is sent through the proxy.
+DNS disagreement is inconclusive, not evidence of hijacking; different CDN answers may therefore
+still use the proxy. Agreement is not cryptographic authentication. Do not enable exploration if direct access is
 not acceptable. The learner uses bounded, in-memory hashed features and transport observations,
 not verified TLS/application success. Passive TLS ClientHello SNI is inspected only after connection
 establishment, for feedback; ECH and unsupported records are ignored. No MITM, TLS termination,
 certificate installation, application payload logging, destination rewriting, or request replay.
 Adaptive selection is restricted to TCP; UDP uses explicit ACL rules and proxy fallback.
-Models are reset when the service stops. The existing optional DNS relay is unchanged; independent
-DNS candidate verification and selection, QUIC inspection, and network-aware learning are not yet implemented.
+Models are reset when the service stops. The optional DNS relay sends unmatched names through the proxy in adaptive mode, while retaining
+explicit domain routes and bootstrap handling. QUIC inspection, independent cryptographic DNS
+validation, divergent CDN candidate verification, and network-aware learning are not yet implemented.
 No claim of DNS hijack protection is made.
 
 ## DNS relay

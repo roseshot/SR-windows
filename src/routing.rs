@@ -133,6 +133,7 @@ impl Policy {
         if self.adaptive.enabled && (!self.enabled || self.default != DefaultRoute::Proxy) {
             return Err("Adaptive routing requires enabled routing with a proxy default.".into());
         }
+        self.adaptive.validate()?;
         for selector in self.direct.iter().chain(&self.proxy) {
             let valid = if let Some(code) = selector.strip_prefix("geoip:") {
                 valid_code(code)
