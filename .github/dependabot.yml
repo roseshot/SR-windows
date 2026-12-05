@@ -4,23 +4,33 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
+      day: tuesday
+      time: "05:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 3
     commit-message:
       prefix: "build"
       include: scope
     groups:
-      shadowsocks:
-        patterns:
-          - "shadowsocks"
-          - "shadowsocks-service"
+      # Separate review-required updates from eligible patch updates.
+      cargo-patch:
+        patterns: ["*"]
+        update-types: ["patch"]
+      cargo-review:
+        patterns: ["*"]
+        update-types: ["minor", "major"]
 
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
+      day: tuesday
+      time: "05:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 1
     commit-message:
       prefix: "ci"
       include: scope
+    groups:
+      github-actions:
+        patterns: ["*"]

@@ -63,7 +63,7 @@ The UI owns the active worker and allows edits only while it is stopped. A dedic
 
 ## Dependency maintenance
 
-Dependabot checks Cargo and GitHub Actions dependencies weekly. Eligible Cargo patch updates can be automatically squash-merged after Windows CI succeeds. See the [dependency maintenance policy](.github/dependency-policy.md) for required repository settings and rulesets.
+Dependabot checks Cargo and GitHub Actions dependencies every Tuesday at 05:00 UTC, grouping routine version updates to reduce redundant CI runs. Eligible Cargo patch updates can be automatically squash-merged after Windows CI succeeds. See the [dependency maintenance policy](.github/dependency-policy.md) for required repository settings and rulesets.
 
 ## Development
 

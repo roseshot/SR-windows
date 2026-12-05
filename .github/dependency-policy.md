@@ -1,8 +1,8 @@
 # Dependency maintenance
 
-Dependabot checks Cargo dependencies and GitHub Actions weekly. Related Shadowsocks crates are grouped to reduce version skew.
+Dependabot checks Cargo dependencies and GitHub Actions every Tuesday at 05:00 UTC using its native schedule. Routine version updates are grouped into Cargo patch, Cargo minor/major, and GitHub Actions pull requests. Cargo has a limit of three open version-update pull requests; GitHub Actions has a limit of one. Security updates are independent of this schedule and are not suppressed. Grouping reduces redundant builds but does not guarantee a fixed number of pull requests.
 
-Only Cargo patch updates that modify Cargo.toml or Cargo.lock are eligible for automatic squash merging. Minor and major updates, changes to workflow dependencies, and updates without a lockfile require manual review. The privileged workflow does not check out or run pull request code. All pull requests must pass the required Windows CI check.
+Only Cargo patch updates that modify Cargo.toml or Cargo.lock are eligible for automatic squash merging. Minor and major updates, changes to workflow dependencies, and updates without a lockfile require manual review. The privileged workflow does not check out or run pull request code. All pull requests must pass the required Windows CI check. The merge workflow is triggered only for changes to Cargo.toml or Cargo.lock and skips the grouped Cargo review branch. Verified metadata remains the final version-change gate. Concurrent runs for the same pull request are cancelled when superseded. Windows CI keeps its required build job for every pull request targeting main and verifies direct pushes to main; it cancels superseded runs without skipping required checks. No additional scheduled Actions workflow is needed.
 
 ## Repository settings
 
@@ -35,5 +35,7 @@ See [GitHub's workflow execution policy documentation](https://docs.github.com/e
 ## Verification
 
 Commit Cargo.lock, confirm Windows CI is passing, and enable the ruleset and repository auto-merge setting before relying on automation. Check the first Dependabot patch pull request to confirm the auto-merge job succeeds and the pull request remains blocked until the required Windows CI build passes.
+
+Existing open pull requests may retain their original grouping until Dependabot processes the new configuration. Minor and major updates, including potentially breaking pre-1.0 minor versions, must be reviewed manually.
 
 The workflow deliberately refuses to enable auto-merge when the required GitHub Actions build check (integration ID 15368) or strict status-check policy is missing. The owner can still review and merge updates manually.
