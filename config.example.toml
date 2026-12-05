@@ -10,7 +10,8 @@ start_proxy_on_login = false
 [routing]
 enabled = false
 default = "proxy"
-direct = ["geoip:private", "geoip:cn", "geosite:cn"]
+# GeoIP selectors are reserved for TUN and inactive in current listeners.
+direct = ["geosite:cn"]
 proxy = []
 
 [routing.adaptive]

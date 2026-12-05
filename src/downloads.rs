@@ -61,8 +61,9 @@ pub fn update_rules() -> Result<(), String> {
     if tag.len() != 12 || !tag.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err("Unexpected routing database release tag.".into());
     }
-    // Verify both databases before publishing a single activation marker.
-    for name in ["geoip.dat", "geosite.dat"] {
+    // GeoIP is TUN-only; current listeners need only the GeoSite database.
+    {
+        let name = "geosite.dat";
         let url = format!("{RULES}/{tag}/{name}");
         let bytes = get(&client, &url, MAX_DATABASE)?;
         let checksum = get(&client, &format!("{url}.sha256sum"), 4096)?;

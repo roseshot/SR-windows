@@ -1,4 +1,4 @@
-//! Activate a complete, verified geodata generation through one atomic pointer.
+//! Activate a verified GeoSite resource generation through one atomic pointer.
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
@@ -19,7 +19,7 @@ pub fn root() -> Result<PathBuf, String> {
 pub fn active(root: &Path) -> Result<PathBuf, String> {
     let file = match File::open(root.join(CURRENT)) {
         Ok(file) => file,
-        // A manually installed pair needs no activation marker.
+        // A manually installed GeoSite file needs no activation marker.
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(root.to_owned()),
         Err(_) => return Err("Unable to read active routing resource set.".into()),
     };
@@ -62,9 +62,7 @@ pub fn write(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn complete(directory: &Path) -> bool {
-    ["geoip.dat", "geosite.dat"]
-        .iter()
-        .all(|name| directory.join(name).is_file())
+    directory.join("geosite.dat").is_file()
 }
 
 pub fn activate(root: &Path, staged: TempDir) -> Result<(), String> {
@@ -101,7 +99,6 @@ mod tests {
         let root = root.path();
         assert_eq!(active(root).unwrap(), root);
         let complete = stage(root).unwrap();
-        write(complete.path(), "geoip.dat", b"ip").unwrap();
         write(complete.path(), "geosite.dat", b"site").unwrap();
         activate(root, complete).unwrap();
         let previous = active(root).unwrap();
@@ -110,7 +107,7 @@ mod tests {
         write(partial.path(), "geoip.dat", b"new ip").unwrap();
         assert!(activate(root, partial).is_err());
         assert_eq!(active(root).unwrap(), previous);
-        assert_eq!(fs::read(previous.join("geoip.dat")).unwrap(), b"ip");
+        assert_eq!(fs::read(previous.join("geosite.dat")).unwrap(), b"site");
     }
 
     #[test]
@@ -124,13 +121,12 @@ mod tests {
         let old = active(root).unwrap();
 
         let second = stage(root).unwrap();
-        write(second.path(), "geoip.dat", b"new ip").unwrap();
         write(second.path(), "geosite.dat", b"new site").unwrap();
         activate(root, second).unwrap();
         let current = active(root).unwrap();
 
         assert_ne!(old, current);
-        assert_eq!(fs::read(current.join("geoip.dat")).unwrap(), b"new ip");
+        assert!(!current.join("geoip.dat").exists());
         assert_eq!(fs::read(current.join("geosite.dat")).unwrap(), b"new site");
         assert_eq!(fs::read(old.join("geoip.dat")).unwrap(), b"old ip");
         fs::remove_file(current.join("geosite.dat")).unwrap();

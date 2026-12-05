@@ -63,7 +63,6 @@ SR-Windows/
   sr-windows.exe
   config.toml
   resources/
-    geoip.dat
     geosite.dat
 ```
 
@@ -79,7 +78,7 @@ start_proxy_on_login = false
 [routing]
 enabled = false
 default = "proxy"
-direct = ["geoip:private", "geoip:cn", "geosite:cn"]
+direct = ["geosite:cn"]
 proxy = []
 
 [dns]
@@ -98,20 +97,35 @@ method = "aes-256-gcm"
 
 IDs are unique within the list and selection is independent of order. All proxies share the local ports. An empty list omits selected. Invalid selections, duplicate IDs and unknown fields are rejected. Passwords, subscription URLs and server information are stored in plain text. Keep config.toml private. Saves replace the file atomically and may reformat or remove comments. The executable directory must be writable.
 
-## GeoIP and GeoSite routing
+## GeoSite routing
 
-Download the upstream [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) databases into the resources directory beside the executable, as described in [resources/README.md](resources/README.md). Rule databases are not bundled. Select **Update rules** to download both databases over HTTPS and verify their upstream SHA-256 checksums before activating a complete resource generation. The update is user initiated, not scheduled. Both databases and checksums are staged in a new resources/set-* directory and activated through one atomic resources/current marker. Previous sets are retained for manual recovery and may be removed when the application is stopped. A failed update leaves the previous marker unchanged. A manually installed pair in resources/ is used only when no marker is present. All downloads use one resolved upstream release tag; HTTPS downloads connect directly rather than using the Windows system proxy.
+GeoIP is reserved exclusively for a future TUN inbound. SR Windows currently provides SOCKS5,
+HTTP and DNS listeners, not TUN. These listeners never load GeoIP, including for IP-only requests,
+and never perform DNS lookups for GeoIP classification. Existing `geoip:` selectors are accepted
+and preserved in configuration for compatibility but are inactive. If you previously relied on a
+GeoIP proxy exception, replace it with an appropriate GeoSite category or use a proxy default;
+an inactive selector does not override the default.
 
-The routing table in config.toml controls split routing. Edit direct and proxy categories in the UI, then select **Apply categories** before starting. Only referenced databases are read. Categories are case-insensitive; positive GeoSite attribute selectors such as geosite:steam@cn are supported. Domain rules support substring, suffix, exact matching and compatible regular expressions. IP rules support IPv4 and IPv6 CIDR. Missing or invalid data prevents startup when routing is enabled. Disabled routing retains proxy-all behavior. Stop the service and reload the configuration before applying manual edits; restart the service to reload rule data.
+Download the upstream [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat)
+GeoSite database into the resources directory beside the executable, as described in
+[resources/README.md](resources/README.md). Select **Update GeoSite** to download the database
+over HTTPS, verify its upstream SHA-256 checksum and atomically activate a new resource generation.
+Older resource sets containing both files remain readable. No GeoIP download is required.
 
-Routing uses the native shadowsocks ACL, not V2Ray's ordered router. Explicit proxy domains take precedence over direct domains; direct IP rules take precedence over proxy IP rules. Unmatched domains use the configured default without a local DNS lookup for CIDR classification. IP rules still apply to numerical destinations; for an adaptive direct candidate, an explicit proxy IP rule makes that candidate ineligible. Use disjoint categories where possible. Reject rules, inverse IP categories, negative attribute selectors, incompatible regexes and V2Ray's full routing configuration are not supported. This is split routing for the local listeners, not system-wide routing or DNS leak prevention.
-
+The routing table in config.toml controls split routing. Edit direct and proxy categories in the UI,
+then select **Apply categories** before starting. Categories are case-insensitive; positive GeoSite
+attribute selectors such as geosite:steam@cn are supported. Domain rules support substring, suffix,
+exact matching and compatible regular expressions. Missing or invalid referenced GeoSite data
+prevents startup. Disabled routing retains proxy-all behavior. Explicit proxy domain rules take
+precedence over direct domain rules; unmatched domains use the default without a local DNS lookup
+for classification. Stop the service and reload the configuration before applying manual edits.
+This is not system-wide routing or DNS leak prevention.
 
 ## Adaptive routing (experimental)
 
 The v1 Shadowsocks API and wire protocol are retained; dependencies are pinned to the Roseshot fork.
 Enable routing with a proxy default and set `[routing.adaptive]` `enabled = true` in config.toml.
-Existing explicit domain and IP ACL rules take precedence over learned decisions.
+Existing explicit domain ACL rules take precedence over learned decisions. GeoIP is inactive outside TUN.
 By default unknown destinations remain proxied. `allow_direct_unknown = true` explicitly permits
 occasional direct attempts on otherwise unmatched destinations; this may disclose the destination
 and client address. The route is selected before DNS. An adaptive direct attempt queries only

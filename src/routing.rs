@@ -1,4 +1,4 @@
-//! Translate V2Ray geodata into the native shadowsocks ACL on worker startup.
+//! Compile GeoSite rules for the current local listeners. GeoIP is reserved for TUN.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -282,7 +282,9 @@ fn append_rules(
     Ok(())
 }
 
-fn compile(directory: &Path, policy: &Policy) -> Result<NamedTempFile, String> {
+// The IP branch is reserved for a future TUN-only, per-listener ACL.
+// Never install that ACL globally alongside SOCKS, HTTP or DNS listeners.
+fn compile(directory: &Path, policy: &Policy, tun_only: bool) -> Result<NamedTempFile, String> {
     policy.validate()?;
     let selectors = || policy.direct.iter().chain(&policy.proxy);
     let sites = if selectors().any(|rule| rule.starts_with("geosite:")) {
@@ -291,7 +293,7 @@ fn compile(directory: &Path, policy: &Policy) -> Result<NamedTempFile, String> {
     } else {
         None
     };
-    let ips = if selectors().any(|rule| rule.starts_with("geoip:")) {
+    let ips = if tun_only && selectors().any(|rule| rule.starts_with("geoip:")) {
         let bytes = read_data(directory, "geoip.dat")?;
         Some(GeoIpList::decode(bytes.as_slice()).map_err(|_| "Invalid geoip.dat.")?)
     } else {
@@ -304,9 +306,16 @@ fn compile(directory: &Path, policy: &Policy) -> Result<NamedTempFile, String> {
         DefaultRoute::Direct => "[bypass_all]",
     };
     writeln!(acl, "{mode}\n[bypass_list]").map_err(|_| "Unable to write native ACL.")?;
-    append_rules(&mut acl, &policy.direct, sites.as_ref(), ips.as_ref())?;
+    let active = |rules: &[String]| -> Vec<String> {
+        rules
+            .iter()
+            .filter(|rule| tun_only || !rule.starts_with("geoip:"))
+            .cloned()
+            .collect()
+    };
+    append_rules(&mut acl, &active(&policy.direct), sites.as_ref(), ips.as_ref())?;
     writeln!(acl, "[proxy_list]").map_err(|_| "Unable to write native ACL.")?;
-    append_rules(&mut acl, &policy.proxy, sites.as_ref(), ips.as_ref())?;
+    append_rules(&mut acl, &active(&policy.proxy), sites.as_ref(), ips.as_ref())?;
     acl.flush().map_err(|_| "Unable to flush native ACL.")?;
     Ok(acl)
 }
@@ -318,13 +327,18 @@ pub fn configure(
     if !policy.enabled {
         return Ok((config, None));
     }
-    let directory = if policy.direct.is_empty() && policy.proxy.is_empty() {
-        std::path::PathBuf::new()
-    } else {
+    let needs_sites = policy
+        .direct
+        .iter()
+        .chain(&policy.proxy)
+        .any(|rule| rule.starts_with("geosite:"));
+    let directory = if needs_sites {
         crate::resources::active(&crate::resources::root()?)?
+    } else {
+        std::path::PathBuf::new()
     };
-    // Invalid or missing geodata must not silently change the traffic route.
-    let acl = compile(&directory, policy)?;
+    // All current listeners are non-TUN. No GeoIP rule or file enters their ACL.
+    let acl = compile(&directory, policy, false)?;
     config.acl = Some(
         AccessControl::load_from_file(acl.path()).map_err(|_| "Unable to compile routing ACL.")?,
     );
@@ -336,7 +350,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn protobuf_domain_and_ip_rules_use_native_acl() {
+    fn tun_only_compilation_can_include_ip_rules() {
         let directory = tempfile::tempdir().unwrap();
         let sites = GeoSiteList {
             entry: vec![GeoSite {
@@ -365,12 +379,28 @@ mod tests {
             direct: vec!["geosite:cn@cn".into(), "geoip:private".into()],
             ..Policy::default()
         };
-        let file = compile(directory.path(), &policy).unwrap();
+        let file = compile(directory.path(), &policy, true).unwrap();
         let acl = AccessControl::load_from_file(file.path()).unwrap();
         assert_eq!(acl.check_host_in_proxy_list("sub.example.cn"), Some(false));
         assert_eq!(acl.check_host_in_proxy_list("notexample.cn"), None);
         assert!(!acl.check_ip_in_proxy_list(&"10.1.2.3".parse().unwrap()));
         assert!(acl.check_ip_in_proxy_list(&"8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn non_tun_acl_ignores_geoip_without_loading_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let policy = Policy {
+            enabled: true,
+            direct: vec!["geoip:private".into()],
+            proxy: vec!["geoip:cn".into()],
+            ..Policy::default()
+        };
+        let file = compile(directory.path(), &policy, false).unwrap();
+        let acl = AccessControl::load_from_file(file.path()).unwrap();
+        assert!(acl.is_ip_empty());
+        assert!(acl.check_ip_in_proxy_list(&"10.1.2.3".parse().unwrap()));
+        assert!(compile(directory.path(), &policy, true).is_err());
     }
 
     #[test]
@@ -381,7 +411,7 @@ mod tests {
             direct: vec!["geosite:cn".into()],
             ..Policy::default()
         };
-        assert!(compile(directory.path(), &policy).is_err());
+        assert!(compile(directory.path(), &policy, false).is_err());
         assert!(
             cidr_rule(&Cidr {
                 ip: vec![1, 2],

@@ -764,7 +764,7 @@ impl App {
                 .on_press_maybe(
                     editable.then_some(Message::RoutingEnabled(!self.proxies.routing.enabled))
                 ),
-                button("Update rules").on_press_maybe(editable.then_some(Message::UpdateRules)),
+                button("Update GeoSite").on_press_maybe(editable.then_some(Message::UpdateRules)),
             ]
             .spacing(8),
             pick_list(
@@ -775,8 +775,8 @@ impl App {
                 Some(self.proxies.routing.default),
                 Message::DefaultRoute,
             ),
-            text("Direct categories"),
-            text_input("geoip:private, geosite:cn", &self.direct_rules)
+            text("Direct categories (GeoSite; GeoIP reserved for TUN)"),
+            text_input("geosite:cn", &self.direct_rules)
                 .on_input_maybe(editable.then_some(Message::DirectRules)),
             text("Proxy categories"),
             text_input("geosite:geolocation-!cn", &self.proxy_rules)
