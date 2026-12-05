@@ -2,7 +2,6 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
 use prost::Message;
@@ -44,30 +43,6 @@ struct Attribute {
     key: String,
 }
 
-#[derive(Clone, PartialEq, Message)]
-struct GeoIpList {
-    #[prost(message, repeated, tag = "1")]
-    entry: Vec<GeoIp>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-struct GeoIp {
-    #[prost(string, tag = "1")]
-    code: String,
-    #[prost(message, repeated, tag = "2")]
-    cidr: Vec<Cidr>,
-    #[prost(bool, tag = "3")]
-    inverse_match: bool,
-}
-
-#[derive(Clone, PartialEq, Message)]
-struct Cidr {
-    #[prost(bytes = "vec", tag = "1")]
-    ip: Vec<u8>,
-    #[prost(uint32, tag = "2")]
-    prefix: u32,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DefaultRoute {
@@ -77,7 +52,7 @@ pub enum DefaultRoute {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub enabled: bool,
     pub default: DefaultRoute,
@@ -109,7 +84,6 @@ impl std::fmt::Display for DefaultRoute {
 
 pub fn validate_data(name: &str, bytes: &[u8]) -> Result<(), String> {
     let valid = match name {
-        "geoip.dat" => GeoIpList::decode(bytes).is_ok_and(|list| !list.entry.is_empty()),
         "geosite.dat" => GeoSiteList::decode(bytes).is_ok_and(|list| !list.entry.is_empty()),
         _ => false,
     };
@@ -135,9 +109,7 @@ impl Policy {
         }
         self.adaptive.validate()?;
         for selector in self.direct.iter().chain(&self.proxy) {
-            let valid = if let Some(code) = selector.strip_prefix("geoip:") {
-                valid_code(code)
-            } else if let Some(name) = selector.strip_prefix("geosite:") {
+            let valid = if let Some(name) = selector.strip_prefix("geosite:") {
                 let (code, attribute) = name
                     .split_once('@')
                     .map_or((name, None), |(code, attribute)| (code, Some(attribute)));
@@ -146,7 +118,7 @@ impl Policy {
                 false
             };
             if !valid {
-                return Err("Invalid routing category. Use geoip: or geosite: selectors.".into());
+                return Err("Invalid routing category. Use geosite: selectors; GeoIP requires TUN.".into());
             }
         }
         Ok(())
@@ -210,23 +182,10 @@ fn domain_rule(domain: &Domain) -> Result<String, String> {
     }
 }
 
-fn cidr_rule(cidr: &Cidr) -> Result<String, String> {
-    let ip = match cidr.ip.as_slice() {
-        [a, b, c, d] if cidr.prefix <= 32 => IpAddr::V4(Ipv4Addr::new(*a, *b, *c, *d)),
-        bytes if bytes.len() == 16 && cidr.prefix <= 128 => {
-            let bytes: [u8; 16] = bytes.try_into().map_err(|_| "Invalid IPv6 address.")?;
-            IpAddr::V6(Ipv6Addr::from(bytes))
-        }
-        _ => return Err("Invalid GeoIP CIDR.".into()),
-    };
-    Ok(format!("{ip}/{}", cidr.prefix))
-}
-
 fn append_rules(
     output: &mut impl Write,
     selectors: &[String],
     sites: Option<&GeoSiteList>,
-    ips: Option<&GeoIpList>,
 ) -> Result<(), String> {
     let mut rules = std::collections::BTreeSet::new();
     for selector in selectors {
@@ -258,22 +217,8 @@ fn append_rules(
             if !matched {
                 return Err("GeoSite selector matched no domains.".into());
             }
-        } else if let Some(code) = selector.strip_prefix("geoip:") {
-            let entry = ips
-                .and_then(|ips| {
-                    ips.entry
-                        .iter()
-                        .find(|ip| ip.code.eq_ignore_ascii_case(code))
-                })
-                .ok_or_else(|| format!("Unknown GeoIP category: {code}"))?;
-            if entry.inverse_match || entry.cidr.is_empty() {
-                return Err("Inverse or empty GeoIP categories are not supported.".into());
-            }
-            for cidr in &entry.cidr {
-                rules.insert(cidr_rule(cidr)?);
-            }
         } else {
-            return Err("Routing selectors must start with geosite: or geoip:.".into());
+            return Err("Routing selectors must start with geosite:.".into());
         }
     }
     for rule in rules {
@@ -282,9 +227,7 @@ fn append_rules(
     Ok(())
 }
 
-// The IP branch is reserved for a future TUN-only, per-listener ACL.
-// Never install that ACL globally alongside SOCKS, HTTP or DNS listeners.
-fn compile(directory: &Path, policy: &Policy, tun_only: bool) -> Result<NamedTempFile, String> {
+fn compile(directory: &Path, policy: &Policy) -> Result<NamedTempFile, String> {
     policy.validate()?;
     let selectors = || policy.direct.iter().chain(&policy.proxy);
     let sites = if selectors().any(|rule| rule.starts_with("geosite:")) {
@@ -293,29 +236,15 @@ fn compile(directory: &Path, policy: &Policy, tun_only: bool) -> Result<NamedTem
     } else {
         None
     };
-    let ips = if tun_only && selectors().any(|rule| rule.starts_with("geoip:")) {
-        let bytes = read_data(directory, "geoip.dat")?;
-        Some(GeoIpList::decode(bytes.as_slice()).map_err(|_| "Invalid geoip.dat.")?)
-    } else {
-        None
-    };
-
     let mut acl = NamedTempFile::new().map_err(|_| "Unable to create native ACL.")?;
     let mode = match policy.default {
         DefaultRoute::Proxy => "[proxy_all]",
         DefaultRoute::Direct => "[bypass_all]",
     };
     writeln!(acl, "{mode}\n[bypass_list]").map_err(|_| "Unable to write native ACL.")?;
-    let active = |rules: &[String]| -> Vec<String> {
-        rules
-            .iter()
-            .filter(|rule| tun_only || !rule.starts_with("geoip:"))
-            .cloned()
-            .collect()
-    };
-    append_rules(&mut acl, &active(&policy.direct), sites.as_ref(), ips.as_ref())?;
+    append_rules(&mut acl, &policy.direct, sites.as_ref())?;
     writeln!(acl, "[proxy_list]").map_err(|_| "Unable to write native ACL.")?;
-    append_rules(&mut acl, &active(&policy.proxy), sites.as_ref(), ips.as_ref())?;
+    append_rules(&mut acl, &policy.proxy, sites.as_ref())?;
     acl.flush().map_err(|_| "Unable to flush native ACL.")?;
     Ok(acl)
 }
@@ -324,6 +253,7 @@ pub fn configure(
     mut config: Config,
     policy: &Policy,
 ) -> Result<(Config, Option<NamedTempFile>), String> {
+    policy.validate()?;
     if !policy.enabled {
         return Ok((config, None));
     }
@@ -338,7 +268,7 @@ pub fn configure(
         std::path::PathBuf::new()
     };
     // All current listeners are non-TUN. No GeoIP rule or file enters their ACL.
-    let acl = compile(&directory, policy, false)?;
+    let acl = compile(&directory, policy)?;
     config.acl = Some(
         AccessControl::load_from_file(acl.path()).map_err(|_| "Unable to compile routing ACL.")?,
     );
@@ -350,7 +280,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tun_only_compilation_can_include_ip_rules() {
+    fn geosite_compilation_uses_domain_rules_only() {
         let directory = tempfile::tempdir().unwrap();
         let sites = GeoSiteList {
             entry: vec![GeoSite {
@@ -362,33 +292,23 @@ mod tests {
                 }],
             }],
         };
-        let ips = GeoIpList {
-            entry: vec![GeoIp {
-                code: "PRIVATE".into(),
-                cidr: vec![Cidr {
-                    ip: vec![10, 0, 0, 0],
-                    prefix: 8,
-                }],
-                inverse_match: false,
-            }],
-        };
         std::fs::write(directory.path().join("geosite.dat"), sites.encode_to_vec()).unwrap();
-        std::fs::write(directory.path().join("geoip.dat"), ips.encode_to_vec()).unwrap();
         let policy = Policy {
             enabled: true,
-            direct: vec!["geosite:cn@cn".into(), "geoip:private".into()],
+            direct: vec!["geosite:cn@cn".into()],
             ..Policy::default()
         };
-        let file = compile(directory.path(), &policy, true).unwrap();
+        let file = compile(directory.path(), &policy).unwrap();
         let acl = AccessControl::load_from_file(file.path()).unwrap();
         assert_eq!(acl.check_host_in_proxy_list("sub.example.cn"), Some(false));
         assert_eq!(acl.check_host_in_proxy_list("notexample.cn"), None);
-        assert!(!acl.check_ip_in_proxy_list(&"10.1.2.3".parse().unwrap()));
+        assert!(acl.is_ip_empty());
+        assert!(acl.check_ip_in_proxy_list(&"10.1.2.3".parse().unwrap()));
         assert!(acl.check_ip_in_proxy_list(&"8.8.8.8".parse().unwrap()));
     }
 
     #[test]
-    fn non_tun_acl_ignores_geoip_without_loading_database() {
+    fn non_tun_policy_rejects_geoip_selectors() {
         let directory = tempfile::tempdir().unwrap();
         let policy = Policy {
             enabled: true,
@@ -396,11 +316,8 @@ mod tests {
             proxy: vec!["geoip:cn".into()],
             ..Policy::default()
         };
-        let file = compile(directory.path(), &policy, false).unwrap();
-        let acl = AccessControl::load_from_file(file.path()).unwrap();
-        assert!(acl.is_ip_empty());
-        assert!(acl.check_ip_in_proxy_list(&"10.1.2.3".parse().unwrap()));
-        assert!(compile(directory.path(), &policy, true).is_err());
+        assert!(policy.validate().is_err());
+        assert!(compile(directory.path(), &policy).is_err());
     }
 
     #[test]
@@ -411,20 +328,13 @@ mod tests {
             direct: vec!["geosite:cn".into()],
             ..Policy::default()
         };
-        assert!(compile(directory.path(), &policy, false).is_err());
-        assert!(
-            cidr_rule(&Cidr {
-                ip: vec![1, 2],
-                prefix: 8
-            })
-            .is_err()
-        );
+        assert!(compile(directory.path(), &policy).is_err());
     }
 
     #[test]
     fn validates_category_editor_input() {
         let policy = Policy {
-            direct: parse_selectors("geoip:private, geosite:steam@cn"),
+            direct: parse_selectors("geosite:cn, geosite:steam@cn"),
             proxy: parse_selectors("geosite:geolocation-!cn"),
             ..Policy::default()
         };

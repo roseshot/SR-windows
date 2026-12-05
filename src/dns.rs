@@ -10,7 +10,7 @@ use shadowsocks_service::{
 };
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
     pub enabled: bool,
     pub port: u16,

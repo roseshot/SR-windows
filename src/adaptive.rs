@@ -13,14 +13,11 @@ const DIMENSIONS: usize = 4096;
 const MAX_HISTORY: usize = 4096;
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
     pub enabled: bool,
     pub allow_direct_unknown: bool,
     pub direct_dns: SocketAddr,
-    // Retained for compatibility with existing configuration files; never queried
-    // by adaptive direct resolution.
-    pub proxy_dns: SocketAddr,
 }
 
 impl Default for Settings {
@@ -29,7 +26,6 @@ impl Default for Settings {
             enabled: false,
             allow_direct_unknown: false,
             direct_dns: SocketAddr::from(([223, 5, 5, 5], 53)),
-            proxy_dns: SocketAddr::from(([1, 1, 1, 1], 53)),
         }
     }
 }
@@ -49,7 +45,7 @@ impl Settings {
         self.enabled.then(|| {
             Arc::new(Router {
                 allow_direct: self.allow_direct_unknown,
-                dns: (self.direct_dns, self.proxy_dns),
+                dns: self.direct_dns,
                 state: Mutex::new(State::default()),
             }) as Arc<dyn AdaptiveRouter>
         })
@@ -98,7 +94,7 @@ struct State {
 
 struct Router {
     allow_direct: bool,
-    dns: (SocketAddr, SocketAddr),
+    dns: SocketAddr,
     state: Mutex<State>,
 }
 
@@ -131,12 +127,8 @@ fn features(address: &Address) -> (u64, [usize; 4]) {
 }
 
 impl AdaptiveRouter for Router {
-    fn dns_endpoints(&self) -> Option<(SocketAddr, SocketAddr)> {
-        self.allow_direct.then_some(self.dns)
-    }
-
     fn direct_dns_endpoint(&self) -> Option<SocketAddr> {
-        self.allow_direct.then_some(self.dns.0)
+        self.allow_direct.then_some(self.dns)
     }
 
     fn bypass(&self, address: &Address) -> Option<bool> {

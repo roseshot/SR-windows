@@ -775,10 +775,10 @@ impl App {
                 Some(self.proxies.routing.default),
                 Message::DefaultRoute,
             ),
-            text("Direct categories (GeoSite; GeoIP reserved for TUN)"),
+            text("Direct GeoSite categories"),
             text_input("geosite:cn", &self.direct_rules)
                 .on_input_maybe(editable.then_some(Message::DirectRules)),
-            text("Proxy categories"),
+            text("Proxy GeoSite categories"),
             text_input("geosite:geolocation-!cn", &self.proxy_rules)
                 .on_input_maybe(editable.then_some(Message::ProxyRules)),
             button("Apply categories").on_press_maybe(editable.then_some(Message::ApplyRules)),

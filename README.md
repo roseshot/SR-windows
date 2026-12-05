@@ -81,6 +81,11 @@ default = "proxy"
 direct = ["geosite:cn"]
 proxy = []
 
+[routing.adaptive]
+enabled = false
+allow_direct_unknown = false
+direct_dns = "223.5.5.5:53"
+
 [dns]
 enabled = false
 port = 1053
@@ -95,22 +100,20 @@ password = "your-password"
 method = "aes-256-gcm"
 ```
 
-IDs are unique within the list and selection is independent of order. All proxies share the local ports. An empty list omits selected. Invalid selections, duplicate IDs and unknown fields are rejected. Passwords, subscription URLs and server information are stored in plain text. Keep config.toml private. Saves replace the file atomically and may reformat or remove comments. The executable directory must be writable.
+IDs are unique within the list and selection is independent of order. All proxies share the local ports. An empty list omits selected. Invalid selections, duplicate IDs, unknown fields and missing required settings are rejected. This pre-release application uses only the current configuration schema; there is no migration or legacy configuration support. Passwords, subscription URLs and server information are stored in plain text. Keep config.toml private. Saves replace the file atomically and may reformat or remove comments. The executable directory must be writable.
 
 ## GeoSite routing
 
 GeoIP is reserved exclusively for a future TUN inbound. SR Windows currently provides SOCKS5,
 HTTP and DNS listeners, not TUN. These listeners never load GeoIP, including for IP-only requests,
-and never perform DNS lookups for GeoIP classification. Existing `geoip:` selectors are accepted
-and preserved in configuration for compatibility but are inactive. If you previously relied on a
-GeoIP proxy exception, replace it with an appropriate GeoSite category or use a proxy default;
-an inactive selector does not override the default.
+and never perform DNS lookups for GeoIP classification. Only `geosite:` selectors are accepted.
+GeoIP support will be introduced with a dedicated TUN inbound, not a global ACL.
 
 Download the upstream [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat)
 GeoSite database into the resources directory beside the executable, as described in
 [resources/README.md](resources/README.md). Select **Update GeoSite** to download the database
 over HTTPS, verify its upstream SHA-256 checksum and atomically activate a new resource generation.
-Older resource sets containing both files remain readable. No GeoIP download is required.
+No GeoIP download is required.
 
 The routing table in config.toml controls split routing. Edit direct and proxy categories in the UI,
 then select **Apply categories** before starting. Categories are case-insensitive; positive GeoSite
@@ -132,8 +135,7 @@ and client address. The route is selected before DNS. An adaptive direct attempt
 `direct_dns` and connects to a public candidate IP without resolving again. A bounded positive cache
 honors the response TTL, capped at 60 seconds. A missing candidate or failed direct dial returns an
 error, never an automatic cross-egress DNS fallback. A proxy attempt preserves the domain for
-resolution on the Shadowsocks server. The obsolete `routing.adaptive.proxy_dns` setting is accepted
-for compatibility but is not used for candidate queries. DNS responses remain untrusted;
+resolution on the Shadowsocks server. DNS responses remain untrusted;
 there is no joint lookup or cross-resolver comparison. Do not enable exploration if direct access
 is not acceptable. The learner uses bounded, in-memory hashed features and transport observations,
 not verified TLS/application success. Passive TLS ClientHello SNI is inspected only after connection

@@ -62,23 +62,21 @@ pub fn update_rules() -> Result<(), String> {
         return Err("Unexpected routing database release tag.".into());
     }
     // GeoIP is TUN-only; current listeners need only the GeoSite database.
-    {
-        let name = "geosite.dat";
-        let url = format!("{RULES}/{tag}/{name}");
-        let bytes = get(&client, &url, MAX_DATABASE)?;
-        let checksum = get(&client, &format!("{url}.sha256sum"), 4096)?;
-        let checksum = std::str::from_utf8(&checksum).map_err(|_| "Invalid checksum file.")?;
-        if !checksum_matches(&bytes, checksum) {
-            return Err("Routing database checksum mismatch.".into());
-        }
-        crate::routing::validate_data(name, &bytes)?;
-        crate::resources::write(staged.path(), name, &bytes)?;
-        crate::resources::write(
-            staged.path(),
-            &format!("{name}.sha256sum"),
-            checksum.as_bytes(),
-        )?;
+    let name = "geosite.dat";
+    let url = format!("{RULES}/{tag}/{name}");
+    let bytes = get(&client, &url, MAX_DATABASE)?;
+    let checksum = get(&client, &format!("{url}.sha256sum"), 4096)?;
+    let checksum = std::str::from_utf8(&checksum).map_err(|_| "Invalid checksum file.")?;
+    if !checksum_matches(&bytes, checksum) {
+        return Err("Routing database checksum mismatch.".into());
     }
+    crate::routing::validate_data(name, &bytes)?;
+    crate::resources::write(staged.path(), name, &bytes)?;
+    crate::resources::write(
+        staged.path(),
+        &format!("{name}.sha256sum"),
+        checksum.as_bytes(),
+    )?;
     crate::resources::activate(&directory, staged)
 }
 

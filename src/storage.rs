@@ -20,11 +20,8 @@ struct Selection {
     selected: Option<u64>,
     socks_port: u16,
     http_port: u16,
-    #[serde(default)]
     system_proxy: bool,
-    #[serde(default)]
     start_minimized: bool,
-    #[serde(default)]
     start_proxy_on_login: bool,
 }
 
@@ -51,11 +48,8 @@ struct ListRef<'a> {
 #[serde(deny_unknown_fields)]
 struct StoredList {
     proxy: Selection,
-    #[serde(default)]
     routing: crate::routing::Policy,
-    #[serde(default)]
     dns: crate::dns::Settings,
-    #[serde(default)]
     proxies: Vec<StoredProxy>,
 }
 
@@ -240,8 +234,13 @@ remote = "1.1.1.1:53"
 [routing]
 enabled = true
 default = "proxy"
-direct = ["geoip:private", "geosite:cn"]
+direct = ["geosite:cn"]
 proxy = []
+
+[routing.adaptive]
+enabled = false
+allow_direct_unknown = false
+direct_dns = "223.5.5.5:53"
 
 [[proxies]]
 id = 1
@@ -302,6 +301,17 @@ method = "aes-256-gcm"
     fn rejects_unknown_fields_and_invalid_toml() {
         assert!(decode("version = 1").is_err());
         assert!(decode("password = [test-only-secret").is_err());
+    }
+
+    #[test]
+    fn obsolete_fields_and_incomplete_configuration_are_rejected() {
+        let obsolete_dns = EXAMPLE.replace(
+            "direct_dns = \"223.5.5.5:53\"",
+            "direct_dns = \"223.5.5.5:53\"\nproxy_dns = \"1.1.1.1:53\"",
+        );
+        assert!(decode(&obsolete_dns).is_err());
+        assert!(decode(&EXAMPLE.replace("geosite:cn", "geoip:cn")).is_err());
+        assert!(decode(&EXAMPLE.replace("system_proxy = true\n", "")).is_err());
     }
 
     #[test]

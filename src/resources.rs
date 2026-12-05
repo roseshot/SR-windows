@@ -104,7 +104,6 @@ mod tests {
         let previous = active(root).unwrap();
 
         let partial = stage(root).unwrap();
-        write(partial.path(), "geoip.dat", b"new ip").unwrap();
         assert!(activate(root, partial).is_err());
         assert_eq!(active(root).unwrap(), previous);
         assert_eq!(fs::read(previous.join("geosite.dat")).unwrap(), b"site");
@@ -115,7 +114,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let first = stage(root).unwrap();
-        write(first.path(), "geoip.dat", b"old ip").unwrap();
         write(first.path(), "geosite.dat", b"old site").unwrap();
         activate(root, first).unwrap();
         let old = active(root).unwrap();
@@ -126,9 +124,8 @@ mod tests {
         let current = active(root).unwrap();
 
         assert_ne!(old, current);
-        assert!(!current.join("geoip.dat").exists());
         assert_eq!(fs::read(current.join("geosite.dat")).unwrap(), b"new site");
-        assert_eq!(fs::read(old.join("geoip.dat")).unwrap(), b"old ip");
+        assert_eq!(fs::read(old.join("geosite.dat")).unwrap(), b"old site");
         fs::remove_file(current.join("geosite.dat")).unwrap();
         assert!(active(root).is_err());
     }
@@ -137,7 +134,6 @@ mod tests {
     fn oversized_marker_is_rejected_before_trimming() {
         let root = tempfile::tempdir().unwrap();
         let staged = stage(root.path()).unwrap();
-        write(staged.path(), "geoip.dat", b"ip").unwrap();
         write(staged.path(), "geosite.dat", b"site").unwrap();
         activate(root.path(), staged).unwrap();
         let marker = root.path().join(CURRENT);
