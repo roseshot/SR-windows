@@ -906,6 +906,13 @@ impl App {
             text(
                 self.worker
                     .as_ref()
+                    .and_then(Worker::route_summary)
+                    .unwrap_or_else(|| "Route diagnostics inactive".into())
+            )
+            .size(13),
+            text(
+                self.worker
+                    .as_ref()
                     .and_then(Worker::learning_summary)
                     .unwrap_or_else(|| "Learner inactive".into())
             )

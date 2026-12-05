@@ -204,3 +204,20 @@ the controlled evidence checker: seven phases within budget, combined maximum
 17,743,872 private bytes, 16 DNS cases and zero cross-source queries. Run
 47525499405 independently passed the same gate with a combined maximum of
 17,801,216 private bytes. Neither run uploaded Actions artifacts.
+
+## Route diagnostics
+
+With routing enabled, the GUI reports generation-scoped aggregate selected
+Direct/Proxy transport routes, rule/default/ML/DNS-history/CNAME/GeoIP reasons,
+completed relay lookups by selected DNS source, positive and negative
+candidate-cache hits, misses and candidate rejections. Counts represent
+selection or lookup completion, not successful destination connections or
+individual DNS packets. UDP counts new target pins, not packets; no-server
+direct shortcuts outside the extension connector are not counted. Candidate
+misses are counted before acquisition of the query permit; busy failures
+before cache lookup are reflected only in rejections. The existing ML
+counters remain separate from final route selection. Counters reset at worker
+generation changes. Only fixed-size atomic counters are retained; no new
+hostname/IP history, telemetry or persistent log. The local-only fixture
+checks exact expected route, CNAME/GeoIP, cache and rejection counts. Routing
+disabled retains the previous behavior without allocating these counters.

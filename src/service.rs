@@ -32,6 +32,8 @@ pub struct Worker {
     switches: async_mpsc::Sender<(u64, Vec<ServerInstanceConfig>)>,
     #[cfg(windows)]
     learning: Option<Arc<crate::adaptive::LearningStats>>,
+    #[cfg(windows)]
+    routes: Option<Arc<crate::route_stats::RouteStats>>,
 }
 
 impl Worker {
@@ -50,6 +52,12 @@ impl Worker {
             .then(|| Arc::new(crate::adaptive::LearningStats::default()));
         #[cfg(windows)]
         let generation_stats = learning.clone();
+        #[cfg(windows)]
+        let routes = policy
+            .enabled
+            .then(|| Arc::new(crate::route_stats::RouteStats::default()));
+        #[cfg(windows)]
+        let generation_routes = routes.clone();
         thread::Builder::new()
             .name("shadowsocks-local".into())
             .spawn(move || {
@@ -68,6 +76,10 @@ impl Worker {
                     let result = loop {
                         #[cfg(windows)]
                         if let Some(stats) = &generation_stats {
+                            stats.reset();
+                        }
+                        #[cfg(windows)]
+                        if let Some(stats) = &generation_routes {
                             stats.reset();
                         }
                         #[cfg(windows)]
@@ -90,12 +102,17 @@ impl Worker {
                                 settings.allow_direct_unknown = false;
                             }
                             let router = settings.router(*direct, generation_stats.clone());
-                            if policy.enabled
-                                && (policy.direct_geoip
+                            if let Some(stats) = &generation_routes {
+                                let endpoint = (policy.direct_geoip
                                     || !policy.direct.is_empty()
                                     || policy.default == crate::routing::DefaultRoute::Direct)
-                            {
-                                Some(crate::geoip::wrap(*direct, router, policy.direct_geoip)?)
+                                    .then_some(*direct);
+                                Some(crate::geoip::wrap(
+                                    endpoint,
+                                    router,
+                                    policy.direct_geoip,
+                                    stats.clone(),
+                                )?)
                             } else {
                                 router
                             }
@@ -212,12 +229,19 @@ impl Worker {
             switches,
             #[cfg(windows)]
             learning,
+            #[cfg(windows)]
+            routes,
         })
     }
 
     #[cfg(windows)]
     pub fn learning_summary(&self) -> Option<String> {
         self.learning.as_ref().map(|stats| stats.summary())
+    }
+
+    #[cfg(windows)]
+    pub fn route_summary(&self) -> Option<String> {
+        self.routes.as_ref().map(|stats| stats.summary())
     }
 
     pub fn switch(&self, id: u64, config: Config) -> Result<(), String> {

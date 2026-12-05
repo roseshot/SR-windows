@@ -7,7 +7,11 @@ use std::sync::Arc;
 
 use prost::Message;
 use shadowsocks::relay::Address;
-use shadowsocks_service::local::adaptive::{AdaptiveRouter, DnsFailure};
+use shadowsocks_service::local::adaptive::{
+    AdaptiveRouter, CandidateCacheEvent, DnsFailure, RouteDecision,
+};
+
+use crate::route_stats::RouteStats;
 
 #[derive(Clone, PartialEq, Message)]
 struct Header {
@@ -131,8 +135,9 @@ pub fn validate_data(bytes: &[u8]) -> Result<(), String> {
 
 struct Policy {
     china: Option<China>,
-    dns: SocketAddr,
+    dns: Option<SocketAddr>,
     inner: Option<Arc<dyn AdaptiveRouter>>,
+    stats: Arc<RouteStats>,
 }
 
 impl AdaptiveRouter for Policy {
@@ -149,7 +154,7 @@ impl AdaptiveRouter for Policy {
     }
 
     fn explicit_direct_dns_endpoint(&self) -> Option<SocketAddr> {
-        Some(self.dns)
+        self.dns
     }
 
     fn explicit_direct_allows_local(&self) -> bool {
@@ -158,6 +163,22 @@ impl AdaptiveRouter for Policy {
 
     fn explicit_direct_ip_bypassed(&self, ip: IpAddr) -> bool {
         self.china.as_ref().is_none_or(|china| china.matches(ip))
+    }
+
+    fn observe_route(&self, decision: RouteDecision) {
+        self.stats.route(decision);
+    }
+
+    fn observe_candidate_cache(&self, event: CandidateCacheEvent) {
+        self.stats.cache(event);
+    }
+
+    fn observe_dns_source(&self, proxy: bool) {
+        self.stats.dns_source(proxy);
+    }
+
+    fn observe_candidate_rejection(&self) {
+        self.stats.reject();
     }
 
     fn observe_tunnel(
@@ -192,9 +213,10 @@ impl AdaptiveRouter for Policy {
 }
 
 pub fn wrap(
-    dns: SocketAddr,
+    dns: Option<SocketAddr>,
     inner: Option<Arc<dyn AdaptiveRouter>>,
     use_geoip: bool,
+    stats: Arc<RouteStats>,
 ) -> Result<Arc<dyn AdaptiveRouter>, String> {
     let china = if use_geoip {
         let directory = crate::resources::active(&crate::resources::root()?)?;
@@ -204,7 +226,12 @@ pub fn wrap(
     } else {
         None
     };
-    Ok(Arc::new(Policy { china, dns, inner }))
+    Ok(Arc::new(Policy {
+        china,
+        dns,
+        inner,
+        stats,
+    }))
 }
 
 #[cfg(test)]

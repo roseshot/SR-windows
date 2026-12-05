@@ -21,6 +21,8 @@ mod proxy;
 #[cfg(windows)]
 mod resources;
 #[cfg(windows)]
+mod route_stats;
+#[cfg(windows)]
 mod routing;
 mod service;
 #[cfg(windows)]
