@@ -681,6 +681,101 @@ mod tests {
         assert_eq!(state.proxy.predict(&key.features()), 0.5);
     }
 
+    fn measure_decisions(label: &str, expected: bool, mut operation: impl FnMut() -> bool) {
+        const SAMPLES: usize = 20_000;
+        for _ in 0..2_000 {
+            assert_eq!(std::hint::black_box(operation()), expected);
+        }
+        let mut samples = Vec::with_capacity(SAMPLES);
+        for _ in 0..SAMPLES {
+            let started = Instant::now();
+            let decision = std::hint::black_box(operation());
+            let elapsed = started.elapsed().as_nanos();
+            assert_eq!(decision, expected);
+            samples.push(elapsed);
+        }
+        samples.sort_unstable();
+        let percentile = |percent: usize| samples[(SAMPLES * percent).div_ceil(100) - 1];
+        println!(
+            "route_latency case={label} samples={SAMPLES} p50_ns={} p95_ns={} p99_ns={} max_ns={}",
+            percentile(50),
+            percentile(95),
+            percentile(99),
+            samples[SAMPLES - 1],
+        );
+    }
+
+    // Run explicitly in an optimized test binary. Timings include the clock,
+    // normalization, locking and recency updates where applicable; no DNS or I/O.
+    #[test]
+    #[ignore = "release-only routing microbenchmark; run with --ignored --nocapture"]
+    fn route_latency_benchmark() {
+        let address = Address::DomainNameAddress("known.example.invalid".into(), 443);
+        let router = Router {
+            allow_direct: false,
+            dns: "127.0.0.1:53".parse().unwrap(),
+            state: Mutex::new(None),
+            stats: Arc::new(LearningStats::default()),
+        };
+        measure_decisions("clock_floor", false, || std::hint::black_box(false));
+        measure_decisions("exploration_disabled", false, || {
+            router.bypass(std::hint::black_box(&address)).unwrap()
+        });
+        let router = Router {
+            allow_direct: true,
+            ..router
+        };
+        measure_decisions("cold_no_model", false, || {
+            router.bypass(std::hint::black_box(&address)).unwrap()
+        });
+        // Populate the maximum retained history, including a proven destination.
+        // Synthetic callbacks exercise the same learner without external traffic.
+        for index in 0..MAX_HISTORY - 1 {
+            let target = Address::DomainNameAddress(format!("{index}.example.invalid"), 443);
+            router.observe_tunnel(&target, false, None, 64, 64);
+        }
+        for _ in 0..2 {
+            router.observe_tunnel(&address, false, None, 64, 64);
+        }
+        for _ in 0..8 {
+            router.observe_tunnel(&address, true, None, 64, 64);
+        }
+        assert_eq!(
+            router
+                .state
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .history
+                .entries
+                .len(),
+            MAX_HISTORY
+        );
+        // The model has seen many unrelated proxy samples. Measure the actual
+        // stable decision rather than assuming a synthetic reward forces Direct.
+        let expected = router.bypass(&address).unwrap();
+        println!("route_latency full_history_entries={MAX_HISTORY} known_direct={expected}");
+        measure_decisions("full_history_known", expected, || {
+            router.bypass(std::hint::black_box(&address)).unwrap()
+        });
+        let unknown = Address::DomainNameAddress("unknown.example.invalid".into(), 443);
+        measure_decisions("full_history_miss", false, || {
+            router.bypass(std::hint::black_box(&unknown)).unwrap()
+        });
+
+        // Measure the exact history cache operation including recency maintenance,
+        // separately from domain normalization and the complete decision.
+        let target = Target::from_address(&address).unwrap();
+        let mut state = router.state.lock().unwrap();
+        let history = &mut state.as_mut().unwrap().history;
+        measure_decisions("history_cache_touch", true, || {
+            history
+                .touch(std::hint::black_box(&target), Instant::now())
+                .is_some()
+        });
+    }
+
     #[test]
     fn model_optimizer_is_bounded_and_learns_weak_reward() {
         let mut model = Model::default();

@@ -48,12 +48,14 @@ jobs:
           persist-credentials: false
       - name: Prepare pinned upstream core
         run: python scripts/prepare-core.py --output core-input
-      - name: Install latest stable Rust
+      - name: Install pinned release Rust toolchain
         run: |
-          rustup update stable
-          rustup default stable
-          rustup component add rustfmt clippy
-          rustup target add x86_64-pc-windows-msvc
+          $toolchain = (Get-Content upstream/rust-toolchain.txt -Raw).Trim()
+          rustup toolchain install $toolchain --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "Pinned Rust installation failed." }
+          rustup default $toolchain
+          rustc --version
+          cargo --version
       - name: Verify committed Cargo lockfile
         run: |
           if (-not (Test-Path Cargo.lock)) {
@@ -120,10 +122,14 @@ jobs:
           persist-credentials: false
       - name: Prepare pinned upstream core
         run: python3 scripts/prepare-core.py --output core-input
-      - name: Install stable Rust
+      - name: Install pinned release Rust toolchain
         run: |
-          rustup update stable
-          rustup default stable
+          set -euo pipefail
+          toolchain=$(cat upstream/rust-toolchain.txt)
+          rustup toolchain install "$toolchain" --profile minimal
+          rustup default "$toolchain"
+          rustc --version
+          cargo --version
       - name: Build patched Linux server and services
         run: cargo build --locked --manifest-path .upstream/shadowsocks-rust/Cargo.toml --target-dir target/patched-core --release --no-default-features --features service,logging,hickory-dns,dns-over-tls,dns-over-https,local-http-rustls,local-dns,multi-threaded,aead-cipher,aead-cipher-2022 --bin ssserver --bin ssservice
       - name: Package Linux binaries and unmodified upstream systemd templates

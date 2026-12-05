@@ -164,10 +164,36 @@ evidence fails verification; an over-budget controlled phase blocks tagged
 packaging. Main pushes report over-budget results without failing on the budget
 alone. The PowerShell sampler smoke is excluded. This gate does not prove
 production workload, live GeoIP named-target delivery, learned exploration,
-transition memory, P99 or throughput acceptance. The toolchain version is
-recorded, not pinned; bit-for-bit reproducibility is not claimed.
+transition memory, P99 or throughput acceptance. The selected-version validation and tagged release builds use the exact Rust
+version in upstream/rust-toolchain.txt; candidate checks may use current stable.
+The application Cargo.lock must still be committed. Runner and native linker
+versions are not pinned, so bit-for-bit reproducibility is not claimed.
 
 Commit 465b5dc (run 47523082289) passed all 52 client tests, six controlled
 memory phases and the 16 DNS cases with zero cross-source queries. GeoSite idle
 was 11,124,736 private bytes; GeoSite+GeoIP idle 11,583,488. The observed
 difference between these isolated runs was 458,752 bytes.
+
+## Local decision latency
+
+The ignored route_latency_benchmark test is run explicitly in an optimized
+Windows test binary. Each case warms up with 2,000 decisions and records
+20,000 individual samples (P50, P95, P99 and maximum in nanoseconds), including
+clock overhead, with no external network or Actions artifact. It covers the
+clock floor, exploration disabled, cold authorized learner, known destination
+with all 2,048 history slots populated, a full-history miss and the exact
+history-cache touch including recency-index maintenance. Synthetic feedback
+populates the learner; no real hostname history is stored. Decisions are
+checked for stability during sampling. The known destination's actual
+decision is logged rather than forced to Direct.
+
+Compare decision P99 against 100 microseconds, and history cache touch P99
+against the 1 microsecond target. These are diagnostic benchmarks, not a
+hard timing gate on shared runners. The history cache measurement is not the
+DNS candidate cache, whole ACL path, contention, or end-to-end throughput.
+Actual numbers are pending CI.
+
+Commit d069668 passed complete CI (run 47524105167), including 52 client
+tests, 16 exclusive-source DNS cases and zero cross-source queries. The
+AEAD-2022 combined workload maximum was 17,924,096 private bytes (within
+the 32,000,000-byte budget).

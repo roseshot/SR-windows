@@ -56,8 +56,14 @@ jobs:
           if [ "$EVENT" = schedule ]; then
             CANDIDATE_TAG=$(gh api repos/shadowsocks/shadowsocks-rust/releases/latest --jq .tag_name)
           fi
-          rustup update stable
-          rustup default stable
+          if [ -n "$CANDIDATE_TAG" ]; then
+            rustup update stable
+            rustup default stable
+          else
+            toolchain=$(cat upstream/rust-toolchain.txt)
+            rustup toolchain install "$toolchain" --profile minimal
+            rustup default "$toolchain"
+          fi
           toolchain=$(rustc --version | cut -d' ' -f2)
           if [ -n "$CANDIDATE_TAG" ]; then
             python3 scripts/prepare-core.py --tag "$CANDIDATE_TAG" --output core-input
@@ -130,6 +136,9 @@ jobs:
       - name: Build optimized client for process baseline
         if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Measure optimized adaptive decision P99 and history cache latency
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc --bin sr-windows route_latency_benchmark -- --ignored --nocapture
       - name: Sample release client at idle, with local core and GeoSite rules
         if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
         run: |
