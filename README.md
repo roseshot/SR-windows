@@ -21,8 +21,9 @@ A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/sh
 
 ## Build
 
-Requires Windows 10/11, the Rust MSVC toolchain (Rust 1.100 or later), and Visual Studio Build Tools with the Desktop development with C++ workload.
+Requires Windows 10/11, Git, Python 3, the Rust MSVC toolchain (Rust 1.100 or later), and Visual Studio Build Tools with the Desktop development with C++ workload.
 
+    python scripts/prepare-core.py
     cargo build --release --target x86_64-pc-windows-msvc
 
 The executable is produced at:
@@ -31,13 +32,20 @@ The executable is produced at:
 
 The MSVC C runtime is configured for static linking. Tokio and the GUI renderer are linked into the application; they do not require a separately installed runtime. Verify native DLL dependencies with dumpbin /DEPENDENTS and test the release on a clean Windows VM before distribution.
 
-CI and release builds explicitly update and select the latest stable Rust toolchain. The manifest records the current minimum supported compiler version.
+The build materializes official shadowsocks-rust `v1.25.0`, verifies its commit, and applies the repository-owned patch set before Cargo resolves local path dependencies. The resulting tree is verified against [the pinned manifest](patches/shadowsocks-rust/manifest.json). No fork is fetched during builds. See [patch maintenance](patches/shadowsocks-rust/README.md). CI and release builds explicitly update and select the latest stable Rust toolchain. The manifest records the current minimum supported compiler version.
 
 The [Windows Validation workflow](.github/workflows/windows-validation.yml) checks formatting, runs Clippy and tests, and verifies standalone executable linking in the debug profile. All Cargo compilation steps target x86_64-pc-windows-msvc to reuse debug dependencies within the same job. Optimized release compilation is reserved for version tags. No GitHub Actions artifacts are uploaded. The tests exercise configuration replacement, resource generation activation, and the worker lifecycle with ephemeral loopback listeners. The worker test does not modify Windows proxy or DNS settings or require a remote Shadowsocks server. Cargo.lock must be generated and committed before a versioned release.
 
 ## Releases
 
-Version tags matching `v*` trigger the [Windows Release Packaging workflow](.github/workflows/windows-release-packaging.yml). It builds and tests the tagged source with the committed lockfile, then creates a draft GitHub Release with the executable and SHA-256 checksum directly attached. No GitHub Actions artifacts are used. Review the binary, verify the corresponding source and third-party license notices, and complete the required license materials before publishing the draft.
+Version tags matching `v*` trigger the [Windows Release Packaging workflow](.github/workflows/windows-release-packaging.yml). The same verified patched upstream tree is used for the SR Windows client and standalone Shadowsocks programs. Only after every platform build succeeds does the workflow create one draft GitHub Release with the following assets:
+
+- `sr-windows-x64.exe` (Windows client).
+- `shadowsocks-rust-patched-windows-x64.zip` (`ssserver.exe`, `ssservice.exe`, `sswinservice.exe`).
+- `shadowsocks-rust-patched-linux-x64.tar.gz` and `shadowsocks-rust-patched-linux-arm64.tar.gz` (`ssserver`, `ssservice`, systemd templates; native glibc builds, not universal static binaries).
+- `shadowsocks-rust-patched-source.tar.gz`, `UPSTREAM.json`, licenses and `SHA256SUMS.txt`.
+
+Short-lived Actions artifacts transfer platform packages to the single release job. The CLI programs use explicit AEAD/AEAD-2022 and service features; the SR Windows-specific routing extension is enabled only in the embedding client. Review binaries and complete third-party license materials before publishing the draft. Generate and commit the application Cargo.lock after preparing the source before creating the first release tag; the release workflow enforces both lockfiles.
 
 Published downloads will be available under [Releases](https://github.com/roseshot/SR-windows/releases).
 
@@ -127,7 +135,7 @@ See [ROADMAP.md](ROADMAP.md) for implementation scope and release criteria.
 
 ## Adaptive routing (experimental)
 
-The Shadowsocks API version (1.25.0) and wire protocol are retained; dependencies are pinned to the Roseshot fork. SR Windows explicitly enables the `local-routing-extension` feature and uses the extension constructor even when adaptive learning is disabled. The fork's normal `Server::new` path retains its pre-extension ACL and DNS behavior.
+The Shadowsocks API version (1.25.0) and wire protocol are retained; dependencies use the official pinned tag plus the patch set in this repository. SR Windows explicitly enables the `local-routing-extension` feature and uses the extension constructor even when adaptive learning is disabled. The patched core's normal `Server::new` path retains its pre-extension ACL and DNS behavior.
 Enable routing with a proxy default and set `[routing.adaptive]` `enabled = true` in config.toml.
 Existing explicit domain ACL rules take precedence over learned decisions. GeoIP is inactive outside TUN.
 By default unknown destinations remain proxied. `allow_direct_unknown = true` explicitly permits
@@ -207,7 +215,8 @@ Dependabot checks Cargo and GitHub Actions dependencies every Tuesday at 05:00 U
 
 ## Development
 
-    cargo fmt --all
+    python scripts/prepare-core.py
+    cargo fmt --package sr-windows
     cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings
     cargo test --target x86_64-pc-windows-msvc --all-targets
     cargo build --target x86_64-pc-windows-msvc

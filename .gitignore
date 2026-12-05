@@ -32,3 +32,8 @@ resources/*.dat
 resources/*.sha256sum
 resources/current
 resources/set-*/
+
+# Generated, verified official Shadowsocks source
+/.upstream/
+/dist/
+/core-package/

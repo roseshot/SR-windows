@@ -35,4 +35,4 @@ When migrating the ruleset from the old build check, replace it with Validate Wi
 
 Confirm the first eligible Dependabot pull request enables auto-merge and remains blocked until required CI succeeds. The workflow refuses to enable auto-merge if the required Validate Windows x64 check from GitHub Actions or strict status-check policy is missing. Existing open pull requests may retain their previous grouping until Dependabot processes the new configuration.
 
-Cargo.lock should still be committed for reproducible application builds and releases. It is not an additional auto-merge eligibility gate.
+Prepare the pinned upstream source before resolving Cargo path dependencies. Cargo.lock must be committed for reproducible application builds and releases; upstream changes are reviewed by updating the tag, pinned commit, patch set and expected tree together. Cargo Dependabot may not be able to resolve generated path dependencies without preparation; its compatibility with this build layout is not yet verified. It is not an additional auto-merge eligibility gate.

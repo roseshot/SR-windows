@@ -1,0 +1,3898 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 6fc016fdac89fb49c1e6fc8697886f99d7e69afd..869be8f0fa6fe1503269b61d144226fbd404f395 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -20,9 +20,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "aes"
+-version = "0.9.2"
++version = "0.9.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f8eb277bec05f56a0e0591f155a484cbd0f4f07ff2905051a48c72f004f7ed58"
++checksum = "35f0f96ce78e38c3dc6d8948aa8163d06385be74000f3c7a95bf1eef35d3ea32"
+ dependencies = [
+  "cipher",
+  "cpubits",
+@@ -81,15 +81,15 @@ dependencies = [
+ 
+ [[package]]
+ name = "alloc-no-stdlib"
+-version = "2.0.4"
++version = "3.0.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
++checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
+ 
+ [[package]]
+ name = "alloc-stdlib"
+-version = "0.2.4"
++version = "0.3.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195"
++checksum = "0b5c1865780388bfa186411ab5f247819487fc4864c6e9c3106611fa347586e1"
+ dependencies = [
+  "alloc-no-stdlib",
+ ]
+@@ -139,7 +139,7 @@ version = "1.1.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
+ dependencies = [
+- "windows-sys 0.61.2",
++ "windows-sys 0.60.2",
+ ]
+ 
+ [[package]]
+@@ -150,7 +150,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
+ dependencies = [
+  "anstyle",
+  "once_cell_polyfill",
+- "windows-sys 0.61.2",
++ "windows-sys 0.60.2",
+ ]
+ 
+ [[package]]
+@@ -330,19 +330,19 @@ dependencies = [
+ 
+ [[package]]
+ name = "bloomfilter"
+-version = "3.0.1"
++version = "3.0.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1f6d7f06817e48ea4e17532fa61bc4e8b9a101437f0623f69d2ea54284f3a817"
++checksum = "31e5ceddd1bbfd0277575e19e3c248840a8b5c3c9643a7e0418830f6cd5eb2c5"
+ dependencies = [
+  "getrandom 0.2.17",
+  "siphasher",
+ ]
+ 
+ [[package]]
+ name = "brotli"
+-version = "8.0.4"
++version = "9.0.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5cc91aac060a7a1e25823bdccbfb6af1875b88f17c6daac97894eed8207166b3"
++checksum = "f8b851b75c23ca7873623d612fe49bd1989aeb03d08fb9432187eb253d3d4c6b"
+ dependencies = [
+  "alloc-no-stdlib",
+  "alloc-stdlib",
+@@ -351,9 +351,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "brotli-decompressor"
+-version = "5.0.3"
++version = "6.0.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
++checksum = "46087801e40b785410c352bee60e9b6226312709cf52d5fff92776cdf5cf6490"
+ dependencies = [
+  "alloc-no-stdlib",
+  "alloc-stdlib",
+@@ -472,9 +472,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "cfg-if"
+-version = "1.0.4"
++version = "1.0.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
++checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+ 
+ [[package]]
+ name = "cfg_aliases"
+@@ -484,9 +484,9 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
+ 
+ [[package]]
+ name = "chacha20"
+-version = "0.10.1"
++version = "0.10.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d524456ba66e72eb8b115ff89e01e497f8e6d11d78b70b1aa13c0fbd97540a81"
++checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+ dependencies = [
+  "cfg-if",
+  "cipher",
+@@ -541,18 +541,18 @@ dependencies = [
+ 
+ [[package]]
+ name = "clap"
+-version = "4.6.6"
++version = "4.6.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "473c7e07f409a8d772161724aa8db6a765a2532a70f9667eeb7b49d3d02fbdca"
++checksum = "aa8876b300ab35ba921adea3dfd70157a46249b33f95c9084ae5709785478946"
+ dependencies = [
+  "clap_builder",
+ ]
+ 
+ [[package]]
+ name = "clap_builder"
+-version = "4.6.6"
++version = "4.6.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7b48fea5a88e9ae728a2dcbedbfc0e730f7d60da42e1cb049a83c9fb8b789889"
++checksum = "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d"
+ dependencies = [
+  "anstream",
+  "anstyle",
+@@ -829,7 +829,7 @@ dependencies = [
+  "libc",
+  "option-ext",
+  "redox_users",
+- "windows-sys 0.61.2",
++ "windows-sys 0.60.2",
+ ]
+ 
+ [[package]]
+@@ -920,7 +920,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
+ dependencies = [
+  "libc",
+- "windows-sys 0.61.2",
++ "windows-sys 0.60.2",
+ ]
+ 
+ [[package]]
+@@ -966,12 +966,13 @@ checksum = "d45db016d36b838f563236e9193d0ee6ce38f3f68b6c94e914b4929c96bbb890"
+ 
+ [[package]]
+ name = "flate2"
+-version = "1.1.9"
++version = "1.1.10"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "843fba2746e448b37e26a819579957415c8cef339bf08564fe8b7ddbd959573c"
++checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
+ dependencies = [
+  "crc32fast",
+  "miniz_oxide",
++ "zlib-rs",
+ ]
+ 
+ [[package]]
+@@ -1259,9 +1260,9 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+ 
+ [[package]]
+ name = "hickory-net"
+-version = "0.26.1"
++version = "0.26.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e2295ed2f9c31e471e1428a8f88a3f0e1f4b27c15049592138d1eebe9c35b183"
++checksum = "c480823ed7c2c5d0f09c41020cb6b7c28029ce60ec42dc942158dcf22f8e0a4d"
+ dependencies = [
+  "async-trait",
+  "bytes",
+@@ -1280,7 +1281,7 @@ dependencies = [
+  "jni",
+  "pin-project-lite",
+  "quinn",
+- "rand 0.10.2",
++ "rand 0.10.3",
+  "rustls",
+  "thiserror",
+  "tinyvec",
+@@ -1293,17 +1294,17 @@ dependencies = [
+ 
+ [[package]]
+ name = "hickory-proto"
+-version = "0.26.1"
++version = "0.26.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0bab31817bfb44672a252e97fe81cd0c18d1b2cf892108922f6818820df8c643"
++checksum = "12b92608f679a6fa515dd1d15c1ff89443026e391200a2c840c7afcba482893d"
+ dependencies = [
+  "data-encoding",
+  "idna",
+  "ipnet",
+  "jni",
+  "once_cell",
+  "prefix-trie",
+- "rand 0.10.2",
++ "rand 0.10.3",
+  "ring",
+  "serde",
+  "thiserror",
+@@ -1314,9 +1315,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "hickory-resolver"
+-version = "0.26.1"
++version = "0.26.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f0d58d28879ceecde6607729660c2667a081ccdc082e082675042793960f178c"
++checksum = "3f3da5255c95d5a716857d54b5b8f4e8d67c3484d3beaaaae2ce25063b3ba981"
+ dependencies = [
+  "cfg-if",
+  "futures-util",
+@@ -1330,7 +1331,7 @@ dependencies = [
+  "once_cell",
+  "parking_lot",
+  "quinn",
+- "rand 0.10.2",
++ "rand 0.10.3",
+  "resolv-conf",
+  "rustls",
+  "serde",
+@@ -1423,9 +1424,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "hyper"
+-version = "1.11.0"
++version = "1.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d22053281f852e11534f5198498373cbb59295120a20771d90f7ed1897490a72"
++checksum = "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
+ dependencies = [
+  "atomic-waker",
+  "bytes",
+@@ -1665,9 +1666,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "ipnet"
+-version = "2.12.1"
++version = "2.12.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6a756c3fac73139e83f14c2d742155dd2b78d3ee56597b419a0579b7bdd6dd78"
++checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+ dependencies = [
+  "serde",
+ ]
+@@ -1866,9 +1867,9 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
+ 
+ [[package]]
+ name = "libc"
+-version = "0.2.189"
++version = "0.2.190"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
++checksum = "ce5d3ddc6d3fa000eb1536d85e147bfe31aacaba692ed6a876f95cb7c855be78"
+ 
+ [[package]]
+ name = "libloading"
+@@ -2076,9 +2077,9 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+ 
+ [[package]]
+ name = "miniz_oxide"
+-version = "0.8.9"
++version = "0.9.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
++checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+ dependencies = [
+  "adler2",
+  "simd-adler32",
+@@ -2197,7 +2198,7 @@ version = "0.50.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
+ dependencies = [
+- "windows-sys 0.61.2",
++ "windows-sys 0.60.2",
+ ]
+ 
+ [[package]]
+@@ -2503,7 +2504,7 @@ dependencies = [
+  "bytes",
+  "getrandom 0.4.3",
+  "lru-slab",
+- "rand 0.10.2",
++ "rand 0.10.3",
+  "rand_pcg",
+  "ring",
+  "rustc-hash",
+@@ -2527,7 +2528,7 @@ dependencies = [
+  "once_cell",
+  "socket2",
+  "tracing",
+- "windows-sys 0.61.2",
++ "windows-sys 0.60.2",
+ ]
+ 
+ [[package]]
+@@ -2569,9 +2570,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "rand"
+-version = "0.10.2"
++version = "0.10.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c7f5fa3a058cd35567ef9bfa5e75732bee0f9e4c55fa90477bef2dfcdbc4be80"
++checksum = "65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af"
+ dependencies = [
+  "chacha20",
+  "getrandom 0.4.3",
+@@ -2663,11 +2664,11 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+ 
+ [[package]]
+ name = "reqwest"
+-version = "0.13.4"
++version = "0.13.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "219c5811de6525e5416c7d5d53bb656d3afdbc6c5af816e0802bcfa42dbdc1c3"
++checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
+ dependencies = [
+- "base64 0.22.1",
++ "base64 0.23.1",
+  "bytes",
+  "encoding_rs",
+  "futures-channel",
+@@ -2803,14 +2804,14 @@ dependencies = [
+  "errno",
+  "libc",
+  "linux-raw-sys",
+- "windows-sys 0.61.2",
++ "windows-sys 0.60.2",
+ ]
+ 
+ [[package]]
+ name = "rustls"
+-version = "0.23.43"
++version = "0.23.45"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0283386ce02abc0151e1761d08802dfe86c173b0b494af5cbc086574e453da06"
++checksum = "0d41d731c7d2f962d1ccc364cec258de3c0e93b38c2fb3ba97ac74513048d634"
+ dependencies = [
+  "aws-lc-rs",
+  "log",
+@@ -2861,7 +2862,7 @@ dependencies = [
+  "security-framework",
+  "security-framework-sys",
+  "webpki-root-certs",
+- "windows-sys 0.61.2",
++ "windows-sys 0.60.2",
+ ]
+ 
+ [[package]]
+@@ -2960,9 +2961,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+ 
+ [[package]]
+ name = "sendfd"
+-version = "0.4.4"
++version = "0.4.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b183bfd5b1bc64ab0c1ef3ee06b008a9ef1b68a7d3a99ba566fbfe7a7c6d745b"
++checksum = "c8fa82bbd0ce6c16273ec6c310d3973f8b8f8665ecfe0ca02a49b3ea61b2418c"
+ dependencies = [
+  "libc",
+  "tokio",
+@@ -3020,9 +3021,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "serde_json"
+-version = "1.0.151"
++version = "1.0.154"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
++checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+ dependencies = [
+  "itoa",
+  "memchr",
+@@ -3089,7 +3090,7 @@ dependencies = [
+  "notify",
+  "percent-encoding",
+  "pin-project",
+- "rand 0.10.2",
++ "rand 0.10.3",
+  "sealed",
+  "sendfd",
+  "serde",
+@@ -3128,7 +3129,7 @@ dependencies = [
+  "ghash",
+  "hkdf",
+  "md-5",
+- "rand 0.10.2",
++ "rand 0.10.3",
+  "sha1",
+  "sm4",
+  "subtle",
+@@ -3155,7 +3156,7 @@ dependencies = [
+  "log4rs",
+  "mimalloc",
+  "qrcode",
+- "rand 0.10.2",
++ "rand 0.10.3",
+  "reqwest",
+  "rpassword",
+  "rpmalloc",
+@@ -3207,7 +3208,7 @@ dependencies = [
+  "native-tls",
+  "nix",
+  "pin-project",
+- "rand 0.10.2",
++ "rand 0.10.3",
+  "regex",
+  "rocksdb",
+  "rustls-native-certs",
+@@ -3326,18 +3327,18 @@ dependencies = [
+ 
+ [[package]]
+ name = "snmalloc-rs"
+-version = "0.7.5"
++version = "0.7.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "50071c36c95c01969e0f7d8cc7ed98bfdeeef4b527de391308635b52096f24a1"
++checksum = "6eb149316ee1778b65c2bdadc923e7df7025f86f096bfe52a2289db2c166d2a2"
+ dependencies = [
+  "snmalloc-sys",
+ ]
+ 
+ [[package]]
+ name = "snmalloc-sys"
+-version = "0.7.5"
++version = "0.7.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0fcaa86cecb1b1ccc4f4e7c7af6f675b79ca0be0e2a03f8ea690a97c756f7a72"
++checksum = "f09c93c55f9a2b8dab75738a83c771231c5f408af65b8657433fe5bc93cc76cb"
+ dependencies = [
+  "cmake",
+ ]
+@@ -3349,7 +3350,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
+ dependencies = [
+  "libc",
+- "windows-sys 0.61.2",
++ "windows-sys 0.60.2",
+ ]
+ 
+ [[package]]
+@@ -3499,10 +3500,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+ dependencies = [
+  "fastrand",
+- "getrandom 0.4.3",
++ "getrandom 0.3.4",
+  "once_cell",
+  "rustix",
+- "windows-sys 0.61.2",
++ "windows-sys 0.60.2",
+ ]
+ 
+ [[package]]
+@@ -3512,23 +3513,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
+ dependencies = [
+  "rustix",
+- "windows-sys 0.61.2",
++ "windows-sys 0.60.2",
+ ]
+ 
+ [[package]]
+ name = "thiserror"
+-version = "2.0.20"
++version = "2.0.21"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ec86235f5fcc2a73650310756d2ac5b138a5780bbbdfae3eeccec992c435ba4f"
++checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+ dependencies = [
+  "thiserror-impl",
+ ]
+ 
+ [[package]]
+ name = "thiserror-impl"
+-version = "2.0.20"
++version = "2.0.21"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bc04cd3e1236dd4a98afca4569f2deb3f120e5422a4023be2cb683f8486292af"
++checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -3613,9 +3614,9 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
+ 
+ [[package]]
+ name = "tokio"
+-version = "1.53.1"
++version = "1.53.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed"
++checksum = "e95f91fcc7a621e8b030f6aa23c71fe9838ae2fb4d8118b75602a328f5144044"
+ dependencies = [
+  "bytes",
+  "libc",
+@@ -3651,9 +3652,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "tokio-rustls"
+-version = "0.26.4"
++version = "0.26.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1729aa945f29d91ba541258c8df89027d5792d85a8841fb65e8bf0f4ede4ef61"
++checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
+ dependencies = [
+  "rustls",
+  "tokio",
+@@ -3993,9 +3994,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "want"
+-version = "0.3.1"
++version = "0.3.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bfa7760aed19e106de2c7c0b581b509f2f25d3dacaf737cb82ac61bc6d760b0e"
++checksum = "ec4cdd0dd910afe868b7ef477227d8d538b46b3075031afee8a9f2acb0a2ed0b"
+ dependencies = [
+  "try-lock",
+ ]
+@@ -4136,7 +4137,7 @@ version = "0.1.11"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+ dependencies = [
+- "windows-sys 0.61.2",
++ "windows-sys 0.60.2",
+ ]
+ 
+ [[package]]
+@@ -4526,6 +4527,12 @@ dependencies = [
+  "syn 3.0.4",
+ ]
+ 
++[[package]]
++name = "zlib-rs"
++version = "0.6.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "34b31d188d9d685a4f9c7b46d6e36631b07058d2cfe190267adce54dc230bf12"
++
+ [[package]]
+ name = "zmij"
+ version = "1.0.23"
+@@ -4534,27 +4541,27 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+ 
+ [[package]]
+ name = "zstd"
+-version = "0.13.3"
++version = "0.14.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e91ee311a569c327171651566e07972200e76fcfe2242a4fa446149a3881c08a"
++checksum = "057cfd910cfac363a0ada849592624b4c9ff2e10bef504c3433810d78ed96f93"
+ dependencies = [
+  "zstd-safe",
+ ]
+ 
+ [[package]]
+ name = "zstd-safe"
+-version = "7.2.4"
++version = "8.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8f49c4d5f0abb602a93fb8736af2a4f4dd9512e36f7f570d66e65ff867ed3b9d"
++checksum = "bdd44c6a7284e91f3717755b24315a302edd9153a01f753c3cba3d765e8eafac"
+ dependencies = [
+  "zstd-sys",
+ ]
+ 
+ [[package]]
+ name = "zstd-sys"
+-version = "2.0.16+zstd.1.5.7"
++version = "2.1.1+zstd.1.5.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "91e19ebc2adc8f83e43039e79776e3fda8ca919132d68a1fed6a5faca2683748"
++checksum = "aeec9eaf2dffbbd09201e23bd0ffcbaa33bb8e9266a10734fd7ed90a85eca078"
+ dependencies = [
+  "cc",
+  "pkg-config",
+diff --git a/Dockerfile b/Dockerfile
+index 31ae18082775b07b97d85d0bf115f88cac092749..ec91981e63695e98d9ec98b58769c8bb0cd5f912 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -1,4 +1,4 @@
+-FROM --platform=$BUILDPLATFORM rust:1.98.0-alpine3.23 AS builder
++FROM --platform=$BUILDPLATFORM rust:1.99.0-alpine3.23 AS builder
+ 
+ ARG TARGETARCH
+ ARG BUILDARCH
+diff --git a/README.md b/README.md
+index 91b43ba2d1b991d3a3ccd5a9773e83fe825361ec..9a1c6e629dc15f5a5ae77f622900a39f48fa346e 100644
+--- a/README.md
++++ b/README.md
+@@ -1172,6 +1172,22 @@ These Ciphers require `"password"` to be a Base64 string of key that have **exac
+ 8.8.8.8
+ ```
+ 
++### Runtime reload (Unix only)
++
++`sslocal` reloads files at runtime when it receives signals:
++
++- `SIGUSR1` - Reload the server list from the configuration file. Listeners and established connections are not affected. Requires that `sslocal` was started with a configuration file.
++- `SIGUSR2` - Reload the ACL file. The file is parsed completely before the new rules are swapped in; if parsing fails, the previous rules stay active. Established connections keep their routing decisions, and only new connections are checked against the new rules.
++
++The configuration file and the ACL file are recorded as absolute paths at startup, so reloads keep working even if the process changes its working directory afterwards (e.g. when daemonized).
++
++Both signals are no-ops on Windows. Example:
++
++```bash
++# After editing the ACL file, make sslocal apply it without a restart
++kill -USR2 $(pidof sslocal)
++```
++
+ ## Useful Tools
+ 
+ 1. `ssurl` is for encoding and decoding ShadowSocks URLs (SIP002). Example:
+diff --git a/crates/shadowsocks-service/Cargo.toml b/crates/shadowsocks-service/Cargo.toml
+index d9f40b067545ead069c0d4d74000753134d1e961..12ab9547021c72d40b1479cd7734589fd1dd8a4e 100644
+--- a/crates/shadowsocks-service/Cargo.toml
++++ b/crates/shadowsocks-service/Cargo.toml
+@@ -54,6 +54,8 @@ dns-over-h3 = ["hickory-dns", "hickory-resolver/h3-aws-lc-rs"]
+ 
+ # Enable DNS-relay
+ local-dns = ["local", "hickory-dns"]
++# Opt-in routing policy and passive metadata extension for embedding clients.
++local-routing-extension = ["local-dns"]
+ # Backward compatibility, DO NOT USE
+ local-dns-relay = ["local-dns"]
+ # Enable client flow statistic report
+@@ -177,8 +179,8 @@ regex = { version = "1.4", default-features = false, features = [
+ 
+ mime = { version = "0.3", optional = true }
+ flate2 = { version = "1.0", optional = true }
+-brotli = { version = "8.0", optional = true }
+-zstd = { version = "0.13", optional = true }
++brotli = { version = "9.0", optional = true }
++zstd = { version = "0.14", optional = true }
+ base64 = { version = "0.23" }
+ 
+ etherparse = { version = "0.21", optional = true }
+@@ -189,6 +191,7 @@ smoltcp = { version = "0.14", optional = true, default-features = false, feature
+     "proto-ipv4",
+     "proto-ipv4-fragmentation",
+     "proto-ipv6",
++    "auto-icmp-echo-reply",
+     "socket-icmp",
+     "socket-udp",
+     "socket-tcp",
+diff --git a/crates/shadowsocks-service/src/acl/mod.rs b/crates/shadowsocks-service/src/acl/mod.rs
+index 2847fbcf6d691e05df948af211c21f1837dfaf94..5a0ccb00a9a8543e34ade866805ce75dc9dde70c 100644
+--- a/crates/shadowsocks-service/src/acl/mod.rs
++++ b/crates/shadowsocks-service/src/acl/mod.rs
+@@ -11,12 +11,13 @@ use std::{
+     net::{IpAddr, SocketAddr},
+     path::{Path, PathBuf},
+     str,
+-    sync::LazyLock,
++    sync::{Arc, LazyLock},
+ };
+ 
++use arc_swap::ArcSwap;
+ use ipnet::{IpNet, Ipv4Net, Ipv6Net};
+ use iprange::IpRange;
+-use log::{trace, warn};
++use log::{error, info, trace, warn};
+ use regex::bytes::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
+ 
+ use shadowsocks::{context::Context, relay::socks5::Address};
+@@ -346,15 +347,29 @@ pub struct AccessControl {
+     file_path: PathBuf,
+ }
+ 
++/// Resolve `path` into an absolute path, based on the process's current working directory
++///
++/// Absolute paths are returned unchanged. Paths are deliberately NOT canonicalized:
++/// symlinks must be kept intact, so that deployments switching files by re-pointing
++/// a symlink (e.g. `current -> acl-v2`) keep working after a reload.
++pub(crate) fn absolutize(path: &Path) -> PathBuf {
++    match std::env::current_dir() {
++        // `join` returns `path` itself if it is already absolute
++        Ok(cwd) => cwd.join(path),
++        Err(..) => path.to_path_buf(),
++    }
++}
++
+ impl AccessControl {
+     /// Load ACL rules from a file
+     pub fn load_from_file<P: AsRef<Path>>(p: P) -> io::Result<Self> {
+         trace!("ACL loading from {:?}", p.as_ref());
+ 
+-        let file_path_ref = p.as_ref();
+-        let file_path = file_path_ref.to_path_buf();
++        // Store an absolute path so that reloading keeps working even if the process
++        // changed its working directory afterwards (e.g. daemonized with `chdir("/")`)
++        let file_path = absolutize(p.as_ref());
+ 
+-        let fp = File::open(file_path_ref)?;
++        let fp = File::open(p.as_ref())?;
+         let r = BufReader::new(fp);
+ 
+         let mut mode = Mode::BlackList;
+@@ -515,6 +530,18 @@ impl AccessControl {
+         self.black_list.is_host_empty() && self.white_list.is_host_empty()
+     }
+ 
++    /// Match explicit IP rules without applying the default route.
++    #[cfg(feature = "local-routing-extension")]
++    pub fn check_ip_explicit(&self, ip: &IpAddr) -> Option<bool> {
++        if self.black_list.check_ip_matched(ip) {
++            Some(false)
++        } else if self.white_list.check_ip_matched(ip) {
++            Some(true)
++        } else {
++            None
++        }
++    }
++
+     /// Check if `IpAddr` should be proxied
+     pub fn check_ip_in_proxy_list(&self, ip: &IpAddr) -> bool {
+         if self.black_list.check_ip_matched(ip) {
+@@ -666,3 +693,139 @@ impl AccessControl {
+         }
+     }
+ }
++
++/// A shareable handle to an [`AccessControl`] with atomically replaceable rules
++///
++/// [`AccessControl`] itself is immutable after loading. [`AccessControlHandle`] wraps it in an
++/// `ArcSwap`, so the active rules can be swapped at runtime without interrupting the
++/// service, for example after the ACL file changed on disk. Readers take a cheap
++/// snapshot (`Arc<AccessControl>`), which stays valid even after the rules were
++/// replaced.
++///
++/// This is what makes hot-reloading possible: contexts and in-flight connections keep
++/// their snapshot of the old rules, while every new check sees the new ones.
++#[derive(Debug)]
++pub struct AccessControlHandle {
++    acl: ArcSwap<AccessControl>,
++}
++
++impl AccessControlHandle {
++    /// Create a handle with the given rules
++    pub fn new(acl: AccessControl) -> Self {
++        Self {
++            acl: ArcSwap::from_pointee(acl),
++        }
++    }
++
++    /// Get a snapshot of the currently active rules
++    pub fn acl(&self) -> Arc<AccessControl> {
++        self.acl.load_full()
++    }
++
++    /// Get the file path that the currently active rules were loaded from
++    pub fn file_path(&self) -> PathBuf {
++        self.acl.load().file_path().to_path_buf()
++    }
++
++    /// Reload the rules from the ACL file
++    ///
++    /// The file is parsed completely before the new rules are swapped in. If parsing
++    /// fails, the previous rules stay active and the error is returned.
++    pub fn reload(&self) -> io::Result<()> {
++        let file_path = self.file_path();
++        match AccessControl::load_from_file(&file_path) {
++            Ok(acl) => {
++                self.acl.store(Arc::new(acl));
++                info!("ACL reloaded from {:?}", file_path);
++                Ok(())
++            }
++            Err(err) => {
++                error!(
++                    "ACL reload failed for {:?}, keeping the previous rules, error: {}",
++                    file_path, err
++                );
++                Err(err)
++            }
++        }
++    }
++}
++
++impl From<Arc<AccessControl>> for AccessControlHandle {
++    fn from(acl: Arc<AccessControl>) -> Self {
++        Self { acl: ArcSwap::new(acl) }
++    }
++}
++
++#[cfg(test)]
++mod test {
++    use std::net::IpAddr;
++
++    use super::*;
++
++    fn test_acl_file_path(name: &str) -> PathBuf {
++        std::env::temp_dir().join(format!("shadowsocks-acl-test-{}-{name}", std::process::id()))
++    }
++
++    #[test]
++    fn absolutize_resolves_relative_paths_against_cwd() {
++        let cwd = std::env::current_dir().unwrap();
++
++        assert_eq!(absolutize(Path::new("acl.list")), cwd.join("acl.list"));
++        assert_eq!(absolutize(&cwd.join("acl.list")), cwd.join("acl.list"));
++    }
++
++    #[test]
++    fn access_control_handle_reload_swaps_rules() {
++        let file_path = test_acl_file_path("swap");
++
++        std::fs::write(&file_path, "[bypass_all]\n[white_list]\n127.0.0.1\n").unwrap();
++        let handle = AccessControlHandle::new(AccessControl::load_from_file(&file_path).unwrap());
++
++        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
++        let anycast: IpAddr = "8.8.8.8".parse().unwrap();
++
++        assert!(handle.acl().check_ip_in_proxy_list(&loopback));
++        assert!(!handle.acl().check_ip_in_proxy_list(&anycast));
++
++        std::fs::write(&file_path, "[bypass_all]\n[white_list]\n8.8.8.8\n").unwrap();
++        handle.reload().unwrap();
++
++        assert!(!handle.acl().check_ip_in_proxy_list(&loopback));
++        assert!(handle.acl().check_ip_in_proxy_list(&anycast));
++
++        let _ = std::fs::remove_file(&file_path);
++    }
++
++    #[test]
++    fn access_control_handle_reload_failure_keeps_old_rules() {
++        let file_path = test_acl_file_path("failure");
++
++        std::fs::write(&file_path, "[bypass_all]\n[white_list]\n127.0.0.1\n").unwrap();
++        let handle = AccessControlHandle::new(AccessControl::load_from_file(&file_path).unwrap());
++
++        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
++
++        // `[` is not a valid regular expression, so parsing the file must fail
++        std::fs::write(&file_path, "[\n").unwrap();
++        handle.reload().unwrap_err();
++
++        assert!(handle.acl().check_ip_in_proxy_list(&loopback));
++
++        let _ = std::fs::remove_file(&file_path);
++    }
++
++    #[test]
++    fn access_control_handle_reload_missing_file_keeps_old_rules() {
++        let file_path = test_acl_file_path("missing");
++
++        std::fs::write(&file_path, "[bypass_all]\n[white_list]\n127.0.0.1\n").unwrap();
++        let handle = AccessControlHandle::new(AccessControl::load_from_file(&file_path).unwrap());
++
++        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
++
++        std::fs::remove_file(&file_path).unwrap();
++        handle.reload().unwrap_err();
++
++        assert!(handle.acl().check_ip_in_proxy_list(&loopback));
++    }
++}
+diff --git a/crates/shadowsocks-service/src/config.rs b/crates/shadowsocks-service/src/config.rs
+index 1c8bc02311fea06836359026c74f6cf0032bcb74..7a97860e499bb5b20610a64d8d8c72c8685a1749 100644
+--- a/crates/shadowsocks-service/src/config.rs
++++ b/crates/shadowsocks-service/src/config.rs
+@@ -77,7 +77,7 @@ use shadowsocks::{
+ };
+ use url::Url;
+ 
+-use crate::acl::AccessControl;
++use crate::acl::{AccessControl, absolutize};
+ #[cfg(feature = "local-dns")]
+ use crate::local::dns::NameServerAddr;
+ 
+@@ -1338,30 +1338,24 @@ impl LocalConfig {
+ 
+         match self.protocol {
+             #[cfg(feature = "local-dns")]
+-            ProtocolType::Dns => {
+-                if self.local_dns_addr.is_none() || self.remote_dns_addr.is_none() {
+-                    let err = Error::new(
+-                        ErrorKind::MissingField,
+-                        "missing `local_dns_addr` or `remote_dns_addr` in configuration",
+-                        None,
+-                    );
+-                    return Err(err);
+-                }
++            ProtocolType::Dns if self.local_dns_addr.is_none() || self.remote_dns_addr.is_none() => {
++                let err = Error::new(
++                    ErrorKind::MissingField,
++                    "missing `local_dns_addr` or `remote_dns_addr` in configuration",
++                    None,
++                );
++                return Err(err);
+             }
+             #[cfg(feature = "local-tunnel")]
+-            ProtocolType::Tunnel => {
+-                if self.forward_addr.is_none() {
+-                    let err = Error::new(ErrorKind::MissingField, "missing `forward_addr` in configuration", None);
+-                    return Err(err);
+-                }
++            ProtocolType::Tunnel if self.forward_addr.is_none() => {
++                let err = Error::new(ErrorKind::MissingField, "missing `forward_addr` in configuration", None);
++                return Err(err);
+             }
+ 
+             #[cfg(feature = "local-http")]
+-            ProtocolType::Http => {
+-                if !self.mode.enable_tcp() {
+-                    let err = Error::new(ErrorKind::Invalid, "TCP mode have to be enabled for http", None);
+-                    return Err(err);
+-                }
++            ProtocolType::Http if !self.mode.enable_tcp() => {
++                let err = Error::new(ErrorKind::Invalid, "TCP mode have to be enabled for http", None);
++                return Err(err);
+             }
+ 
+             _ => {}
+@@ -2828,8 +2822,10 @@ impl Config {
+ 
+         let mut config = Self::load_from_str(&content[..], config_type)?;
+ 
+-        // Record the path of the configuration for auto-reloading
+-        config.config_path = Some(filename.to_owned());
++        // Record the path of the configuration for auto-reloading.
++        // Store an absolute path so that reloading keeps working even if the process
++        // changed its working directory afterwards (e.g. daemonized with `chdir("/")`)
++        config.config_path = Some(absolutize(filename));
+ 
+         Ok(config)
+     }
+diff --git a/crates/shadowsocks-service/src/dns/mod.rs b/crates/shadowsocks-service/src/dns/mod.rs
+index aef20b609e4ee8b60db962ded08c78e83f19caca..1c6fd0826c05a9fdf76c0c25edbbc8bf6d09b51a 100644
+--- a/crates/shadowsocks-service/src/dns/mod.rs
++++ b/crates/shadowsocks-service/src/dns/mod.rs
+@@ -13,6 +13,28 @@ pub async fn build_dns_resolver(
+     ipv6_first: bool,
+     dns_cache_size: Option<usize>,
+     connect_opts: &ConnectOpts,
++) -> Option<DnsResolver> {
++    build_dns_resolver_inner(dns, ipv6_first, dns_cache_size, connect_opts, false).await
++}
++
++/// Build the explicitly selected extension resolver without altering the default builder.
++#[cfg(feature = "local-routing-extension")]
++pub(crate) async fn build_extension_dns_resolver(
++    dns: DnsConfig,
++    ipv6_first: bool,
++    dns_cache_size: Option<usize>,
++    connect_opts: &ConnectOpts,
++) -> Option<DnsResolver> {
++    build_dns_resolver_inner(dns, ipv6_first, dns_cache_size, connect_opts, true).await
++}
++
++#[allow(unused_variables)]
++async fn build_dns_resolver_inner(
++    dns: DnsConfig,
++    ipv6_first: bool,
++    dns_cache_size: Option<usize>,
++    connect_opts: &ConnectOpts,
++    extension: bool,
+ ) -> Option<DnsResolver> {
+     match dns {
+         DnsConfig::System => {
+@@ -87,6 +109,10 @@ pub async fn build_dns_resolver(
+             resolver.set_mode(Mode::TcpAndUdp);
+             resolver.set_ipv6_first(ipv6_first);
+             resolver.set_connect_opts(connect_opts.clone());
++            #[cfg(feature = "local-routing-extension")]
++            if extension {
++                resolver.set_merge_families();
++            }
+ 
+             Some(DnsResolver::custom_resolver(resolver))
+         }
+diff --git a/crates/shadowsocks-service/src/lib.rs b/crates/shadowsocks-service/src/lib.rs
+index 8514b82f6834aacd633be18ef780b1783ac1edb2..102a44bdb38955b4e86912e430ce8227102b6376 100644
+--- a/crates/shadowsocks-service/src/lib.rs
++++ b/crates/shadowsocks-service/src/lib.rs
+@@ -70,6 +70,7 @@ pub mod net;
+ #[cfg(feature = "server")]
+ pub mod server;
+ mod sys;
++#[cfg(any(feature = "local", feature = "server"))]
+ mod utils;
+ 
+ /// Default UDP association's expire duration
+diff --git a/crates/shadowsocks-service/src/local/adaptive.rs b/crates/shadowsocks-service/src/local/adaptive.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..336396ea51cdda7503ecbfd022fa326dae3bc010
+--- /dev/null
++++ b/crates/shadowsocks-service/src/local/adaptive.rs
+@@ -0,0 +1,297 @@
++//! Optional, instance-scoped routing extension for v1 local services.
++//!
++//! Implementations must be nonblocking. Only bounded TLS handshake metadata is exposed.
++//! A direct dial observation does not establish TLS or application success.
++
++use std::time::Duration;
++
++use shadowsocks::relay::Address;
++
++/// Egress selected before DNS or connection establishment.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Route {
++    Direct,
++    Proxy,
++}
++
++/// Provenance of an extension route decision.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum DecisionReason {
++    ExplicitRule,
++    Adaptive,
++    Default,
++    DnsHistory,
++}
++
++/// A single decision carried into the connection path.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct RouteDecision {
++    pub route: Route,
++    pub reason: DecisionReason,
++}
++
++impl RouteDecision {
++    pub(crate) fn from_proxy(proxy: bool, reason: DecisionReason) -> Self {
++        Self {
++            route: if proxy { Route::Proxy } else { Route::Direct },
++            reason,
++        }
++    }
++
++    pub(crate) fn is_direct(self) -> bool {
++        self.route == Route::Direct
++    }
++}
++
++/// Candidate-resolution outcomes, distinct from destination transport failures.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum DnsFailure {
++    Unavailable,
++    InvalidName,
++    Busy,
++    Timeout,
++    NoAnswer,
++    PolicyFiltered,
++}
++
++/// Policy for destinations not explicitly covered by an ACL.
++pub trait AdaptiveRouter: Send + Sync {
++    /// Return true for direct, false for proxy, or None for safe proxy default.
++    fn bypass(&self, address: &Address) -> Option<bool>;
++
++    /// One direct DNS endpoint for an explicitly authorized adaptive direct route.
++    fn direct_dns_endpoint(&self) -> Option<std::net::SocketAddr> {
++        None
++    }
++
++    /// Observe a completed tunnel. Byte counts are transport evidence, not TLS validation.
++    fn observe_tunnel(&self, _address: &Address, _direct: bool, _sni: Option<&str>, _up: u64, _down: u64) {}
++
++    /// No eligible DNS candidate was obtained. Not evidence of a TCP dial failure.
++    fn observe_dns_failure(&self, _address: &Address, _failure: DnsFailure) {}
++
++    /// Observe direct transport connection establishment, never proxy-target success.
++    fn observe_direct_dial(&self, _address: &Address, _connected: bool, _elapsed: Duration) {}
++}
++
++use std::{io, pin::Pin, sync::Arc, task::{Context, Poll}};
++use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
++
++/// Bounded, passive observation of the original stream. No TLS termination or mutation.
++pub(crate) struct ObservedStream<T> {
++    inner: T,
++    router: Arc<dyn AdaptiveRouter>,
++    target: Address,
++    direct: bool,
++    sniffer: ClientHelloSniffer,
++    up: u64,
++    down: u64,
++}
++
++impl<T> ObservedStream<T> {
++    pub(crate) fn new(inner: T, router: Arc<dyn AdaptiveRouter>, target: Address, direct: bool) -> Self {
++        Self { inner, router, target, direct, sniffer: ClientHelloSniffer::default(), up: 0, down: 0 }
++    }
++}
++
++impl<T: AsyncRead + Unpin> AsyncRead for ObservedStream<T> {
++    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
++        let start = buf.filled().len();
++        let result = Pin::new(&mut self.inner).poll_read(cx, buf);
++        if let Poll::Ready(Ok(())) = result {
++            let bytes = &buf.filled()[start..];
++            self.up = self.up.saturating_add(bytes.len() as u64);
++            self.sniffer.feed(bytes);
++        }
++        result
++    }
++}
++
++impl<T: AsyncWrite + Unpin> AsyncWrite for ObservedStream<T> {
++    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
++        let result = Pin::new(&mut self.inner).poll_write(cx, bytes);
++        if let Poll::Ready(Ok(n)) = result {
++            self.down = self.down.saturating_add(n as u64);
++        }
++        result
++    }
++    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Pin::new(&mut self.inner).poll_flush(cx)
++    }
++    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Pin::new(&mut self.inner).poll_shutdown(cx)
++    }
++}
++
++impl<T> Drop for ObservedStream<T> {
++    fn drop(&mut self) {
++        self.router.observe_tunnel(&self.target, self.direct, self.sniffer.sni.as_deref(), self.up, self.down);
++    }
++}
++
++// Only bounded handshake bytes are collected, never application records.
++// The stream is forwarded unchanged; a parser failure has no transport effect.
++const MAX_HELLO: usize = 4096;
++const MAX_RECORDS: usize = 32;
++
++#[derive(Default)]
++struct ClientHelloSniffer {
++    header: [u8; 5],
++    header_len: usize,
++    remaining: usize,
++    records: usize,
++    hello: Vec<u8>,
++    target: Option<usize>,
++    done: bool,
++    sni: Option<String>,
++}
++
++impl ClientHelloSniffer {
++    fn finish(&mut self) {
++        self.done = true;
++        self.hello = Vec::new();
++    }
++
++    fn feed(&mut self, mut bytes: &[u8]) {
++        while !self.done && !bytes.is_empty() {
++            if self.remaining == 0 {
++                let n = (5 - self.header_len).min(bytes.len());
++                self.header[self.header_len..self.header_len + n].copy_from_slice(&bytes[..n]);
++                self.header_len += n;
++                bytes = &bytes[n..];
++                if self.header[0] != 22 {
++                    self.finish();
++                    return;
++                }
++                if self.header_len < 5 { return; }
++                self.records += 1;
++                self.remaining = usize::from(u16::from_be_bytes([self.header[3], self.header[4]]));
++                self.header_len = 0;
++                if self.records > MAX_RECORDS || self.header[1] != 3
++                    || self.header[2] > 4 || self.remaining == 0 || self.remaining > 16384
++                {
++                    self.finish();
++                    return;
++                }
++            }
++            let limit = self.target.unwrap_or(4);
++            let n = (limit - self.hello.len()).min(self.remaining).min(bytes.len());
++            self.hello.extend_from_slice(&bytes[..n]);
++            bytes = &bytes[n..];
++            self.remaining -= n;
++            if self.target.is_none() && self.hello.len() == 4 {
++                let length = 4 + (usize::from(self.hello[1]) << 16)
++                    + (usize::from(self.hello[2]) << 8) + usize::from(self.hello[3]);
++                if self.hello[0] != 1 || !(4..=MAX_HELLO).contains(&length) {
++                    self.finish();
++                    return;
++                }
++                self.target = Some(length);
++            }
++            if self.target == Some(self.hello.len()) {
++                self.sni = parse_hello_sni(&self.hello[4..]).map(str::to_ascii_lowercase);
++                self.finish();
++            }
++        }
++    }
++}
++
++fn parse_hello_sni(mut hello: &[u8]) -> Option<&str> {
++    fn take<'a>(p: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
++        let (a, b) = p.split_at_checked(n)?;
++        *p = b;
++        Some(a)
++    }
++    fn number(p: &mut &[u8], n: usize) -> Option<usize> {
++        Some(take(p, n)?.iter().fold(0usize, |v, b| (v << 8) | usize::from(*b)))
++    }
++    fn vector<'a>(p: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
++        let len = number(p, n)?;
++        take(p, len)
++    }
++    take(&mut hello, 34)?;
++    vector(&mut hello, 1)?;
++    vector(&mut hello, 2)?;
++    vector(&mut hello, 1)?;
++    let mut extensions = vector(&mut hello, 2)?;
++    if !hello.is_empty() { return None; }
++    let mut hostname = None;
++    let mut seen_sni = false;
++    while !extensions.is_empty() {
++        let kind = number(&mut extensions, 2)?;
++        let mut extension = vector(&mut extensions, 2)?;
++        if kind == 0xfe0d { return None; }
++        if kind == 0 {
++            if seen_sni { return None; }
++            seen_sni = true;
++            let mut names = vector(&mut extension, 2)?;
++            if !extension.is_empty() { return None; }
++            while !names.is_empty() {
++                let name_type = number(&mut names, 1)?;
++                let name = vector(&mut names, 2)?;
++                if name_type == 0 {
++                    let name = std::str::from_utf8(name).ok()?;
++                    if name.is_empty() || name.len() > 253 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') { return None; }
++                    if hostname.is_some() { return None; }
++                    hostname = Some(name);
++                }
++            }
++        }
++    }
++    hostname
++}
++
++#[cfg(test)]
++mod sniffing_tests {
++    use super::*;
++
++    fn hello(ech: bool) -> Vec<u8> {
++        let hostname = b"Example.COM";
++        let mut extensions = vec![0, 0, 0, (hostname.len() + 5) as u8, 0, (hostname.len() + 3) as u8, 0, 0, hostname.len() as u8];
++        extensions.extend_from_slice(hostname);
++        if ech {
++            extensions.extend_from_slice(&[0xfe, 0x0d, 0, 0]);
++        }
++        let mut body = vec![3, 3];
++        body.extend_from_slice(&[0; 32]);
++        body.extend_from_slice(&[0, 0, 2, 0x13, 1, 1, 0]);
++        body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
++        body.extend_from_slice(&extensions);
++        let mut handshake = vec![1, 0, 0, body.len() as u8];
++        handshake.extend_from_slice(&body);
++        handshake
++    }
++
++    fn record(handshake: &[u8]) -> Vec<u8> {
++        let mut bytes = vec![22, 3, 3];
++        bytes.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
++        bytes.extend_from_slice(handshake);
++        bytes
++    }
++
++    #[test]
++    fn reconstructs_records_and_tcp_fragments_and_releases_buffer() {
++        let handshake = hello(false);
++        let mut bytes = record(&handshake[..2]);
++        bytes.extend(record(&handshake[2..17]));
++        bytes.extend(record(&handshake[17..]));
++        bytes.extend_from_slice(&[23, 3, 3, 0, 1, 42]);
++        let mut sniffer = ClientHelloSniffer::default();
++        for byte in bytes {
++            sniffer.feed(&[byte]);
++        }
++        assert_eq!(sniffer.sni.as_deref(), Some("example.com"));
++        assert!(sniffer.done);
++        assert_eq!(sniffer.hello.capacity(), 0);
++    }
++
++    #[test]
++    fn ech_oversized_and_non_tls_never_produce_sni() {
++        for bytes in [record(&hello(true)), record(&[1, 0xff, 0xff, 0xff]), b"GET / HTTP/1.1".to_vec()] {
++            let mut sniffer = ClientHelloSniffer::default();
++            sniffer.feed(&bytes);
++            assert!(sniffer.done);
++            assert!(sniffer.sni.is_none());
++        }
++    }
++}
+diff --git a/crates/shadowsocks-service/src/local/context.rs b/crates/shadowsocks-service/src/local/context.rs
+index b5f88649c4ca7ea49427d89a31ceec644acc2c68..616b30a69358c8617db3d86eac4c1741d47e8514 100644
+--- a/crates/shadowsocks-service/src/local/context.rs
++++ b/crates/shadowsocks-service/src/local/context.rs
+@@ -1,5 +1,6 @@
+ //! Shadowsocks Local Server Context
+ 
++use std::io;
+ use std::sync::Arc;
+ #[cfg(feature = "local-dns")]
+ use std::{net::IpAddr, time::Duration};
+@@ -19,7 +20,7 @@ use tokio::sync::Mutex;
+ use tokio::sync::RwLock;
+ 
+ use crate::{
+-    acl::AccessControl,
++    acl::{AccessControl, AccessControlHandle},
+     config::{OutboundProxy, SecurityConfig},
+     net::{FlowStat, OutboundProxyClient},
+ };
+@@ -34,8 +35,18 @@ pub struct ServiceContext {
+     connect_opts: ConnectOpts,
+     accept_opts: AcceptOpts,
+ 
+-    // Access Control
+-    acl: Option<Arc<AccessControl>>,
++    // Access Control. Wrapped in `AccessControlHandle` so the active rules can be hot-reloaded
++    // without interrupting the service. Cloned contexts share the same handle.
++    acl: Option<Arc<AccessControlHandle>>,
++
++    #[cfg(feature = "local-routing-extension")]
++    single_source_dns: bool,
++    #[cfg(feature = "local-routing-extension")]
++    adaptive_router: Option<Arc<dyn super::adaptive::AdaptiveRouter>>,
++    #[cfg(feature = "local-routing-extension")]
++    adaptive_dns: Option<Arc<super::dns::adaptive_candidates::CandidateCache>>,
++    #[cfg(feature = "local-routing-extension")]
++    dns_provenance: Option<Arc<Mutex<super::dns::provenance::Provenance>>>,
+ 
+     // Flow statistic report
+     flow_stat: Arc<FlowStat>,
+@@ -65,6 +76,14 @@ impl ServiceContext {
+             connect_opts: ConnectOpts::default(),
+             accept_opts: AcceptOpts::default(),
+             acl: None,
++            #[cfg(feature = "local-routing-extension")]
++            single_source_dns: false,
++            #[cfg(feature = "local-routing-extension")]
++            adaptive_router: None,
++            #[cfg(feature = "local-routing-extension")]
++            adaptive_dns: None,
++            #[cfg(feature = "local-routing-extension")]
++            dns_provenance: None,
+             flow_stat: Arc::new(FlowStat::new()),
+             outbound_client: None,
+             #[cfg(feature = "local-dns")]
+@@ -108,13 +127,48 @@ impl ServiceContext {
+     }
+ 
+     /// Set Access Control List
++    ///
++    /// This creates a new [`AccessControlHandle`]. Contexts cloned before this call keep sharing
++    /// the previous handle, which is how a private ACL overrides the global one.
+     pub fn set_acl(&mut self, acl: Arc<AccessControl>) {
+-        self.acl = Some(acl);
++        self.acl = Some(Arc::new(AccessControlHandle::from(acl)));
++    }
++
++    /// Get a snapshot of the Access Control List
++    ///
++    /// Returns `None` if no ACL is configured. The returned `Arc` stays valid even if
++    /// the rules are hot-reloaded afterwards.
++    pub fn acl(&self) -> Option<Arc<AccessControl>> {
++        self.acl.as_ref().map(|handle| handle.acl())
+     }
+ 
+-    /// Get Access Control List reference
+-    pub fn acl(&self) -> Option<&AccessControl> {
+-        self.acl.as_deref()
++    /// Hot-reload the ACL file
++    ///
++    /// Re-reads the file that the active rules were loaded from and swaps in the new
++    /// rules atomically. Established connections are not affected; only new
++    /// connections will be checked against the new rules.
++    ///
++    /// If the file cannot be read or parsed, the previous rules stay active and the
++    /// error is returned. Does nothing if no ACL is configured.
++    pub async fn reload_acl(&self) -> io::Result<()> {
++        use log::warn;
++
++        let Some(handle) = self.acl.as_ref() else {
++            warn!("ACL reload requested, but no ACL is configured");
++            return Ok(());
++        };
++
++        handle.reload()?;
++
++        // Decisions derived from the old rules must not outlive them
++        #[cfg(feature = "local-dns")]
++        self.reverse_lookup_cache.lock().await.clear();
++        #[cfg(feature = "local-routing-extension")]
++        if let Some(provenance) = &self.dns_provenance {
++            provenance.lock().await.clear();
++        }
++
++        Ok(())
+     }
+ 
+     /// Set outbound proxy chain (connection to SS server routes through these proxies)
+@@ -152,11 +206,116 @@ impl ServiceContext {
+         self.context.dns_resolver()
+     }
+ 
+-    /// Check if target should be bypassed
++    /// Whether this instance opted into exclusive DNS source selection.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn single_source_dns(&self) -> bool {
++        self.single_source_dns
++    }
++
++    /// Match explicit domain or IP ACL entries without DNS or the default policy.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn explicit_proxy_rule(&self, address: &Address) -> Option<bool> {
++        let acl = self.acl()?;
++        match address {
++            Address::SocketAddress(addr) => acl.check_ip_explicit(&addr.ip()),
++            Address::DomainNameAddress(host, _) => acl.check_host_in_proxy_list(host),
++        }
++    }
++
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn adaptive_dns(&self) -> Option<&super::dns::adaptive_candidates::CandidateCache> {
++        self.adaptive_dns.as_deref()
++    }
++
++    /// Obtain the optional instance-scoped routing observer.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn adaptive_router(&self) -> Option<Arc<dyn super::adaptive::AdaptiveRouter>> {
++        self.adaptive_router.clone()
++    }
++
++    /// Opt into exclusive DNS source selection and optional adaptive routing.
++    /// Call before cloning this context. None retains rule-based routing in this mode.
++    #[cfg(feature = "local-routing-extension")]
++    pub fn set_adaptive_router(&mut self, router: Option<Arc<dyn super::adaptive::AdaptiveRouter>>) {
++        self.single_source_dns = true;
++        self.dns_provenance = Some(Arc::new(Mutex::new(super::dns::provenance::Provenance::default())));
++        self.adaptive_dns = router.as_ref().map(|_| Arc::new(super::dns::adaptive_candidates::CandidateCache::default()));
++        self.adaptive_router = router;
++    }
++
++    /// Observe a direct TCP dial. This is transport evidence, not application success.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn observe_direct_dial(&self, addr: &Address, result: &io::Result<super::net::AutoProxyClientStream>, elapsed: std::time::Duration) {
++        if let Some(router) = &self.adaptive_router {
++            router.observe_direct_dial(addr, result.is_ok(), elapsed);
++        }
++    }
++
++    /// Rule-based default shared by DNS and transport. Unknown adaptive destinations
++    /// remain proxied unless a TCP decision explicitly authorizes direct access.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn extension_default(&self) -> super::adaptive::RouteDecision {
++        use super::adaptive::{DecisionReason, RouteDecision};
++        RouteDecision::from_proxy(
++            self.adaptive_router.is_some()
++                || self.acl().is_none_or(|acl| acl.is_default_in_proxy_list()),
++            DecisionReason::Default,
++        )
++    }
++
++    /// Select the extension egress once. No DNS query is performed here.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) async fn extension_decision(
++        &self,
++        addr: &Address,
++        tcp: bool,
++    ) -> super::adaptive::RouteDecision {
++        use super::adaptive::{DecisionReason, RouteDecision};
++        if let Some(proxy) = self.explicit_proxy_rule(addr) {
++            return RouteDecision::from_proxy(proxy, DecisionReason::ExplicitRule);
++        }
++
++        // DNS provenance may tighten policy, never authorize direct or infer a name.
++        if let Address::SocketAddress(socket) = addr
++            && let Some(provenance) = &self.dns_provenance
++            && provenance.lock().await.requires_proxy(socket.ip(), std::time::Instant::now())
++        {
++            return RouteDecision::from_proxy(true, DecisionReason::DnsHistory);
++        }
++
++        if let Some(router) = &self.adaptive_router {
++            if tcp && let Some(direct) = router.bypass(addr) {
++                return RouteDecision::from_proxy(!direct, DecisionReason::Adaptive);
++            }
++            return self.extension_default();
++        }
++
++        self.extension_default()
++    }
++
++    /// Check a TCP target, allowing an opt-in adaptive decision.
++    #[cfg(feature = "local-routing-extension")]
++    pub async fn check_tcp_target_bypassed(&self, addr: &Address) -> bool {
++        self.check_target_bypassed_inner(addr, true).await
++    }
++
++    /// Check if target should be bypassed. Non-TCP callers retain a stable rule-based decision.
+     pub async fn check_target_bypassed(&self, addr: &Address) -> bool {
+-        match self.acl {
++        self.check_target_bypassed_inner(addr, false).await
++    }
++
++    async fn check_target_bypassed_inner(
++        &self,
++        addr: &Address,
++        #[cfg_attr(not(feature = "local-routing-extension"), allow(unused_variables))] tcp: bool,
++    ) -> bool {
++        #[cfg(feature = "local-routing-extension")]
++        if self.single_source_dns {
++            return self.extension_decision(addr, tcp).await.is_direct();
++        }
++        match self.acl() {
+             None => false,
+-            Some(ref acl) => {
++            Some(acl) => {
+                 #[cfg(feature = "local-dns")]
+                 {
+                     if let Address::SocketAddress(saddr) = addr {
+@@ -174,14 +333,43 @@ impl ServiceContext {
+         }
+     }
+ 
++    /// Record DNS answer provenance without converting an IP into a trusted domain identity.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) async fn record_dns_provenance(
++        &self,
++        query: &hickory_resolver::proto::op::Query,
++        response: &hickory_resolver::proto::op::Message,
++        forward: bool,
++    ) {
++        let Some(provenance) = &self.dns_provenance else { return; };
++        // The transport owns response-ID correlation. This layer validates the
++        // question and reachable answer records, not DNS authenticity.
++        let Some(addresses) = super::dns::adaptive_candidates::answer_addresses(
++            response, query, response.metadata.id,
++        ) else { return; };
++        let mut provenance = provenance.lock().await;
++        let now = std::time::Instant::now();
++        for (ip, ttl) in addresses {
++            provenance.observe(ip, query.name(), forward, ttl, now);
++        }
++    }
++
++    /// Report inability to obtain an eligible candidate, not a failed TCP dial.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn observe_dns_failure(&self, address: &Address, failure: super::adaptive::DnsFailure) {
++        if let Some(router) = &self.adaptive_router {
++            router.observe_dns_failure(address, failure);
++        }
++    }
++
+     /// Add a record to the reverse lookup cache
+     #[cfg(feature = "local-dns")]
+     pub async fn add_to_reverse_lookup_cache(&self, addr: IpAddr, forward: bool) {
+         let is_exception = forward
+-            != match self.acl {
++            != match self.acl() {
+                 // Proxy everything by default
+                 None => true,
+-                Some(ref a) => a.check_ip_in_proxy_list(&addr),
++                Some(acl) => acl.check_ip_in_proxy_list(&addr),
+             };
+         let mut reverse_lookup_cache = self.reverse_lookup_cache.lock().await;
+         match reverse_lookup_cache.get_mut(&addr) {
+@@ -240,3 +428,67 @@ impl ServiceContext {
+         None
+     }
+ }
++
++#[cfg(test)]
++mod routing_extension_tests {
++    use super::*;
++    use std::{
++        net::SocketAddr,
++        sync::atomic::{AtomicUsize, Ordering},
++    };
++    use shadowsocks::dns_resolver::DnsResolve;
++
++    struct CountingResolver(Arc<AtomicUsize>);
++
++    impl DnsResolve for CountingResolver {
++        async fn resolve(&self, _addr: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
++            self.0.fetch_add(1, Ordering::Relaxed);
++            Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
++        }
++    }
++
++    #[tokio::test]
++    async fn default_acl_still_resolves_domains_for_ip_rules() {
++        let path = std::env::temp_dir().join(format!("ss-routing-default-{}", std::process::id()));
++        std::fs::write(&path, "[proxy_all]\n[bypass_list]\n127.0.0.0/8\n").unwrap();
++        let acl = Arc::new(AccessControl::load_from_file(&path).unwrap());
++        std::fs::remove_file(path).unwrap();
++
++        let calls = Arc::new(AtomicUsize::new(0));
++        let mut context = ServiceContext::new();
++        context.set_acl(acl);
++        context.set_dns_resolver(Arc::new(DnsResolver::custom_resolver(CountingResolver(calls.clone()))));
++        let target = Address::DomainNameAddress("example.invalid".into(), 443);
++
++        assert!(context.check_target_bypassed(&target).await);
++        assert_eq!(calls.load(Ordering::Relaxed), 1);
++
++        #[cfg(feature = "local-routing-extension")]
++        {
++            assert!(!context.single_source_dns());
++            assert!(context.adaptive_dns().is_none());
++            assert!(context.check_tcp_target_bypassed(&target).await);
++            assert_eq!(calls.load(Ordering::Relaxed), 2);
++
++            // Opt in without enabling a learner: no implicit local classification.
++            let mut strict = context.clone();
++            strict.set_adaptive_router(None);
++            assert!(strict.single_source_dns());
++            assert!(!strict.check_tcp_target_bypassed(&target).await);
++            assert!(!strict.check_target_bypassed(&target).await);
++            assert_eq!(
++                strict.extension_decision(&target, true).await,
++                super::super::adaptive::RouteDecision {
++                    route: super::super::adaptive::Route::Proxy,
++                    reason: super::super::adaptive::DecisionReason::Default,
++                }
++            );
++            assert_eq!(calls.load(Ordering::Relaxed), 2);
++            assert!(!context.single_source_dns());
++
++            // Explicit IP rules still work for numerical targets.
++            let address = Address::SocketAddress(SocketAddr::from(([127, 0, 0, 1], 443)));
++            assert!(strict.check_tcp_target_bypassed(&address).await);
++        }
++    }
++}
+diff --git a/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c09f1cb49a497a06fbb1a521c5962632a843486b
+--- /dev/null
++++ b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
+@@ -0,0 +1,271 @@
++//! Resolve opt-in adaptive direct TCP destinations using only the selected local resolver.
++//!
++//! Responses are untrusted candidates, not authenticated DNS data. Never query the
++//! proxy resolver to compare results or re-resolve the selected numerical destination.
++
++use std::{
++    collections::{HashMap, HashSet},
++    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
++    sync::{Arc, Mutex},
++    time::{Duration, Instant},
++};
++
++use hickory_resolver::proto::{
++    op::{Message, MessageType, Query, ResponseCode},
++    rr::{DNSClass, Name, RData, RecordType},
++};
++use shadowsocks::{net::ConnectOpts, relay::Address};
++use tokio::sync::{Mutex as AsyncMutex, Semaphore};
++
++use crate::local::{
++    adaptive::DnsFailure,
++    context::ServiceContext,
++    net::AutoProxyClientStream,
++};
++
++use super::upstream::stream_query;
++
++const CAPACITY: usize = 1024;
++const MAX_TTL: u64 = 60;
++const MAX_CANDIDATES: usize = 8;
++const LOOKUP_TIMEOUT: Duration = Duration::from_millis(1200);
++const RETRY_SUPPRESSION: Duration = Duration::from_secs(3);
++
++type CacheKey = (String, SocketAddr);
++type Answer = Result<Vec<IpAddr>, DnsFailure>;
++type Slot = Arc<AsyncMutex<Option<Entry>>>;
++
++struct Entry {
++    answer: Answer,
++    expires: Instant,
++}
++
++pub(crate) struct CandidateCache {
++    entries: Mutex<HashMap<CacheKey, Slot>>,
++    queries: Semaphore,
++}
++
++impl Default for CandidateCache {
++    fn default() -> Self {
++        Self {
++            entries: Mutex::new(HashMap::new()),
++            queries: Semaphore::new(8),
++        }
++    }
++}
++
++impl CandidateCache {
++    fn slot(&self, key: CacheKey) -> Result<Slot, DnsFailure> {
++        let mut entries = self.entries.lock().map_err(|_| DnsFailure::Unavailable)?;
++        if let Some(slot) = entries.get(&key) {
++            return Ok(slot.clone());
++        }
++        if entries.len() >= CAPACITY {
++            let now = Instant::now();
++            entries.retain(|_, slot| {
++                // Never remove a slot owned by an in-flight query or waiter.
++                Arc::strong_count(slot) > 1 || slot.try_lock().map_or(true, |entry| {
++                    entry.as_ref().is_some_and(|entry| entry.expires > now)
++                })
++            });
++        }
++        if entries.len() >= CAPACITY {
++            return Err(DnsFailure::Busy);
++        }
++        let slot = Arc::new(AsyncMutex::new(None));
++        entries.insert(key, slot.clone());
++        Ok(slot)
++    }
++
++    // The cache key excludes destination port: DNS A/AAAA answers are independent
++    // of it. ACL checks are repeated for each caller after retrieving the answer.
++    pub(crate) async fn select(
++        &self,
++        context: &ServiceContext,
++        target: &Address,
++        opts: &ConnectOpts,
++    ) -> Result<Vec<SocketAddr>, DnsFailure> {
++        let Address::DomainNameAddress(host, port) = target else {
++            return Err(DnsFailure::InvalidName);
++        };
++        let local = context.adaptive_router().and_then(|router| router.direct_dns_endpoint())
++            .ok_or(DnsFailure::Unavailable)?;
++        let mut name = Name::from_utf8(host).map_err(|_| DnsFailure::InvalidName)?;
++        name.set_fqdn(true);
++        let key = (name.to_ascii().to_ascii_lowercase(), local);
++        let slot = self.slot(key)?;
++        // Per-key singleflight; cancellation releases the slot lock and semaphore.
++        let mut entry = tokio::time::timeout(LOOKUP_TIMEOUT + Duration::from_millis(200), slot.lock())
++            .await.map_err(|_| DnsFailure::Busy)?;
++        let now = Instant::now();
++        let answer = if let Some(cached) = entry.as_ref().filter(|cached| cached.expires > now) {
++            cached.answer.clone()
++        } else {
++            let _permit = self.queries.try_acquire().map_err(|_| DnsFailure::Busy)?;
++            let (a, aaaa) = tokio::join!(
++                tokio::time::timeout(LOOKUP_TIMEOUT, lookup_direct(context, opts, local, &name, RecordType::A)),
++                tokio::time::timeout(LOOKUP_TIMEOUT, lookup_direct(context, opts, local, &name, RecordType::AAAA)),
++            );
++            let timed_out = a.is_err() || aaaa.is_err();
++            let a = a.ok().flatten();
++            let aaaa = aaaa.ok().flatten();
++            let answered = a.is_some() || aaaa.is_some();
++            let mut v4 = a.unwrap_or_default();
++            let mut v6 = aaaa.unwrap_or_default();
++            // Keep room for both families even when one response is very large.
++            v4.truncate(MAX_CANDIDATES / 2);
++            v6.truncate(MAX_CANDIDATES / 2);
++            let mut seen = HashSet::new();
++            let mut ttl = MAX_TTL;
++            let addresses: Vec<_> = v4.into_iter().chain(v6).filter_map(|(ip, record_ttl)| {
++                if !public_candidate(ip) || !seen.insert(ip) {
++                    return None;
++                }
++                ttl = ttl.min(u64::from(record_ttl));
++                Some(ip)
++            }).collect();
++            let answer = if addresses.is_empty() {
++                Err(if timed_out {
++                    DnsFailure::Timeout
++                } else if answered {
++                    DnsFailure::NoAnswer
++                } else {
++                    DnsFailure::Unavailable
++                })
++            } else {
++                Ok(addresses)
++            };
++            // Short retry suppression, not an authoritative NXDOMAIN cache.
++            let lifetime = if answer.is_ok() { Duration::from_secs(ttl) } else { RETRY_SUPPRESSION };
++            *entry = (lifetime != Duration::ZERO).then(|| Entry {
++                answer: answer.clone(),
++                expires: Instant::now() + lifetime,
++            });
++            answer
++        }?;
++        drop(entry);
++        let mut candidates: Vec<_> = answer.into_iter()
++            .map(|ip| SocketAddr::new(ip, *port))
++            .filter(|address| context.explicit_proxy_rule(&Address::SocketAddress(*address)) != Some(true))
++            .collect();
++        if candidates.is_empty() {
++            return Err(DnsFailure::PolicyFiltered);
++        }
++        if context.context_ref().ipv6_first() {
++            candidates.sort_by_key(|address| address.is_ipv4());
++        }
++        Ok(candidates)
++    }
++}
++
++async fn lookup_direct(
++    context: &ServiceContext,
++    opts: &ConnectOpts,
++    local: SocketAddr,
++    name: &Name,
++    record_type: RecordType,
++) -> Option<Vec<(IpAddr, u32)>> {
++    let mut query = Query::new();
++    query.set_name(name.clone());
++    query.set_query_class(DNSClass::IN);
++    query.set_query_type(record_type);
++    let mut request = Message::query();
++    request.metadata.id = rand::random();
++    request.metadata.recursion_desired = true;
++    request.add_query(query.clone());
++
++    let mut stream = AutoProxyClientStream::connect_bypassed_with_opts(
++        Arc::new(context.clone()), Address::SocketAddress(local), opts,
++    ).await.ok()?;
++    let answer = stream_query(&mut stream, &request).await.ok()?;
++    answer_addresses(&answer, &query, request.metadata.id)
++}
++
++pub(crate) fn answer_addresses(message: &Message, query: &Query, id: u16) -> Option<Vec<(IpAddr, u32)>> {
++    if query.query_class() != DNSClass::IN
++        || !matches!(query.query_type(), RecordType::A | RecordType::AAAA)
++        || message.metadata.id != id
++        || message.metadata.message_type != MessageType::Response
++        || message.metadata.response_code != ResponseCode::NoError
++        || message.queries.as_slice() != std::slice::from_ref(query)
++    {
++        return None;
++    }
++    // Follow only aliases reachable from the queried name, not unrelated additional records.
++    let mut names = HashSet::from([query.name().clone()]);
++    for _ in 0..16 {
++        let mut added = false;
++        for record in &message.answers {
++            if names.contains(&record.name) {
++                if record.dns_class == DNSClass::IN && let RData::CNAME(ref alias) = record.data {
++                    added |= names.insert(alias.0.clone());
++                }
++            }
++        }
++        if !added { break; }
++    }
++    let ttl = message.answers.iter().map(|record| record.ttl).min().unwrap_or(0);
++    Some(message.answers.iter().filter_map(|record| {
++        if !names.contains(&record.name) || record.record_type() != query.query_type() || record.dns_class != DNSClass::IN {
++            return None;
++        }
++        match record.data {
++            RData::A(ip) => Some((IpAddr::V4(Ipv4Addr::from(ip)), ttl)),
++            RData::AAAA(ip) => Some((IpAddr::V6(Ipv6Addr::from(ip)), ttl)),
++            _ => None,
++        }
++    }).collect())
++}
++
++fn public_candidate(ip: IpAddr) -> bool {
++    match ip {
++        IpAddr::V4(ip) => {
++            let [a, b, _, _] = ip.octets();
++            !ip.is_private() && !ip.is_loopback() && !ip.is_link_local()
++                && !ip.is_multicast() && !ip.is_unspecified() && !ip.is_broadcast()
++                && !ip.is_documentation() && a != 0 && a < 224
++                && !(a == 100 && (64..=127).contains(&b))
++                && !(a == 198 && (18..=19).contains(&b))
++        }
++        IpAddr::V6(ip) => {
++            let segments = ip.segments();
++            // Restrict to global unicast; exclude documentation and mapped addresses.
++            segments[0] & 0xe000 == 0x2000
++                && !(segments[0] == 0x2001 && segments[1] == 0xdb8)
++        }
++    }
++}
++
++#[cfg(test)]
++mod candidate_tests {
++    use super::*;
++
++    #[tokio::test]
++    async fn same_key_shares_slot_and_live_slots_are_not_evicted() {
++        let cache = CandidateCache::default();
++        let resolver = "127.0.0.1:53".parse().unwrap();
++        let key = ("example.com.".to_owned(), resolver);
++        let first = cache.slot(key.clone()).unwrap();
++        let second = cache.slot(key.clone()).unwrap();
++        assert!(Arc::ptr_eq(&first, &second));
++        let mut guard = first.lock().await;
++        *guard = Some(Entry {
++            answer: Ok(vec!["1.1.1.1".parse().unwrap()]),
++            expires: Instant::now() + Duration::from_secs(60),
++        });
++        assert!(second.try_lock().is_err());
++        drop(guard);
++        assert!(second.lock().await.as_ref().unwrap().answer.is_ok());
++        let other = cache.slot((key.0, "127.0.0.2:53".parse().unwrap())).unwrap();
++        assert!(!Arc::ptr_eq(&first, &other));
++    }
++
++    #[test]
++    fn rejects_local_and_documentation_candidates() {
++        for address in ["127.0.0.1", "10.1.1.1", "100.64.0.1", "192.0.2.1", "::1", "fc00::1", "2001:db8::1"] {
++            assert!(!public_candidate(address.parse().unwrap()));
++        }
++        assert!(public_candidate("1.1.1.1".parse().unwrap()));
++        assert!(public_candidate("2606:4700::1111".parse().unwrap()));
++    }
++}
+diff --git a/crates/shadowsocks-service/src/local/dns/dns_resolver.rs b/crates/shadowsocks-service/src/local/dns/dns_resolver.rs
+index 20d12750c399df7948579a73e1121afdcdba35e8..ffdff4196f17d31f7ae06c86f14c260cc2e19d97 100644
+--- a/crates/shadowsocks-service/src/local/dns/dns_resolver.rs
++++ b/crates/shadowsocks-service/src/local/dns/dns_resolver.rs
+@@ -23,6 +23,8 @@ pub struct DnsResolver {
+     ipv6_first: bool,
+     connect_opts: ConnectOpts,
+     attempts: usize,
++    #[cfg(feature = "local-routing-extension")]
++    merge_families: bool,
+ }
+ 
+ impl DnsResolver {
+@@ -34,6 +36,8 @@ impl DnsResolver {
+             ipv6_first: false,
+             connect_opts: ConnectOpts::default(),
+             attempts: 2,
++            #[cfg(feature = "local-routing-extension")]
++            merge_families: false,
+         }
+     }
+ 
+@@ -49,6 +53,23 @@ impl DnsResolver {
+         self.connect_opts = connect_opts;
+     }
+ 
++    /// Preserve both A and AAAA candidates in extension mode.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn set_merge_families(&mut self) {
++        self.merge_families = true;
++    }
++
++    fn collect_response(&self, addresses: &mut Vec<SocketAddr>, response: Message, port: u16) {
++        let resolved = store_dns(response, port);
++        #[cfg(feature = "local-routing-extension")]
++        if self.merge_families {
++            addresses.extend(resolved);
++            return;
++        }
++        // Preserve the original resolver behavior for non-extension callers.
++        *addresses = resolved;
++    }
++
+     async fn lookup(&self, msg: Message) -> io::Result<Message> {
+         let mut last_err = io::Error::new(ErrorKind::InvalidData, "resolve empty");
+ 
+@@ -76,7 +97,7 @@ impl DnsResolver {
+                     {
+                         Ok(msg) => return Ok(msg),
+                         Err(err) => {
+-                            last_err = io::Error::new(io::ErrorKind::Other, err);
++                            last_err = io::Error::other(err);
+                         }
+                     }
+                 }
+@@ -85,7 +106,7 @@ impl DnsResolver {
+                     match self.client_cache.lookup_local(ns, msg, &self.connect_opts, false).await {
+                         Ok(msg) => return Ok(msg),
+                         Err(err) => {
+-                            last_err = io::Error::new(io::ErrorKind::Other, err);
++                            last_err = io::Error::other(err);
+                         }
+                     }
+                 }
+@@ -98,7 +119,7 @@ impl DnsResolver {
+                 .client_cache
+                 .lookup_unix_stream(path, msg)
+                 .await
+-                .map_err(|err| io::Error::new(io::ErrorKind::Other, err)),
++                .map_err(io::Error::other),
+         }
+     }
+ }
+@@ -141,22 +162,22 @@ impl DnsResolve for DnsResolver {
+ 
+                 if self.ipv6_first {
+                     match res_v6 {
+-                        Ok(res) => vaddr = store_dns(res, port),
++                        Ok(res) => self.collect_response(&mut vaddr, res, port),
+                         Err(err) => debug!("failed to resolve AAAA records, error: {}", err),
+                     }
+ 
+                     match res_v4 {
+-                        Ok(res) => vaddr = store_dns(res, port),
++                        Ok(res) => self.collect_response(&mut vaddr, res, port),
+                         Err(err) => debug!("failed to resolve A records, error: {}", err),
+                     }
+                 } else {
+                     match res_v4 {
+-                        Ok(res) => vaddr = store_dns(res, port),
++                        Ok(res) => self.collect_response(&mut vaddr, res, port),
+                         Err(err) => debug!("failed to resolve A records, error: {}", err),
+                     }
+ 
+                     match res_v6 {
+-                        Ok(res) => vaddr = store_dns(res, port),
++                        Ok(res) => self.collect_response(&mut vaddr, res, port),
+                         Err(err) => debug!("failed to resolve AAAA records, error: {}", err),
+                     }
+                 }
+@@ -185,3 +206,26 @@ fn store_dns(res: Message, port: u16) -> Vec<SocketAddr> {
+     }
+     vaddr
+ }
++
++#[cfg(all(test, feature = "local-routing-extension"))]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn extension_keeps_first_family_when_second_answer_is_empty() {
++        let mut resolver = DnsResolver::new(NameServerAddr::SocketAddr(
++            "127.0.0.1:53".parse().unwrap(),
++        ));
++        resolver.set_merge_families();
++        let expected = "192.0.2.1:443".parse().unwrap();
++        let mut addresses = vec![expected];
++        resolver.collect_response(&mut addresses, Message::query(), 443);
++        assert_eq!(addresses, vec![expected]);
++
++        let resolver = DnsResolver::new(NameServerAddr::SocketAddr(
++            "127.0.0.1:53".parse().unwrap(),
++        ));
++        resolver.collect_response(&mut addresses, Message::query(), 443);
++        assert!(addresses.is_empty());
++    }
++}
+diff --git a/crates/shadowsocks-service/src/local/dns/mod.rs b/crates/shadowsocks-service/src/local/dns/mod.rs
+index a39719e872b936ddeab38bfd104f3c48723be4df..de01a57724d2bc1b9deb813a182806a3b61b48f8 100644
+--- a/crates/shadowsocks-service/src/local/dns/mod.rs
++++ b/crates/shadowsocks-service/src/local/dns/mod.rs
+@@ -5,6 +5,10 @@ pub use self::{
+     server::{Dns, DnsBuilder},
+ };
+ 
++#[cfg(feature = "local-routing-extension")]
++pub(crate) mod adaptive_candidates;
++#[cfg(feature = "local-routing-extension")]
++pub(crate) mod provenance;
+ mod client_cache;
+ pub mod config;
+ pub mod dns_resolver;
+diff --git a/crates/shadowsocks-service/src/local/dns/provenance.rs b/crates/shadowsocks-service/src/local/dns/provenance.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..89dce09cdd667a02c1f4ce3c273f1b52a9a0b8bd
+--- /dev/null
++++ b/crates/shadowsocks-service/src/local/dns/provenance.rs
+@@ -0,0 +1,102 @@
++//! Bounded, advisory DNS provenance. An IP is never proof of a domain identity.
++use std::{
++    collections::HashMap,
++    net::IpAddr,
++    time::{Duration, Instant},
++};
++
++use hickory_resolver::proto::rr::Name;
++
++const CAPACITY: usize = 4096;
++const MAX_TTL: u64 = 300;
++
++struct Entry {
++    name: Name,
++    proxy: bool,
++    ambiguous: bool,
++    expires: Instant,
++}
++
++/// Conservative IP hints for the extension only. Shared addresses must never
++/// authorize direct access. No reverse mapping or target rewriting is exposed.
++#[derive(Default)]
++pub(crate) struct Provenance {
++    entries: HashMap<IpAddr, Entry>,
++}
++
++impl Provenance {
++    pub(crate) fn observe(&mut self, ip: IpAddr, name: &Name, proxy: bool, ttl: u32, now: Instant) {
++        if ttl == 0 {
++            return;
++        }
++        let expires = now + Duration::from_secs(u64::from(ttl).min(MAX_TTL));
++        if let Some(entry) = self.entries.get_mut(&ip)
++            && entry.expires > now
++        {
++            entry.ambiguous |= entry.name != *name || entry.proxy != proxy;
++            entry.proxy |= proxy;
++            entry.expires = entry.expires.max(expires);
++            return;
++        }
++        if self.entries.len() >= CAPACITY {
++            self.entries.retain(|_, entry| entry.expires > now);
++        }
++        if self.entries.len() < CAPACITY {
++            self.entries.insert(ip, Entry {
++                name: name.clone(),
++                proxy,
++                ambiguous: false,
++                expires,
++            });
++        }
++    }
++
++    pub(crate) fn requires_proxy(&self, ip: IpAddr, now: Instant) -> bool {
++        self.entries.get(&ip).is_some_and(|entry| {
++            entry.expires > now && (entry.proxy || entry.ambiguous)
++        })
++    }
++
++    pub(crate) fn clear(&mut self) {
++        self.entries.clear();
++    }
++}
++
++#[cfg(test)]
++mod provenance_tests {
++    use super::*;
++
++    #[test]
++    fn shared_ip_never_promotes_direct_and_conflicts_expire() {
++        let mut cache = Provenance::default();
++        let now = Instant::now();
++        let ip = "192.0.2.1".parse().unwrap();
++        let a = Name::from_ascii("a.example.").unwrap();
++        let b = Name::from_ascii("b.example.").unwrap();
++        cache.observe(ip, &a, false, 10, now);
++        assert!(!cache.requires_proxy(ip, now));
++        cache.observe(ip, &b, false, 20, now);
++        assert!(cache.requires_proxy(ip, now));
++        cache.observe(ip, &a, false, 1, now);
++        assert!(cache.requires_proxy(ip, now + Duration::from_secs(19)));
++        assert!(!cache.requires_proxy(ip, now + Duration::from_secs(20)));
++        cache.observe(ip, &a, true, 30, now + Duration::from_secs(21));
++        assert!(cache.requires_proxy(ip, now + Duration::from_secs(22)));
++        cache.clear();
++        assert!(!cache.requires_proxy(ip, now + Duration::from_secs(22)));
++    }
++
++    #[test]
++    fn zero_ttl_and_capacity_are_bounded() {
++        let mut cache = Provenance::default();
++        let now = Instant::now();
++        let name = Name::from_ascii("a.example.").unwrap();
++        let ip = "192.0.2.1".parse().unwrap();
++        cache.observe(ip, &name, true, 0, now);
++        assert!(!cache.requires_proxy(ip, now));
++        for n in 0..(CAPACITY + 10) {
++            cache.observe(std::net::Ipv4Addr::from(n as u32).into(), &name, true, 60, now);
++        }
++        assert_eq!(cache.entries.len(), CAPACITY);
++    }
++}
+diff --git a/crates/shadowsocks-service/src/local/dns/server.rs b/crates/shadowsocks-service/src/local/dns/server.rs
+index 797a1f4c0fd665d08f7b593517b56acc5967308a..fb227d28e2831de057f4c825c5c7b4f7965ddf91 100644
+--- a/crates/shadowsocks-service/src/local/dns/server.rs
++++ b/crates/shadowsocks-service/src/local/dns/server.rs
+@@ -321,21 +321,21 @@ impl DnsTcpServer {
+                 Ok(m) => m,
+                 Err(err) => {
+                     error!("dns tcp {} parse message failed, error: {}", peer_addr, err);
+-                    return Err(io::Error::new(io::ErrorKind::Other, err));
++                    return Err(io::Error::other(err));
+                 }
+             };
+ 
+             let respond_message = match client.resolve(message, &local_addr, &remote_addr).await {
+                 Ok(m) => m,
+                 Err(err) => {
+                     error!("dns tcp {} lookup error: {}", peer_addr, err);
+-                    return Err(io::Error::new(io::ErrorKind::Other, err));
++                    return Err(io::Error::other(err));
+                 }
+             };
+ 
+             let mut buf = match respond_message.to_vec() {
+                 Ok(buf) => buf,
+-                Err(err) => return Err(io::Error::new(io::ErrorKind::Other, err)),
++                Err(err) => return Err(io::Error::other(err)),
+             };
+             let length = buf.len();
+             buf.resize(length + 2, 0);
+@@ -485,7 +485,7 @@ impl DnsUdpServer {
+ 
+         let buf = match respond_message.to_vec() {
+             Ok(buf) => buf,
+-            Err(err) => return Err(io::Error::new(io::ErrorKind::Other, err)),
++            Err(err) => return Err(io::Error::other(err)),
+         };
+         listener.send_to(&buf, peer_addr).await?;
+ 
+@@ -617,7 +617,8 @@ fn should_forward_by_query(context: &ServiceContext, balancer: &PingBalancer, qu
+         }
+     }
+ 
+-    if let Some(acl) = context.acl() {
++    let acl_snapshot = context.acl();
++    if let Some(acl) = acl_snapshot.as_deref() {
+         if query.query_class() != DNSClass::IN {
+             // unconditionally use default for all non-IN queries
+             Some(acl.is_default_in_proxy_list())
+@@ -760,6 +761,13 @@ impl DnsClient {
+ 
+             let (r, forward) = self.acl_lookup(&request.queries[0], local_addr, remote_addr).await;
+             if let Ok(result) = r {
++                #[cfg(feature = "local-routing-extension")]
++                if self.context.single_source_dns() {
++                    self.context.record_dns_provenance(&request.queries[0], &result, forward).await;
++                    message = result;
++                    message.metadata.id = request.id;
++                    return Ok(message);
++                }
+                 for rec in result.answers.iter() {
+                     trace!("dns answer: {:?}", rec);
+                     match rec.data {
+@@ -808,9 +816,20 @@ impl DnsClient {
+             None => (),
+         }
+ 
++        #[cfg(feature = "local-routing-extension")]
++        if self.context.single_source_dns() {
++            // Decide before issuing any query, regardless of whether ML is enabled.
++            let forward = !self.context.extension_default().is_direct();
++            return if forward {
++                (self.lookup_remote(query, remote_addr).await, true)
++            } else {
++                (self.lookup_local(query, local_addr).await, false)
++            };
++        }
++
+         let decider = async {
+             let local_response = self.lookup_local(query, local_addr).await;
+-            if should_forward_by_response(self.context.acl(), &local_response, query) {
++            if should_forward_by_response(self.context.acl().as_deref(), &local_response, query) {
+                 None
+             } else {
+                 Some(local_response)
+@@ -876,14 +895,14 @@ impl DnsClient {
+                 self.client_cache
+                     .lookup_remote(&self.context, server.server_config(), remote_addr, message, false)
+                     .await
+-                    .map_err(|err| io::Error::new(io::ErrorKind::Other, err))
++                    .map_err(io::Error::other)
+             }
+             Mode::UdpOnly => {
+                 let server = self.balancer.best_udp_server();
+                 self.client_cache
+                     .lookup_remote(&self.context, server.server_config(), remote_addr, message, true)
+                     .await
+-                    .map_err(|err| io::Error::new(io::ErrorKind::Other, err))
++                    .map_err(io::Error::other)
+             }
+             Mode::TcpAndUdp => {
+                 // Query TCP & UDP simultaneously
+@@ -915,11 +934,11 @@ impl DnsClient {
+                 match future::select(tcp_fut, udp_fut).await {
+                     Either::Left((res, next)) => match res {
+                         Ok(o) => Ok(o),
+-                        Err(..) => next.await.map_err(|err| io::Error::new(io::ErrorKind::Other, err)),
++                        Err(..) => next.await.map_err(io::Error::other),
+                     },
+                     Either::Right((res, next)) => match res {
+                         Ok(o) => Ok(o),
+-                        Err(..) => next.await.map_err(|err| io::Error::new(io::ErrorKind::Other, err)),
++                        Err(..) => next.await.map_err(io::Error::other),
+                     },
+                 }
+             }
+@@ -967,21 +986,17 @@ impl DnsClient {
+ 
+                 match future::select(udp_query, tcp_query).await {
+                     Either::Left((Ok(m), ..)) => Ok(m),
+-                    Either::Left((Err(..), next)) => {
+-                        next.await.map_err(|err| io::Error::new(io::ErrorKind::Other, err))
+-                    }
++                    Either::Left((Err(..), next)) => next.await.map_err(io::Error::other),
+                     Either::Right((Ok(m), ..)) => Ok(m),
+-                    Either::Right((Err(..), next)) => {
+-                        next.await.map_err(|err| io::Error::new(io::ErrorKind::Other, err))
+-                    }
++                    Either::Right((Err(..), next)) => next.await.map_err(io::Error::other),
+                 }
+             }
+             #[cfg(unix)]
+             NameServerAddr::UnixSocketAddr(ref path) => self
+                 .client_cache
+                 .lookup_unix_stream(path, message)
+                 .await
+-                .map_err(|err| io::Error::new(io::ErrorKind::Other, err)),
++                .map_err(io::Error::other),
+         }
+     }
+ }
+diff --git a/crates/shadowsocks-service/src/local/http/http_service.rs b/crates/shadowsocks-service/src/local/http/http_service.rs
+index 5901dfffc64f22502623c07ad09edb027a07afac..508e475c94d5025ff274072eda274be55c6624c8 100644
+--- a/crates/shadowsocks-service/src/local/http/http_service.rs
++++ b/crates/shadowsocks-service/src/local/http/http_service.rs
+@@ -118,6 +118,8 @@ impl HttpService {
+             // Connect to Shadowsocks' remote
+             //
+             // FIXME: What STATUS should I return for connection error?
++            #[cfg(feature = "local-routing-extension")]
++            let observer = self.context.adaptive_router();
+             let (mut stream, server_opt) = match connect_host(self.context, &host, Some(&self.balancer)).await {
+                 Ok(s) => s,
+                 Err(err) => {
+@@ -139,6 +141,21 @@ impl HttpService {
+                     Ok(upgraded) => {
+                         trace!("CONNECT tunnel upgrade success, {} <-> {}", client_addr, host);
+ 
++                        #[cfg(feature = "local-routing-extension")]
++                        if let Some(observer) = observer {
++                            let mut upgraded_io = crate::local::adaptive::ObservedStream::new(
++                                TokioIo::new(upgraded), observer, host.clone(), stream.is_bypassed(),
++                            );
++                            let _ = match server_opt {
++                                Some(server) => establish_tcp_tunnel(
++                                    server.server_config(), &mut upgraded_io, &mut stream, client_addr, &host,
++                                ).await,
++                                None => establish_tcp_tunnel_bypassed(
++                                    &mut upgraded_io, &mut stream, client_addr, &host,
++                                ).await,
++                            };
++                            return;
++                        }
+                         let mut upgraded_io = TokioIo::new(upgraded);
+ 
+                         let _ = match server_opt {
+diff --git a/crates/shadowsocks-service/src/local/mod.rs b/crates/shadowsocks-service/src/local/mod.rs
+index 6e0d10e89c3863a2822450a9d5172ed9400349ac..bc23d5c7018fe3c074c4a34017ccb2f808e62c21 100644
+--- a/crates/shadowsocks-service/src/local/mod.rs
++++ b/crates/shadowsocks-service/src/local/mod.rs
+@@ -38,6 +38,8 @@ use self::tun::{Tun, TunBuilder};
+ #[cfg(feature = "local-tunnel")]
+ use self::tunnel::{Tunnel, TunnelBuilder};
+ 
++#[cfg(feature = "local-routing-extension")]
++pub mod adaptive;
+ pub mod context;
+ #[cfg(feature = "local-dns")]
+ pub mod dns;
+@@ -85,11 +87,39 @@ pub struct Server {
+     flow_stat: Arc<FlowStat>,
+     #[cfg(feature = "local-online-config")]
+     online_config: Option<OnlineConfigService>,
++    /// Shared global `ServiceContext`, for runtime operations on the whole service
++    /// (e.g. hot-reloading the global ACL file)
++    context: Arc<ServiceContext>,
+ }
+ 
+ impl Server {
+     /// Create a shadowsocks local server
+     pub async fn new(config: Config) -> io::Result<Self> {
++        #[cfg(feature = "local-routing-extension")]
++        {
++            Self::new_inner(config, false, None).await
++        }
++        #[cfg(not(feature = "local-routing-extension"))]
++        {
++            Self::new_inner(config).await
++        }
++    }
++
++    /// Opt into single-source DNS routing, optionally installing adaptive feedback.
++    /// The original constructor retains the default ACL and DNS semantics.
++    #[cfg(feature = "local-routing-extension")]
++    pub async fn new_with_adaptive_router(
++        config: Config,
++        router: Option<Arc<dyn adaptive::AdaptiveRouter>>,
++    ) -> io::Result<Self> {
++        Self::new_inner(config, true, router).await
++    }
++
++    async fn new_inner(
++        config: Config,
++        #[cfg(feature = "local-routing-extension")] strict: bool,
++        #[cfg(feature = "local-routing-extension")] router: Option<Arc<dyn adaptive::AdaptiveRouter>>,
++    ) -> io::Result<Self> {
+         assert!(config.config_type == ConfigType::Local && !config.local.is_empty());
+ 
+         trace!("{:?}", config);
+@@ -121,6 +151,10 @@ impl Server {
+         // Global ServiceContext template
+         // Each Local instance will hold a copy of its fields
+         let mut context = ServiceContext::new();
++        #[cfg(feature = "local-routing-extension")]
++        if strict {
++            context.set_adaptive_router(router);
++        }
+ 
+         let mut connect_opts = ConnectOpts {
+             #[cfg(any(target_os = "linux", target_os = "android"))]
+@@ -160,14 +194,34 @@ impl Server {
+         accept_opts.udp.allow_fragmentation = config.inbound_udp_allow_fragmentation;
+         context.set_accept_opts(accept_opts);
+ 
+-        if let Some(resolver) = build_dns_resolver(
++        #[cfg(feature = "local-routing-extension")]
++        let resolver = if strict {
++            crate::dns::build_extension_dns_resolver(
++                config.dns,
++                config.ipv6_first,
++                config.dns_cache_size,
++                context.connect_opts_ref(),
++            )
++            .await
++        } else {
++            build_dns_resolver(
++                config.dns,
++                config.ipv6_first,
++                config.dns_cache_size,
++                context.connect_opts_ref(),
++            )
++            .await
++        };
++        #[cfg(not(feature = "local-routing-extension"))]
++        let resolver = build_dns_resolver(
+             config.dns,
+             config.ipv6_first,
+             config.dns_cache_size,
+             context.connect_opts_ref(),
+         )
+-        .await
+-        {
++        .await;
++
++        if let Some(resolver) = resolver {
+             context.set_dns_resolver(Arc::new(resolver));
+         }
+ 
+@@ -233,6 +287,10 @@ impl Server {
+             balancer_builder.build().await?
+         };
+ 
++        // Keep a shared copy of the global context, for runtime operations that need
++        // a handle to the whole service (e.g. hot-reloading the global ACL)
++        let global_context = Arc::new(context.clone());
++
+         let mut local_server = Self {
+             balancer: balancer.clone(),
+             socks_servers: Vec::new(),
+@@ -267,6 +325,7 @@ impl Server {
+                     Some(builder.build().await?)
+                 }
+             },
++            context: global_context,
+         };
+ 
+         for local_instance in config.local {
+@@ -603,6 +662,16 @@ impl Server {
+         &self.balancer
+     }
+ 
++    /// Get a shareable handle to the global [`ServiceContext`]
++    ///
++    /// The returned context is shared with every listener. It can be used for runtime
++    /// operations on the whole service, e.g. hot-reloading the global ACL file with
++    /// [`ServiceContext::reload_acl`], typically triggered by a signal. Contexts with
++    /// their own private ACL (`local.acl` in the configuration file) are not affected.
++    pub fn context(&self) -> Arc<ServiceContext> {
++        self.context.clone()
++    }
++
+     /// Get SOCKS server instances
+     pub fn socks_servers(&self) -> &[Socks] {
+         &self.socks_servers
+diff --git a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs
+index 6afc07a3ad4d8b5501ae36d0cf7805ade976a166..eaa0d80f9edb09e7f6c4b57f16312e684caf5e1a 100644
+--- a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs
++++ b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs
+@@ -152,8 +152,71 @@ impl AutoProxyClientStream {
+         if let Some(mapped_addr) = context.try_map_fake_address(&addr).await {
+             addr = mapped_addr;
+         }
+-        if context.check_target_bypassed(&addr).await {
++        #[cfg(feature = "local-routing-extension")]
++        let decision = if context.single_source_dns() {
++            Some(context.extension_decision(&addr, true).await)
++        } else {
++            None
++        };
++        #[cfg(feature = "local-routing-extension")]
++        let bypass = match decision {
++            Some(decision) => decision.is_direct(),
++            None => context.check_target_bypassed(&addr).await,
++        };
++        #[cfg(not(feature = "local-routing-extension"))]
++        let bypass = context.check_target_bypassed(&addr).await;
++        if bypass {
+             trace!("Bypassing target address {addr}");
++            #[cfg(feature = "local-routing-extension")]
++            if context.adaptive_router().is_some() {
++                let started = std::time::Instant::now();
++                // Lock the DNS source to the selected route. Never resolve the same
++                // connection through the other egress, even after failure.
++                if decision.is_some_and(|decision| decision.reason == crate::local::adaptive::DecisionReason::Adaptive)
++                    && matches!(&addr, Address::DomainNameAddress(..))
++                {
++                    use crate::local::adaptive::DnsFailure;
++                    let candidates = match context.adaptive_dns() {
++                        Some(cache) => cache.select(&context, &addr, opts).await,
++                        None => Err(DnsFailure::Unavailable),
++                    };
++                    let candidates = match candidates {
++                        Ok(candidates) => candidates,
++                        Err(failure) => {
++                            context.observe_dns_failure(&addr, failure);
++                            return Err(io::Error::other(format!("Direct DNS candidate: {failure:?}")));
++                        }
++                    };
++                    // All attempts use numerical candidates from the same DNS source.
++                    // Bound total time, and never send application data during retries.
++                    let dial_started = std::time::Instant::now();
++                    let result = tokio::time::timeout(std::time::Duration::from_secs(4), async {
++                        let mut last_error = io::Error::other("No direct candidate connected");
++                        for candidate in candidates {
++                            match tokio::time::timeout(
++                                std::time::Duration::from_secs(1),
++                                Self::connect_bypassed_with_opts_inner(
++                                    context.clone(), Address::SocketAddress(candidate), opts,
++                                ),
++                            ).await {
++                                Ok(Ok(stream)) => return Ok(stream),
++                                Ok(Err(error)) => last_error = error,
++                                Err(_) => last_error = io::Error::new(io::ErrorKind::TimedOut, "Direct candidate timed out"),
++                            }
++                        }
++                        Err(last_error)
++                    }).await.unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "Direct dial budget exhausted")));
++                    context.observe_direct_dial(&addr, &result, dial_started.elapsed());
++                    return result;
++                }
++                let result = Self::connect_bypassed_with_opts_inner(context.clone(), addr.clone(), opts).await;
++                // The ordinary domain connector includes DNS resolution; a failure
++                // cannot reliably be attributed to TCP. Only numeric dials are labeled.
++                if matches!(&addr, Address::SocketAddress(..)) {
++                    context.observe_direct_dial(&addr, &result, started.elapsed());
++                }
++                return result;
++            }
+             Self::connect_bypassed_with_opts_inner(context, addr, opts).await
+         } else {
+             trace!("Proxying target address {addr}");
+diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crates/shadowsocks-service/src/local/net/udp/association.rs
+index c070145c2a461aac65220af6d022b736d3c69e4b..bc0ea885e6694147d265c862708eb481e62daebb 100644
+--- a/crates/shadowsocks-service/src/local/net/udp/association.rs
++++ b/crates/shadowsocks-service/src/local/net/udp/association.rs
+@@ -309,6 +309,8 @@ where
+     client_packet_id: u64,
+     server_session: Option<ServerSessionContext>,
+     server_session_expire_duration: Duration,
++    #[cfg(feature = "local-routing-extension")]
++    route_pins: Option<std::collections::HashMap<Address, bool>>,
+ }
+ 
+ impl<W> Drop for UdpAssociationContext<W>
+@@ -352,6 +354,8 @@ where
+         // being OOM.
+         let (sender, receiver) = mpsc::channel(UDP_ASSOCIATION_SEND_CHANNEL_SIZE);
+ 
++        #[cfg(feature = "local-routing-extension")]
++        let route_pins = context.single_source_dns().then(std::collections::HashMap::new);
+         let mut assoc = Self {
+             context,
+             peer_addr,
+@@ -368,6 +372,8 @@ where
+             client_packet_id: 0,
+             server_session: None,
+             server_session_expire_duration,
++            #[cfg(feature = "local-routing-extension")]
++            route_pins,
+         };
+         let handle = tokio::spawn(async move { assoc.dispatch_packet(receiver).await });
+ 
+@@ -514,6 +520,25 @@ where
+ 
+     async fn dispatch_received_packet(&mut self, target_addr: &Address, data: &[u8]) {
+         // Check if target should be bypassed. If so, send packets directly.
++        #[cfg(feature = "local-routing-extension")]
++        let bypassed = if let Some(pins) = &mut self.route_pins {
++            if let Some(&route) = pins.get(target_addr) {
++                route
++            } else {
++                // Never evict a live pin and silently change an existing flow's egress.
++                if pins.len() >= 256 {
++                    debug!("udp association route pin capacity reached");
++                    return;
++                }
++                let route = self.balancer.is_empty()
++                    || self.context.extension_decision(target_addr, false).await.is_direct();
++                pins.insert(target_addr.clone(), route);
++                route
++            }
++        } else {
++            self.balancer.is_empty() || self.context.check_target_bypassed(target_addr).await
++        };
++        #[cfg(not(feature = "local-routing-extension"))]
+         let bypassed = self.balancer.is_empty() || self.context.check_target_bypassed(target_addr).await;
+ 
+         trace!(
+diff --git a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs b/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
+index 61a18751636f5731285025328cda58b3dccd97f0..48d1341125fb6c17af9682b11e156019e06eb3ed 100644
+--- a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
++++ b/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
+@@ -233,6 +233,8 @@ impl Socks5TcpHandler {
+             return Ok(());
+         }
+ 
++        #[cfg(feature = "local-routing-extension")]
++        let observer = self.context.adaptive_router();
+         let mut server_opt = None;
+         let remote_result = if self.balancer.is_empty() {
+             AutoProxyClientStream::connect_bypassed(self.context.clone(), &target_addr).await
+@@ -277,6 +279,21 @@ impl Socks5TcpHandler {
+             }
+         };
+ 
++        #[cfg(feature = "local-routing-extension")]
++        if let Some(observer) = observer {
++            use crate::local::net::AutoProxyIo;
++            let direct = remote.is_bypassed();
++            let mut stream = crate::local::adaptive::ObservedStream::new(
++                stream, observer, target_addr.clone(), direct,
++            );
++            return match server_opt {
++                Some(server) => {
++                    let svr_cfg = server.server_config();
++                    establish_tcp_tunnel(svr_cfg, &mut stream, &mut remote, peer_addr, &target_addr).await
++                }
++                None => establish_tcp_tunnel_bypassed(&mut stream, &mut remote, peer_addr, &target_addr).await,
++            };
++        }
+         match server_opt {
+             Some(server) => {
+                 let svr_cfg = server.server_config();
+diff --git a/crates/shadowsocks-service/src/local/tun/mod.rs b/crates/shadowsocks-service/src/local/tun/mod.rs
+index 8618c65d9612fb65878a6011e1ce981c4c1407da..1bafc58372f522e9a2f12d3b9bbea97ddea3c9e7 100644
+--- a/crates/shadowsocks-service/src/local/tun/mod.rs
++++ b/crates/shadowsocks-service/src/local/tun/mod.rs
+@@ -383,7 +383,8 @@ impl Tun {
+             }
+             IpProtocol::Icmp | IpProtocol::Icmpv6 => {
+                 // ICMP is handled by TCP's Interface.
+-                // smoltcp's interface will always send replies to EchoRequest
++                // smoltcp's interface will send replies to EchoRequest,
++                // which requires the "auto-icmp-echo-reply" feature of smoltcp.
+                 self.tcp.drive_interface_state(frame).await;
+             }
+             _ => {
+diff --git a/crates/shadowsocks-service/src/net/outbound/stream.rs b/crates/shadowsocks-service/src/net/outbound/stream.rs
+index 20d25a6577b936e1c4f774bcea154242f5d4731d..57099e55bb43a69c608b03c85fbd53d53ff240f4 100644
+--- a/crates/shadowsocks-service/src/net/outbound/stream.rs
++++ b/crates/shadowsocks-service/src/net/outbound/stream.rs
+@@ -91,10 +91,10 @@ impl OutboundProxyStream {
+     pub fn try_into_tcp(self) -> Result<TcpStream, Self> {
+         match self.inner {
+             OutboundProxyStreamInner::Bypassed(s) => Ok(s),
+-            other => Err(Self {
+-                local_addr: self.local_addr,
+-                inner: other,
+-            }),
++            #[cfg(any(feature = "local-http-native-tls", feature = "local-http-rustls"))]
++            OutboundProxyStreamInner::Https(_) => Err(self),
++            #[cfg(feature = "local-http")]
++            OutboundProxyStreamInner::Http(_) => Err(self),
+         }
+     }
+ 
+diff --git a/crates/shadowsocks-service/src/server/tcprelay.rs b/crates/shadowsocks-service/src/server/tcprelay.rs
+index ee542530bc1beca9d60ad8aa91412900e4c305ac..fbb29fbeb6422547c2bc9e7463bb288e69d99f0f 100644
+--- a/crates/shadowsocks-service/src/server/tcprelay.rs
++++ b/crates/shadowsocks-service/src/server/tcprelay.rs
+@@ -40,6 +40,8 @@ impl<'a> TcpDialer for ServerTcpDialer<'a> {
+ }
+ 
+ /// Unified outbound stream: either direct or through the outbound proxy chain.
++// Not boxed: one instance per connection, boxing would add an allocation on the hot path
++#[allow(clippy::large_enum_variant)]
+ enum RemoteStream {
+     Direct(OutboundTcpStream),
+     Proxied(OutboundProxyStream),
+diff --git a/crates/shadowsocks/src/dns_resolver/hickory_dns_resolver.rs b/crates/shadowsocks/src/dns_resolver/hickory_dns_resolver.rs
+index be7a04fe31b76c07f4117e132da6944b83f813d4..2f8852e466fcc3dee0dfa8a3f94297811a8ce5ba 100644
+--- a/crates/shadowsocks/src/dns_resolver/hickory_dns_resolver.rs
++++ b/crates/shadowsocks/src/dns_resolver/hickory_dns_resolver.rs
+@@ -161,7 +161,7 @@ pub async fn create_resolver(
+                 Ok(resolver) => Ok(resolver),
+                 Err(err) => {
+                     error!("initialize DNS resolver with config failed, error: {}", err);
+-                    Err(io::Error::new(io::ErrorKind::Other, err))
++                    Err(io::Error::other(err))
+                 }
+             }
+         }
+@@ -186,13 +186,13 @@ pub async fn create_resolver(
+                         Ok(resolver) => Ok(resolver),
+                         Err(err) => {
+                             error!("initialize DNS resolver with config failed, error: {}", err);
+-                            Err(io::Error::new(io::ErrorKind::Other, err))
++                            Err(io::Error::other(err))
+                         }
+                     }
+                 }
+                 Err(err) => {
+                     error!("initialize DNS resolver with system-config failed, error: {}", err);
+-                    Err(io::Error::new(io::ErrorKind::Other, err))
++                    Err(io::Error::other(err))
+                 }
+             }
+         }
+diff --git a/crates/shadowsocks/src/plugin/mod.rs b/crates/shadowsocks/src/plugin/mod.rs
+index 065f9b5f35b89d69e4533c8355e6e73d129ca1a1..3041e6fc4b1fbb61fffded467b548d65d15760f5 100644
+--- a/crates/shadowsocks/src/plugin/mod.rs
++++ b/crates/shadowsocks/src/plugin/mod.rs
+@@ -27,6 +27,8 @@ use crate::config::{Mode, ServerAddr};
+ mod obfs_proxy;
+ mod ss_plugin;
+ 
++const PLUGIN_START_CHECK_INTERVAL: Duration = Duration::from_millis(20);
++
+ /// Config for plugin
+ #[derive(Debug, Clone)]
+ pub struct PluginConfig {
+@@ -147,14 +149,21 @@ impl Plugin {
+             let remain_time = timeout - elapsed_time;
+ 
+             match time::timeout(remain_time, TcpStream::connect(self.local_addr)).await {
+-                Ok(Ok(..)) => {
+-                    return true;
++                Ok(Ok(stream)) => {
++                    // The plugin listens on a port in the ephemeral range. If it is not listening yet,
++                    // connect() may pick the same port as source and connect to itself (TCP simultaneous open).
++                    if stream.local_addr().ok() != Some(self.local_addr) {
++                        return true;
++                    }
+                 }
+                 Ok(Err(..)) => {}
+                 Err(..) => {
+                     return false;
+                 }
+             }
++
++            // Don't spin on connect(), each attempt allocates an ephemeral port
++            time::sleep(PLUGIN_START_CHECK_INTERVAL).await;
+         }
+     }
+ 
+diff --git a/crates/shadowsocks/src/relay/mod.rs b/crates/shadowsocks/src/relay/mod.rs
+index 49d40adacbab767da652f825e1e7b0811fdd184a..66b65d101b465f6a49e1611b0f3a350d8be11567 100644
+--- a/crates/shadowsocks/src/relay/mod.rs
++++ b/crates/shadowsocks/src/relay/mod.rs
+@@ -11,6 +11,10 @@ pub mod udprelay;
+ const AEAD2022_MAX_PADDING_SIZE: usize = 900;
+ 
+ /// Get a properly AEAD 2022 padding size according to payload's length
++///
++/// SIP022: In a request header, either initial payload or padding MUST be present.
++/// When making a request header, if payload is not available, add non-zero random length padding.
++/// https://shadowsocks.org/doc/sip022.html
+ #[cfg(feature = "aead-cipher-2022")]
+ fn get_aead_2022_padding_size(payload: &[u8]) -> usize {
+     use std::cell::RefCell;
+@@ -22,8 +26,32 @@ fn get_aead_2022_padding_size(payload: &[u8]) -> usize {
+     }
+ 
+     if payload.is_empty() {
+-        PADDING_RNG.with(|rng| rng.borrow_mut().random_range::<usize, _>(0..=AEAD2022_MAX_PADDING_SIZE))
++        // A padding size of 0 with an empty payload would be rejected by servers
++        // (and is a violation of the AEAD-2022 spec), so the range starts from 1.
++        PADDING_RNG.with(|rng| rng.borrow_mut().random_range::<usize, _>(1..=AEAD2022_MAX_PADDING_SIZE))
+     } else {
+         0
+     }
+ }
++
++#[cfg(feature = "aead-cipher-2022")]
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn test_get_aead_2022_padding_size() {
++        // Non-empty payload needs no padding
++        assert_eq!(get_aead_2022_padding_size(b"payload"), 0);
++
++        // Empty payload MUST take a non-zero random padding size
++        // https://github.com/shadowsocks/shadowsocks-rust/issues/2184
++        for _ in 0..10000 {
++            let padding_size = get_aead_2022_padding_size(b"");
++            assert!(
++                (1..=AEAD2022_MAX_PADDING_SIZE).contains(&padding_size),
++                "padding size {padding_size} should be within 1..={AEAD2022_MAX_PADDING_SIZE}"
++            );
++        }
++    }
++}
+diff --git a/crates/shadowsocks/src/relay/tcprelay/aead.rs b/crates/shadowsocks/src/relay/tcprelay/aead.rs
+index 271804cfbaa7879b21a284efedb67bd31dd27b46..3784b0c0928165b73d291023ab5426aecf42895f 100644
+--- a/crates/shadowsocks/src/relay/tcprelay/aead.rs
++++ b/crates/shadowsocks/src/relay/tcprelay/aead.rs
+@@ -326,7 +326,12 @@ impl DecryptedReader {
+ #[derive(Debug)]
+ enum EncryptWriteState {
+     AssemblePacket,
+-    Writing { pos: usize },
++    /// `plain_len` records the length of the plaintext buffer that was assembled into the
++    /// pending ciphertext frame. It must be reported back to the caller when the frame is
++    /// fully sent, because the caller is allowed to retry `poll_write_encrypted` with a
++    /// longer buffer after `Poll::Pending` (e.g. tokio's `copy` appending freshly read data).
++    /// Only the bytes counted by `plain_len` were actually consumed.
++    Writing { pos: usize, plain_len: usize },
+ }
+ 
+ /// Writer wrapper that will encrypt data automatically
+@@ -397,9 +402,12 @@ impl EncryptedWriter {
+                     unsafe { self.buffer.advance_mut(self.cipher.tag_len()) };
+ 
+                     // Step 3. Write all
+-                    self.state = EncryptWriteState::Writing { pos: 0 };
++                    self.state = EncryptWriteState::Writing {
++                        pos: 0,
++                        plain_len: buf.len(),
++                    };
+                 }
+-                EncryptWriteState::Writing { ref mut pos } => {
++                EncryptWriteState::Writing { ref mut pos, plain_len } => {
+                     while *pos < self.buffer.len() {
+                         let n = ready!(Pin::new(&mut *stream).poll_write(cx, &self.buffer[*pos..]))?;
+                         if n == 0 {
+@@ -412,9 +420,140 @@ impl EncryptedWriter {
+                     self.state = EncryptWriteState::AssemblePacket;
+                     self.buffer.clear();
+ 
+-                    return Ok(buf.len()).into();
++                    // Only the plaintext bytes that were assembled into this frame have been sent.
++                    // The caller may retry with a longer buffer after `Poll::Pending`, and those
++                    // extra bytes have NOT been encrypted into this frame yet.
++                    return Ok(plain_len).into();
+                 }
+             }
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::{
++        io,
++        pin::Pin,
++        task::{Context as TaskContext, Poll as TaskPoll, Waker},
++    };
++
++    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
++
++    use super::*;
++
++    /// An `AsyncWrite` sink that can be blocked to simulate backpressure,
++    /// replayable as an `AsyncRead` source for verifying the round-trip.
++    struct TestStream {
++        blocked: bool,
++        bytes: Vec<u8>,
++        read_pos: usize,
++    }
++
++    impl AsyncWrite for TestStream {
++        fn poll_write(
++            mut self: Pin<&mut Self>,
++            _cx: &mut TaskContext<'_>,
++            data: &[u8],
++        ) -> TaskPoll<io::Result<usize>> {
++            if self.blocked {
++                return TaskPoll::Pending;
++            }
++            self.bytes.extend_from_slice(data);
++            TaskPoll::Ready(Ok(data.len()))
++        }
++
++        fn poll_flush(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> TaskPoll<io::Result<()>> {
++            TaskPoll::Ready(Ok(()))
++        }
++
++        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> TaskPoll<io::Result<()>> {
++            TaskPoll::Ready(Ok(()))
++        }
++    }
++
++    impl AsyncRead for TestStream {
++        fn poll_read(
++            mut self: Pin<&mut Self>,
++            _cx: &mut TaskContext<'_>,
++            buf: &mut ReadBuf<'_>,
++        ) -> TaskPoll<io::Result<()>> {
++            if self.read_pos < self.bytes.len() {
++                let remaining = &self.bytes[self.read_pos..];
++                let n = remaining.len().min(buf.remaining());
++                buf.put_slice(&remaining[..n]);
++                self.read_pos += n;
++            }
++            TaskPoll::Ready(Ok(()))
++        }
++    }
++
++    // Regression test for https://github.com/shadowsocks/shadowsocks-rust/issues/2175
++    //
++    // The writer must report the plaintext length that was actually encrypted into the
++    // pending frame, instead of the length of the buffer passed on the retried call.
++    // Otherwise, bytes appended by the caller while the writer was `Poll::Pending`
++    // (as tokio's `copy` does) would be silently dropped.
++    #[test]
++    fn test_retry_after_pending_with_longer_buffer() {
++        let context = Context::new_shared(crate::config::ServerType::Server);
++
++        let key = [0x42u8; 16];
++        let nonce = [0x24u8; 16];
++        let method = CipherKind::AES_128_GCM;
++
++        let mut writer = EncryptedWriter::new(method, &key, &nonce);
++
++        let mut stream = TestStream {
++            blocked: true,
++            bytes: Vec::new(),
++            read_pos: 0,
++        };
++
++        let mut cx = TaskContext::from_waker(Waker::noop());
++
++        // 1st attempt: the underlying stream is blocked, so the writer must return Pending.
++        assert!(
++            writer
++                .poll_write_encrypted(&mut cx, &mut stream, b"a")
++                .is_pending()
++        );
++
++        // The underlying stream becomes writable.
++        stream.blocked = false;
++
++        // 2nd attempt: the caller retries with a longer buffer, like tokio's
++        // `copy`/`copy_bidirectional` appending freshly read data while waiting.
++        // Only "a" was encrypted into the pending frame, so only 1 byte may be reported.
++        match writer.poll_write_encrypted(&mut cx, &mut stream, b"ab") {
++            TaskPoll::Ready(Ok(n)) => assert_eq!(n, 1),
++            v => panic!("unexpected result: {v:?}"),
++        }
++
++        // The caller advances by the reported length and submits the remaining bytes.
++        match writer.poll_write_encrypted(&mut cx, &mut stream, b"b") {
++            TaskPoll::Ready(Ok(n)) => assert_eq!(n, 1),
++            v => panic!("unexpected result: {v:?}"),
++        }
++
++        // Round-trip: everything reported as written must decrypt back to the original bytes.
++        let mut reader = DecryptedReader::new(method, &key);
++        let mut output = Vec::new();
++        loop {
++            let mut buffer = [0u8; 16];
++            let mut read_buf = ReadBuf::new(&mut buffer);
++            match reader.poll_read_decrypted(&mut cx, &context, &mut stream, &mut read_buf) {
++                TaskPoll::Ready(Ok(())) => {
++                    if read_buf.filled().is_empty() {
++                        // EOF
++                        break;
++                    }
++                    output.extend_from_slice(read_buf.filled());
++                }
++                v => panic!("unexpected read result: {v:?}"),
++            }
++        }
++
++        assert_eq!(output, b"ab");
++    }
++}
+diff --git a/crates/shadowsocks/src/relay/tcprelay/aead_2022.rs b/crates/shadowsocks/src/relay/tcprelay/aead_2022.rs
+index c4a264deb4c18e70313e0aaa882c6d24bc33db29..9a1ce15213f432c191b7eb5acc6409a04a947c9d 100644
+--- a/crates/shadowsocks/src/relay/tcprelay/aead_2022.rs
++++ b/crates/shadowsocks/src/relay/tcprelay/aead_2022.rs
+@@ -521,7 +521,12 @@ impl DecryptedReader {
+ enum EncryptWriteState {
+     AssembleHeader,
+     AssemblePacket,
+-    Writing { pos: usize },
++    /// `plain_len` records the length of the plaintext buffer that was assembled into the
++    /// pending ciphertext frame. It must be reported back to the caller when the frame is
++    /// fully sent, because the caller is allowed to retry `poll_write_encrypted` with a
++    /// longer buffer after `Poll::Pending` (e.g. tokio's `copy` appending freshly read data).
++    /// Only the bytes counted by `plain_len` were actually consumed.
++    Writing { pos: usize, plain_len: usize },
+ }
+ 
+ /// Writer wrapper that will encrypt data automatically
+@@ -695,7 +700,10 @@ impl EncryptedWriter {
+                     unsafe { self.buffer.advance_mut(self.cipher.tag_len()) };
+ 
+                     // Step 3. Write all
+-                    self.state = EncryptWriteState::Writing { pos: 0 };
++                    self.state = EncryptWriteState::Writing {
++                        pos: 0,
++                        plain_len: buf.len(),
++                    };
+                 }
+ 
+                 EncryptWriteState::AssemblePacket => {
+@@ -722,9 +730,12 @@ impl EncryptedWriter {
+                     unsafe { self.buffer.advance_mut(self.cipher.tag_len()) };
+ 
+                     // Step 3. Write all
+-                    self.state = EncryptWriteState::Writing { pos: 0 };
++                    self.state = EncryptWriteState::Writing {
++                        pos: 0,
++                        plain_len: buf.len(),
++                    };
+                 }
+-                EncryptWriteState::Writing { ref mut pos } => {
++                EncryptWriteState::Writing { ref mut pos, plain_len } => {
+                     while *pos < self.buffer.len() {
+                         let n = ready!(Pin::new(&mut *stream).poll_write(cx, &self.buffer[*pos..]))?;
+                         if n == 0 {
+@@ -737,9 +748,141 @@ impl EncryptedWriter {
+                     self.state = EncryptWriteState::AssemblePacket;
+                     self.buffer.clear();
+ 
+-                    return Ok(buf.len()).into();
++                    // Only the plaintext bytes that were assembled into this frame have been sent.
++                    // The caller may retry with a longer buffer after `Poll::Pending`, and those
++                    // extra bytes have NOT been encrypted into this frame yet.
++                    return Ok(plain_len).into();
+                 }
+             }
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::{
++        io,
++        pin::Pin,
++        task::{Context as TaskContext, Poll as TaskPoll, Waker},
++    };
++
++    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
++
++    use super::*;
++    use crate::config::ServerType;
++
++    /// An `AsyncWrite` sink that can be blocked to simulate backpressure,
++    /// replayable as an `AsyncRead` source for verifying the round-trip.
++    struct TestStream {
++        blocked: bool,
++        bytes: Vec<u8>,
++        read_pos: usize,
++    }
++
++    impl AsyncWrite for TestStream {
++        fn poll_write(
++            mut self: Pin<&mut Self>,
++            _cx: &mut TaskContext<'_>,
++            data: &[u8],
++        ) -> TaskPoll<io::Result<usize>> {
++            if self.blocked {
++                return TaskPoll::Pending;
++            }
++            self.bytes.extend_from_slice(data);
++            TaskPoll::Ready(Ok(data.len()))
++        }
++
++        fn poll_flush(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> TaskPoll<io::Result<()>> {
++            TaskPoll::Ready(Ok(()))
++        }
++
++        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> TaskPoll<io::Result<()>> {
++            TaskPoll::Ready(Ok(()))
++        }
++    }
++
++    impl AsyncRead for TestStream {
++        fn poll_read(
++            mut self: Pin<&mut Self>,
++            _cx: &mut TaskContext<'_>,
++            buf: &mut ReadBuf<'_>,
++        ) -> TaskPoll<io::Result<()>> {
++            if self.read_pos < self.bytes.len() {
++                let remaining = &self.bytes[self.read_pos..];
++                let n = remaining.len().min(buf.remaining());
++                buf.put_slice(&remaining[..n]);
++                self.read_pos += n;
++            }
++            TaskPoll::Ready(Ok(()))
++        }
++    }
++
++    // Regression test for https://github.com/shadowsocks/shadowsocks-rust/issues/2175
++    //
++    // The writer must report the plaintext length that was actually encrypted into the
++    // pending frame, instead of the length of the buffer passed on the retried call.
++    // Otherwise, bytes appended by the caller while the writer was `Poll::Pending`
++    // (as tokio's `copy` does) would be silently dropped.
++    #[test]
++    fn test_retry_after_pending_with_longer_buffer() {
++        let context = Context::new_shared(ServerType::Server);
++
++        let key = [0x42u8; 16];
++        let nonce = [0x24u8; 16];
++        let method = CipherKind::AEAD2022_BLAKE3_AES_128_GCM;
++
++        let mut writer = EncryptedWriter::new(StreamType::Client, method, &key, &nonce);
++
++        let mut stream = TestStream {
++            blocked: true,
++            bytes: Vec::new(),
++            read_pos: 0,
++        };
++
++        let mut cx = TaskContext::from_waker(Waker::noop());
++
++        // 1st attempt: the underlying stream is blocked, so the writer must return Pending.
++        assert!(
++            writer
++                .poll_write_encrypted(&mut cx, &mut stream, b"a")
++                .is_pending()
++        );
++
++        // The underlying stream becomes writable.
++        stream.blocked = false;
++
++        // 2nd attempt: the caller retries with a longer buffer, like tokio's
++        // `copy`/`copy_bidirectional` appending freshly read data while waiting.
++        // Only "a" was encrypted into the pending frame, so only 1 byte may be reported.
++        match writer.poll_write_encrypted(&mut cx, &mut stream, b"ab") {
++            TaskPoll::Ready(Ok(n)) => assert_eq!(n, 1),
++            v => panic!("unexpected result: {v:?}"),
++        }
++
++        // The caller advances by the reported length and submits the remaining bytes.
++        match writer.poll_write_encrypted(&mut cx, &mut stream, b"b") {
++            TaskPoll::Ready(Ok(n)) => assert_eq!(n, 1),
++            v => panic!("unexpected result: {v:?}"),
++        }
++
++        // Round-trip: everything reported as written must decrypt back to the original bytes.
++        let mut reader = DecryptedReader::new(StreamType::Server, method, &key);
++        let mut output = Vec::new();
++        loop {
++            let mut buffer = [0u8; 16];
++            let mut read_buf = ReadBuf::new(&mut buffer);
++            match reader.poll_read_decrypted(&mut cx, &context, &mut stream, &mut read_buf) {
++                TaskPoll::Ready(Ok(())) => {
++                    if read_buf.filled().is_empty() {
++                        // EOF
++                        break;
++                    }
++                    output.extend_from_slice(read_buf.filled());
++                }
++                v => panic!("unexpected read result: {v:?}"),
++            }
++        }
++
++        assert_eq!(output, b"ab");
++    }
++}
+diff --git a/crates/shadowsocks/src/relay/tcprelay/stream.rs b/crates/shadowsocks/src/relay/tcprelay/stream.rs
+index 58bc7e2b7aec3810408cb7f6084ddedcd43c18d6..0c5e25b64423470e11c8173870fa48e49db349fa 100644
+--- a/crates/shadowsocks/src/relay/tcprelay/stream.rs
++++ b/crates/shadowsocks/src/relay/tcprelay/stream.rs
+@@ -196,7 +196,12 @@ impl DecryptedReader {
+ 
+ enum EncryptWriteState {
+     AssemblePacket,
+-    Writing { pos: usize },
++    /// `plain_len` records the length of the plaintext buffer that was assembled into the
++    /// pending ciphertext buffer. It must be reported back to the caller when the buffer is
++    /// fully sent, because the caller is allowed to retry `poll_write_encrypted` with a
++    /// longer buffer after `Poll::Pending` (e.g. tokio's `copy` appending freshly read data).
++    /// Only the bytes counted by `plain_len` were actually consumed.
++    Writing { pos: usize, plain_len: usize },
+ }
+ 
+ /// Writer wrapper that will encrypt data automatically
+@@ -243,9 +248,12 @@ impl EncryptedWriter {
+                     let n = self.buffer.len();
+                     self.buffer.put_slice(buf);
+                     self.cipher.encrypt_packet(&mut self.buffer[n..]);
+-                    self.state = EncryptWriteState::Writing { pos: 0 };
++                    self.state = EncryptWriteState::Writing {
++                        pos: 0,
++                        plain_len: buf.len(),
++                    };
+                 }
+-                EncryptWriteState::Writing { ref mut pos } => {
++                EncryptWriteState::Writing { ref mut pos, plain_len } => {
+                     while *pos < self.buffer.len() {
+                         let n = ready!(Pin::new(&mut *stream).poll_write(cx, &self.buffer[*pos..]))?;
+                         if n == 0 {
+@@ -258,9 +266,140 @@ impl EncryptedWriter {
+                     self.state = EncryptWriteState::AssemblePacket;
+                     self.buffer.clear();
+ 
+-                    return Ok(buf.len()).into();
++                    // Only the plaintext bytes that were assembled into this buffer have been sent.
++                    // The caller may retry with a longer buffer after `Poll::Pending`, and those
++                    // extra bytes have NOT been encrypted into this buffer yet.
++                    return Ok(plain_len).into();
+                 }
+             }
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::{
++        io,
++        pin::Pin,
++        task::{Context as TaskContext, Poll as TaskPoll, Waker},
++    };
++
++    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
++
++    use super::*;
++
++    /// An `AsyncWrite` sink that can be blocked to simulate backpressure,
++    /// replayable as an `AsyncRead` source for verifying the round-trip.
++    struct TestStream {
++        blocked: bool,
++        bytes: Vec<u8>,
++        read_pos: usize,
++    }
++
++    impl AsyncWrite for TestStream {
++        fn poll_write(
++            mut self: Pin<&mut Self>,
++            _cx: &mut TaskContext<'_>,
++            data: &[u8],
++        ) -> TaskPoll<io::Result<usize>> {
++            if self.blocked {
++                return TaskPoll::Pending;
++            }
++            self.bytes.extend_from_slice(data);
++            TaskPoll::Ready(Ok(data.len()))
++        }
++
++        fn poll_flush(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> TaskPoll<io::Result<()>> {
++            TaskPoll::Ready(Ok(()))
++        }
++
++        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> TaskPoll<io::Result<()>> {
++            TaskPoll::Ready(Ok(()))
++        }
++    }
++
++    impl AsyncRead for TestStream {
++        fn poll_read(
++            mut self: Pin<&mut Self>,
++            _cx: &mut TaskContext<'_>,
++            buf: &mut ReadBuf<'_>,
++        ) -> TaskPoll<io::Result<()>> {
++            if self.read_pos < self.bytes.len() {
++                let remaining = &self.bytes[self.read_pos..];
++                let n = remaining.len().min(buf.remaining());
++                buf.put_slice(&remaining[..n]);
++                self.read_pos += n;
++            }
++            TaskPoll::Ready(Ok(()))
++        }
++    }
++
++    // Regression test for https://github.com/shadowsocks/shadowsocks-rust/issues/2175
++    //
++    // The writer must report the plaintext length that was actually encrypted into the
++    // pending buffer, instead of the length of the buffer passed on the retried call.
++    // Otherwise, bytes appended by the caller while the writer was `Poll::Pending`
++    // (as tokio's `copy` does) would be silently dropped.
++    #[test]
++    fn test_retry_after_pending_with_longer_buffer() {
++        let context = Context::new_shared(crate::config::ServerType::Server);
++
++        let key = [0x42u8; 16];
++        let nonce = [0x24u8; 16];
++        let method = CipherKind::AES_128_CFB128;
++
++        let mut writer = EncryptedWriter::new(method, &key, &nonce);
++
++        let mut stream = TestStream {
++            blocked: true,
++            bytes: Vec::new(),
++            read_pos: 0,
++        };
++
++        let mut cx = TaskContext::from_waker(Waker::noop());
++
++        // 1st attempt: the underlying stream is blocked, so the writer must return Pending.
++        assert!(
++            writer
++                .poll_write_encrypted(&mut cx, &mut stream, b"a")
++                .is_pending()
++        );
++
++        // The underlying stream becomes writable.
++        stream.blocked = false;
++
++        // 2nd attempt: the caller retries with a longer buffer, like tokio's
++        // `copy`/`copy_bidirectional` appending freshly read data while waiting.
++        // Only "a" was encrypted into the pending buffer, so only 1 byte may be reported.
++        match writer.poll_write_encrypted(&mut cx, &mut stream, b"ab") {
++            TaskPoll::Ready(Ok(n)) => assert_eq!(n, 1),
++            v => panic!("unexpected result: {v:?}"),
++        }
++
++        // The caller advances by the reported length and submits the remaining bytes.
++        match writer.poll_write_encrypted(&mut cx, &mut stream, b"b") {
++            TaskPoll::Ready(Ok(n)) => assert_eq!(n, 1),
++            v => panic!("unexpected result: {v:?}"),
++        }
++
++        // Round-trip: everything reported as written must decrypt back to the original bytes.
++        let mut reader = DecryptedReader::new(method, &key);
++        let mut output = Vec::new();
++        loop {
++            let mut buffer = [0u8; 16];
++            let mut read_buf = ReadBuf::new(&mut buffer);
++            match reader.poll_read_decrypted(&mut cx, &context, &mut stream, &mut read_buf) {
++                TaskPoll::Ready(Ok(())) => {
++                    if read_buf.filled().is_empty() {
++                        // EOF
++                        break;
++                    }
++                    output.extend_from_slice(read_buf.filled());
++                }
++                v => panic!("unexpected read result: {v:?}"),
++            }
++        }
++
++        assert_eq!(output, b"ab");
++    }
++}
+diff --git a/crates/shadowsocks/src/relay/tcprelay/utils.rs b/crates/shadowsocks/src/relay/tcprelay/utils.rs
+index ce964dbf3d56191810fb706114d721b64ab7a739..35c80a43428c0822e71e0a437c0bc2d1728edb05 100644
+--- a/crates/shadowsocks/src/relay/tcprelay/utils.rs
++++ b/crates/shadowsocks/src/relay/tcprelay/utils.rs
+@@ -9,12 +9,16 @@ use std::{
+     io,
+     pin::Pin,
+     task::{Context, Poll},
++    time::Duration,
+ };
+ 
+ use futures::ready;
+ use log::{debug, trace};
+ use pin_project::pin_project;
+-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
++use tokio::{
++    io::{AsyncRead, AsyncWrite, ReadBuf},
++    time::{self, Instant, Sleep},
++};
+ 
+ use crate::crypto::{CipherCategory, CipherKind};
+ 
+@@ -171,13 +175,28 @@ pub fn alloc_plain_read_buffer(method: CipherKind) -> Box<[u8]> {
+     vec![0u8; plain_read_buffer_size(method)].into_boxed_slice()
+ }
+ 
++/// Maximum idle time of the remaining direction after the other direction has been shut down
++///
++/// Some peers (for example, SIP003 plugins) never close their side of a half-closed connection.
++/// Without this limit, the socket would stay in `FIN_WAIT_2` forever and hold a local port.
++pub const HALF_CLOSE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
++
+ #[derive(Debug)]
+ enum TransferState {
+     Running(CopyBuffer),
+     ShuttingDown(u64),
+     Done(u64),
+ }
+ 
++impl TransferState {
++    fn transferred(&self) -> u64 {
++        match *self {
++            Self::Running(ref buf) => buf.amt,
++            Self::ShuttingDown(count) | Self::Done(count) => count,
++        }
++    }
++}
++
+ #[pin_project(project = CopyBidirectionalProj)]
+ struct CopyBidirectional<'a, A: ?Sized, B: ?Sized> {
+     #[pin]
+@@ -186,6 +205,23 @@ struct CopyBidirectional<'a, A: ?Sized, B: ?Sized> {
+     b: &'a mut B,
+     a_to_b: TransferState,
+     b_to_a: TransferState,
++    half_close_timeout: Duration,
++    half_close_timer: Option<Pin<Box<Sleep>>>,
++    half_close_transferred: u64,
++}
++
++impl<'a, A: ?Sized, B: ?Sized> CopyBidirectional<'a, A, B> {
++    fn new(a: &'a mut A, b: &'a mut B, buffer_size: usize, half_close_timeout: Duration) -> Self {
++        Self {
++            a,
++            b,
++            a_to_b: TransferState::Running(CopyBuffer::new(buffer_size)),
++            b_to_a: TransferState::Running(CopyBuffer::new(buffer_size)),
++            half_close_timeout,
++            half_close_timer: None,
++            half_close_transferred: 0,
++        }
++    }
+ }
+ 
+ fn transfer_one_direction<A, B>(
+@@ -226,17 +262,45 @@ where
+             mut b,
+             a_to_b,
+             b_to_a,
++            half_close_timeout,
++            half_close_timer,
++            half_close_transferred,
+         } = self.project();
+ 
+         let poll_a_to_b = transfer_one_direction(cx, a_to_b, a.as_mut(), b.as_mut())?;
+         let poll_b_to_a = transfer_one_direction(cx, b_to_a, b.as_mut(), a.as_mut())?;
+ 
+-        // It is not a problem if ready! returns early because transfer_one_direction for the
+-        // other direction will keep returning TransferState::Done(count) in future calls to poll
+-        let a_to_b = ready!(poll_a_to_b);
+-        let b_to_a = ready!(poll_b_to_a);
++        // transfer_one_direction for the finished direction will keep returning
++        // TransferState::Done(count) in future calls to poll
++        match (poll_a_to_b, poll_b_to_a) {
++            (Poll::Ready(a_to_b), Poll::Ready(b_to_a)) => return Poll::Ready(Ok((a_to_b, b_to_a))),
++            (Poll::Pending, Poll::Pending) => return Poll::Pending,
++            _ => {}
++        }
++
++        // One direction has been shut down, the other one is still running.
++        // Restart the idle timer whenever the remaining direction makes progress.
++        let transferred = a_to_b.transferred() + b_to_a.transferred();
++        let timer = match half_close_timer {
++            Some(timer) => {
++                if transferred != *half_close_transferred {
++                    timer.as_mut().reset(Instant::now() + *half_close_timeout);
++                    *half_close_transferred = transferred;
++                }
++                timer
++            }
++            None => {
++                *half_close_transferred = transferred;
++                half_close_timer.insert(Box::pin(time::sleep(*half_close_timeout)))
++            }
++        };
+ 
+-        Poll::Ready(Ok((a_to_b, b_to_a)))
++        ready!(timer.as_mut().poll(cx));
++
++        Poll::Ready(Err(io::Error::new(
++            io::ErrorKind::TimedOut,
++            "half-closed connection idle timeout",
++        )))
+     }
+ }
+ 
+@@ -282,6 +346,8 @@ where
+ /// the other direction will continue.
+ ///
+ /// The future will complete successfully once both directions of communication has been shut down.
++/// After one direction has been shut down, the future fails with [`io::ErrorKind::TimedOut`] if the
++/// other direction stays idle for [`HALF_CLOSE_IDLE_TIMEOUT`].
+ /// A direction is shut down when the reader reports EOF,
+ /// at which point [`shutdown()`] is called on the corresponding writer. When finished,
+ /// it will return a tuple of the number of bytes copied from encrypted to plain
+@@ -307,12 +373,12 @@ where
+     E: AsyncRead + AsyncWrite + Unpin + ?Sized,
+     P: AsyncRead + AsyncWrite + Unpin + ?Sized,
+ {
+-    CopyBidirectional {
+-        a: encrypted,
+-        b: plain,
+-        a_to_b: TransferState::Running(CopyBuffer::new(plain_read_buffer_size(method))),
+-        b_to_a: TransferState::Running(CopyBuffer::new(plain_read_buffer_size(method))),
+-    }
++    CopyBidirectional::new(
++        encrypted,
++        plain,
++        plain_read_buffer_size(method),
++        HALF_CLOSE_IDLE_TIMEOUT,
++    )
+     .await
+ }
+ 
+@@ -327,6 +393,8 @@ where
+ /// the other direction will continue.
+ ///
+ /// The future will complete successfully once both directions of communication has been shut down.
++/// After one direction has been shut down, the future fails with [`io::ErrorKind::TimedOut`] if the
++/// other direction stays idle for [`HALF_CLOSE_IDLE_TIMEOUT`].
+ /// A direction is shut down when the reader reports EOF,
+ /// at which point [`shutdown()`] is called on the corresponding writer. When finished,
+ /// it will return a tuple of the number of bytes copied from encrypted to plain
+@@ -348,11 +416,60 @@ where
+     A: AsyncRead + AsyncWrite + Unpin + ?Sized,
+     B: AsyncRead + AsyncWrite + Unpin + ?Sized,
+ {
+-    CopyBidirectional {
+-        a,
+-        b,
+-        a_to_b: TransferState::Running(CopyBuffer::new(8192)),
+-        b_to_a: TransferState::Running(CopyBuffer::new(8192)),
++    CopyBidirectional::new(a, b, 8192, HALF_CLOSE_IDLE_TIMEOUT).await
++}
++
++#[cfg(test)]
++mod test {
++    use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
++
++    use super::*;
++
++    const TEST_TIMEOUT: Duration = Duration::from_millis(200);
++
++    #[tokio::test]
++    async fn half_closed_idle_times_out() {
++        let (mut a, mut a_peer) = duplex(1024);
++        let (mut b, _b_peer) = duplex(1024);
++
++        // a's peer half-closes, b's peer never closes and never sends anything
++        a_peer.shutdown().await.unwrap();
++
++        let start = std::time::Instant::now();
++        let err = CopyBidirectional::new(&mut a, &mut b, 1024, TEST_TIMEOUT)
++            .await
++            .unwrap_err();
++        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
++        assert!(start.elapsed() >= TEST_TIMEOUT);
++    }
++
++    #[tokio::test]
++    async fn half_closed_active_keeps_running() {
++        let (mut a, mut a_peer) = duplex(1024);
++        let (mut b, mut b_peer) = duplex(1024);
++
++        a_peer.shutdown().await.unwrap();
++
++        let writer = async move {
++            // Keep sending for longer than the idle timeout, then close
++            for _ in 0..6 {
++                time::sleep(TEST_TIMEOUT / 2).await;
++                b_peer.write_all(b"x").await.unwrap();
++            }
++            b_peer.shutdown().await.unwrap();
++        };
++        let reader = async move {
++            let mut buf = Vec::new();
++            a_peer.read_to_end(&mut buf).await.unwrap();
++            buf.len()
++        };
++
++        let (res, _, received) = tokio::join!(
++            CopyBidirectional::new(&mut a, &mut b, 1024, TEST_TIMEOUT),
++            writer,
++            reader
++        );
++        assert_eq!(res.unwrap(), (0, 6));
++        assert_eq!(received, 6);
+     }
+-    .await
+ }
+diff --git a/crates/shadowsocks/tests/tcp.rs b/crates/shadowsocks/tests/tcp.rs
+index 4ae6e1c340508a969f503fde333482719a8e59ee..1a6c7325e699183f6bd44dbc887cc27ae50fea63 100644
+--- a/crates/shadowsocks/tests/tcp.rs
++++ b/crates/shadowsocks/tests/tcp.rs
+@@ -199,6 +199,45 @@ async fn tcp_tunnel_aead_2022_aes() {
+     .unwrap();
+ }
+ 
++// https://github.com/shadowsocks/shadowsocks-rust/issues/2184
++//
++// Clients that trigger the handshake with an empty write (server-first protocols) must not
++// generate a header with no payload and padding 0, which servers MUST reject according to
++// the AEAD-2022 spec (SIP022).
++#[cfg(feature = "aead-cipher-2022")]
++#[tokio::test]
++async fn tcp_aead_2022_handshake_with_empty_payload() {
++    let _ = env_logger::try_init();
++
++    const PASSWORD: &str = "3L69X4PF2eSL/JSLkoWnXg==";
++    let method = CipherKind::AEAD2022_BLAKE3_AES_128_GCM;
++
++    let target_addr = Address::from(("www.example.com".to_owned(), 80));
++
++    let svr_cfg = Arc::new(
++        ServerConfig::new("127.0.0.1:34001".parse::<SocketAddr>().unwrap(), PASSWORD, method).unwrap(),
++    );
++
++    let ctx_server = Context::new_shared(ServerType::Server);
++    let ctx_local = Context::new_shared(ServerType::Local);
++
++    for _ in 0..1000 {
++        let (client_side, server_side) = tokio::io::duplex(64 * 1024);
++
++        let mut server = ProxyServerStream::from_stream(ctx_server.clone(), server_side, method, svr_cfg.key());
++        let mut client =
++            ProxyClientStream::from_stream(ctx_local.clone(), client_side, &svr_cfg, target_addr.clone());
++
++        // NOTE: write_all(&[]) would be a no-op, so call write() directly
++        // to trigger the handshake with an empty first payload.
++        let n = client.write(&[]).await.unwrap();
++        assert_eq!(n, 0);
++
++        let addr = server.handshake().await.unwrap();
++        assert_eq!(addr, target_addr);
++    }
++}
++
+ #[cfg(feature = "aead-cipher-2022")]
+ #[tokio::test]
+ async fn tcp_tunnel_aead_2022_chacha20() {
+diff --git a/debian/shadowsocks-rust-local@.service b/debian/shadowsocks-rust-local@.service
+index ec609b92aeb3e8a37f99849d8f69dcbfb7664421..602d8ca2592eeda1406225b9168fa41eb8d37552 100644
+--- a/debian/shadowsocks-rust-local@.service
++++ b/debian/shadowsocks-rust-local@.service
+@@ -10,12 +10,12 @@ Documentation=https://github.com/shadowsocks/shadowsocks-rust
+ After=network.target
+ 
+ [Service]
+-Type=simple
+-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+-AmbientCapabilities=CAP_NET_BIND_SERVICE
++Type=exec
++CapabilityBoundingSet=CAP_NET_ADMIN
++AmbientCapabilities=CAP_NET_ADMIN
++NoNewPrivileges=yes
+ DynamicUser=yes
+ ExecStart=/usr/bin/ssservice local --log-without-time -c /etc/shadowsocks-rust/%i.json
+ 
+ [Install]
+ WantedBy=multi-user.target
+-
+diff --git a/debian/shadowsocks-rust-server@.service b/debian/shadowsocks-rust-server@.service
+index 73f59d561de2121c124ec75553b072f44cded001..9ac953b40638ed94eeaa6ac6daaf51203b036647 100644
+--- a/debian/shadowsocks-rust-server@.service
++++ b/debian/shadowsocks-rust-server@.service
+@@ -7,15 +7,16 @@
+ [Unit]
+ Description=Shadowsocks-rust Custom Server Service for %I
+ Documentation=https://github.com/shadowsocks/shadowsocks-rust
+-After=network.target
++After=network-online.target
++Wants=network-online.target
+ 
+ [Service]
+-Type=simple
++Type=exec
+ CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ AmbientCapabilities=CAP_NET_BIND_SERVICE
++NoNewPrivileges=yes
+ DynamicUser=yes
+ ExecStart=/usr/bin/ssservice server --log-without-time -c /etc/shadowsocks-rust/%i.json
+ 
+ [Install]
+ WantedBy=multi-user.target
+-
+diff --git a/debian/shadowsocks-rust.service b/debian/shadowsocks-rust.service
+index f4b807d43eb53a211abe83c52e6a8f06dd3c9d8d..d76bb85f75ee2ac20f12e29019ca92eb45415a72 100644
+--- a/debian/shadowsocks-rust.service
++++ b/debian/shadowsocks-rust.service
+@@ -6,15 +6,15 @@
+ [Unit]
+ Description=Shadowsocks-rust Default Server Service
+ Documentation=https://github.com/shadowsocks/shadowsocks-rust
+-After=network.target
++After=network-online.target
++Wants=network-online.target
+ 
+ [Service]
+-Type=simple
++Type=exec
+ EnvironmentFile=/etc/default/shadowsocks-rust
+ DynamicUser=yes
+ LimitNOFILE=32768
+ ExecStart=/usr/bin/ssservice server -c ${CONFFILE} ${DAEMON_ARGS}
+ 
+ [Install]
+ WantedBy=multi-user.target
+-
+diff --git a/src/service/local.rs b/src/service/local.rs
+index 507d9e9136811875271fea1b645a93511a0a53d1..9fc3508084f4512a6e2006e3a053c36b8c6b078f 100644
+--- a/src/service/local.rs
++++ b/src/service/local.rs
+@@ -1,6 +1,5 @@
+ //! Local server launchers
+ 
+-#[cfg(unix)]
+ use std::sync::Arc;
+ use std::{
+     future::Future,
+@@ -28,7 +27,7 @@ use shadowsocks_service::{
+         Config, ConfigType, LocalConfig, LocalInstanceConfig, ProtocolType, ServerInstanceConfig,
+         read_variable_field_value,
+     },
+-    local::{Server, loadbalancing::PingBalancer},
++    local::{Server, context::ServiceContext, loadbalancing::PingBalancer},
+     shadowsocks::{
+         config::{Mode, ServerAddr, ServerConfig, ServerSource},
+         crypto::{CipherKind, available_ciphers},
+@@ -1013,14 +1012,19 @@ pub fn create(matches: &ArgMatches) -> ShadowsocksResult<(Runtime, impl Future<O
+             None => future::pending().boxed(),
+         };
+ 
++        // Hot-reload the ACL file on SIGUSR2 (Unix only, pending forever elsewhere)
++        let acl_reload_task = launch_acl_reload_task(instance.context()).boxed();
++
+         let abort_signal = monitor::create_signal_monitor();
+         let server = instance.run();
+ 
+         let reload_task = reload_task.fuse();
++        let acl_reload_task = acl_reload_task.fuse();
+         let abort_signal = abort_signal.fuse();
+         let server = server.fuse();
+ 
+         tokio::pin!(reload_task);
++        tokio::pin!(acl_reload_task);
+         tokio::pin!(abort_signal);
+         tokio::pin!(server);
+ 
+@@ -1046,6 +1050,10 @@ pub fn create(matches: &ArgMatches) -> ShadowsocksResult<(Runtime, impl Future<O
+                     // continue.
+                     trace!("server-loader task task exited");
+                 }
++                _ = acl_reload_task => {
++                    // continue.
++                    trace!("acl-reload task exited");
++                }
+             }
+         }
+     };
+@@ -1141,6 +1149,30 @@ impl ServerReloader {
+     }
+ }
+ 
++/// Task listening for `SIGUSR2` and hot-reloading the ACL file for each signal
++///
++/// Reload failures keep the previous rules active, see `ServiceContext::reload_acl`.
++#[cfg(unix)]
++async fn launch_acl_reload_task(context: Arc<ServiceContext>) {
++    use log::debug;
++    use tokio::signal::unix::{SignalKind, signal};
++
++    let mut sigusr2 = signal(SignalKind::user_defined2()).expect("signal");
++
++    debug!("acl-reload task is now listening USR2");
++
++    while sigusr2.recv().await.is_some() {
++        let _ = context.reload_acl().await;
++    }
++}
++
++/// Signal-based ACL reload is only supported on Unix platforms. The task completes
++/// immediately; the main loop tolerates it, same as the `SIGUSR1` reload task.
++#[cfg(not(unix))]
++async fn launch_acl_reload_task(context: Arc<ServiceContext>) {
++    let _ = context;
++}
++
+ #[cfg(test)]
+ mod test {
+     use clap::Command;
+diff --git a/tests/acl_reload.rs b/tests/acl_reload.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2ec86f52f61cd160d84b8efa6345cb46bbaa7ea0
+--- /dev/null
++++ b/tests/acl_reload.rs
+@@ -0,0 +1,112 @@
++//! Integration tests for hot-reloading the ACL file at runtime
++//!
++//! The ACL is only consulted when a connection is established, so swapping it must
++//! change the routing of new connections without affecting the running server.
++
++#![cfg(all(feature = "local", feature = "server"))]
++
++use std::{net::SocketAddr, path::PathBuf, time::Duration};
++
++use tokio::{io::AsyncWriteExt, net::TcpListener, time};
++
++use shadowsocks_service::{
++    acl::AccessControl,
++    config::{Config, ConfigType, LocalConfig, LocalInstanceConfig, ProtocolType, ServerInstanceConfig},
++    local::{Server, socks::client::socks5::Socks5TcpClient},
++    shadowsocks::{
++        config::{ServerAddr, ServerConfig},
++        crypto::CipherKind,
++        relay::socks5::Address,
++    },
++};
++
++const LOCAL_ADDR: &str = "127.0.0.1:8420";
++// A closed port. Connections routed through the shadowsocks server will fail.
++const DEAD_SERVER_ADDR: &str = "127.0.0.1:1";
++
++const ACL_BYPASS_LOOPBACK: &str = "[bypass_all]\n[white_list]\n8.8.8.8\n";
++const ACL_PROXY_LOOPBACK: &str = "[bypass_all]\n[white_list]\n127.0.0.1\n";
++
++async fn spawn_echo_server() -> SocketAddr {
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let addr = listener.local_addr().unwrap();
++
++    tokio::spawn(async move {
++        loop {
++            let (mut sock, _) = match listener.accept().await {
++                Ok(accepted) => accepted,
++                Err(..) => return,
++            };
++            let _ = sock.write_all(b"OK\n").await;
++        }
++    });
++
++    addr
++}
++
++fn local_config_with_acl(acl_path: &std::path::Path, local_addr: SocketAddr) -> Config {
++    let mut cfg = Config::new(ConfigType::Local);
++    cfg.acl = Some(AccessControl::load_from_file(acl_path).unwrap());
++    cfg.local = vec![LocalInstanceConfig::with_local_config(LocalConfig::new_with_addr(
++        ServerAddr::from(local_addr),
++        ProtocolType::Socks,
++    ))];
++    cfg.server = vec![ServerInstanceConfig::with_server_config(
++        ServerConfig::new(
++            DEAD_SERVER_ADDR.parse::<ServerAddr>().unwrap(),
++            "test-password".to_owned(),
++            CipherKind::AES_256_GCM,
++        )
++        .unwrap(),
++    )];
++    cfg
++}
++
++#[tokio::test]
++async fn acl_hot_reload_changes_new_connection_routing() {
++    let _ = env_logger::try_init();
++
++    let target_addr = spawn_echo_server().await;
++    let local_addr: SocketAddr = LOCAL_ADDR.parse().unwrap();
++
++    let acl_path: PathBuf = std::env::temp_dir().join(format!("shadowsocks-acl-reload-it-{}", std::process::id()));
++    std::fs::write(&acl_path, ACL_BYPASS_LOOPBACK).unwrap();
++
++    let config = local_config_with_acl(&acl_path, local_addr);
++    let server = Server::new(config).await.unwrap();
++    let context = server.context();
++    tokio::spawn(server.run());
++
++    // No shadowsocks server is running at all: proxied connections fail because they
++    // cannot reach the configured server address, while bypassed connections connect
++    // to the local echo server directly.
++
++    time::sleep(Duration::from_secs(1)).await;
++
++    // The loopback target is not in white_list, so it is bypassed and reaches the echo server
++    let mut c = Socks5TcpClient::connect(Address::SocketAddress(target_addr), &local_addr)
++        .await
++        .expect("bypassed connection should reach the target");
++    c.shutdown().await.unwrap();
++
++    // Loopback moves into white_list: the target is now proxied, and the proxy is unreachable
++    std::fs::write(&acl_path, ACL_PROXY_LOOPBACK).unwrap();
++    context.reload_acl().await.unwrap();
++
++    let result = Socks5TcpClient::connect(Address::SocketAddress(target_addr), &local_addr).await;
++    assert!(
++        result.is_err(),
++        "proxied connection through the dead server should fail"
++    );
++
++    // Reload back: new connections are bypassed again
++    std::fs::write(&acl_path, ACL_BYPASS_LOOPBACK).unwrap();
++    context.reload_acl().await.unwrap();
++
++    let mut c = Socks5TcpClient::connect(Address::SocketAddress(target_addr), &local_addr)
++        .await
++        .expect("connection should be bypassed again after reloading");
++    c.shutdown().await.unwrap();
++
++    let _ = std::fs::remove_file(&acl_path);
++}

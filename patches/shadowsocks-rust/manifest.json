@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/shadowsocks/shadowsocks-rust.git",
+  "tag": "v1.25.0",
+  "commit": "ab388c7466d21f979430e33cc9ef10e22fb05955",
+  "patched_tree": "abc5221b7a89a2df40ea322fc335dc4f17c82c69",
+  "patches": [
+    "v1.25.0.patch"
+  ]
+}

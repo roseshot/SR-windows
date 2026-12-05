@@ -1,0 +1,3 @@
+patches/shadowsocks-rust/*.patch text eol=lf
+patches/shadowsocks-rust/*.json text eol=lf
+scripts/*.py text eol=lf

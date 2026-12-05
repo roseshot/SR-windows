@@ -1,10 +1,10 @@
 # Development roadmap
 
-SR Windows is pre-release. Milestones are implementation/verification order, not staged releases. Keep the original upstream version and wire protocol. Commit and push directly to the respective branches, grouping each coherent work package into one commit per repository. Validate the pinned core before considering a package complete. Do not add legacy SR Windows configuration migration or dead configuration fields.
+SR Windows is pre-release. Milestones are implementation/verification order, not staged releases. Keep the original upstream version and wire protocol. Commit and push coherent work packages directly to SR Windows. The core is sourced from an official upstream tag and a repository-owned, tree-verified patch set. Do not maintain a separate fork dependency. Validate the pinned core before considering a package complete. Do not add legacy SR Windows configuration migration or dead configuration fields.
 
 ## Invariants
 
-- The general-purpose core retains its pre-extension behavior when the feature or runtime extension is not enabled. The fork exposes opt-in generic hooks; the application owns learning and product policy.
+- The general-purpose core retains its pre-extension behavior when the feature or runtime extension is not enabled. The patch set exposes opt-in generic hooks; the application owns learning and product policy.
 - Select the egress before DNS. No dual-source lookup, cross-source DNS racing or automatic cross-source retry for a resolution. Direct uses the configured local source, proxy preserves the target hostname for server resolution. A/AAAA requests and retries to the same source are allowed. Bootstrap is separate from target resolution.
 - DNS answers are not assumed authentic, including DoH/DoT answers. A difference between CDN addresses is not evidence of hijacking.
 - No TLS termination, root certificate installation, ECH downgrade, application payload decryption or replay. Passive metadata only.
@@ -23,7 +23,7 @@ SR Windows is pre-release. Milestones are implementation/verification order, not
 | M5 Network lifecycle | Not implemented | Network and node identity, epoch-scoped cache/model invalidation, no stale observations following node switch. |
 | M6 TUN / GeoIP | Optional scope, not implemented | Dedicated TUN inbound, routing loop prevention, IPv4/IPv6, DNS handling and rollback, privilege/driver/distribution review. Do not add GeoIP before TUN. |
 | M7 UI / diagnostics | Partial | Explain route reason, aggregate direct/proxy traffic and DNS/cache/model counters, editable current schema, reset history/model. |
-| M8 Release validation | Not complete | Real-network DNS interference/CDN/ECH/QUIC/IPv6 tests, compatibility matrix, throughput and memory benchmarks, packaging/security review. |
+| M8 Release validation | Not complete | Coordinated tagged release of the client, patched Windows/Linux services and exact patched source;  Real-network DNS interference/CDN/ECH/QUIC/IPv6 tests, compatibility matrix, throughput and memory benchmarks, packaging/security review. |
 
 ## Current architecture boundary
 

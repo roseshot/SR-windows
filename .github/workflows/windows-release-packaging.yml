@@ -5,26 +5,30 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  package:
-    name: Package Windows x64 Release
+  windows:
+    name: Package Windows x64 client and patched services
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Check out tagged source
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Prepare pinned upstream core
+        run: python scripts/prepare-core.py
       - name: Install latest stable Rust
         run: |
           rustup update stable
           rustup default stable
           rustup component add rustfmt clippy
           rustup target add x86_64-pc-windows-msvc
-          rustc --version
-          cargo --version
       - name: Verify committed Cargo lockfile
         run: |
           if (-not (Test-Path Cargo.lock)) {
@@ -32,24 +36,116 @@ jobs:
           }
           git ls-files --error-unmatch Cargo.lock
       - name: Verify Rust formatting
-        run: cargo fmt --all -- --check
+        run: cargo fmt --package sr-windows -- --check
       - name: Lint all targets with Clippy
         run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
       - name: Run all target tests
         run: cargo test --locked --target x86_64-pc-windows-msvc --all-targets
-      - name: Build optimized Windows x64 executable
+      - name: Build optimized Windows x64 client
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
-      - name: Package executable, license and SHA-256 checksum
+      - name: Build patched Windows server and services
+        run: cargo build --locked --manifest-path .upstream/shadowsocks-rust/Cargo.toml --target-dir target/patched-core --release --target x86_64-pc-windows-msvc --no-default-features --features service,winservice,logging,hickory-dns,dns-over-tls,dns-over-https,local-http-rustls,local-dns,multi-threaded,aead-cipher,aead-cipher-2022 --bin ssserver --bin ssservice --bin sswinservice
+      - name: Package Windows binaries and licenses
         run: |
-          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $core = "target/patched-core/x86_64-pc-windows-msvc/release"
+          & "$core/ssserver.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "ssserver smoke check failed" }
+          & "$core/ssservice.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "ssservice smoke check failed" }
+          New-Item -ItemType Directory -Path dist, core-package -Force | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/sr-windows.exe dist/sr-windows-x64.exe
-          Copy-Item LICENSE dist/LICENSE.txt
-          $hash = (Get-FileHash dist/sr-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  sr-windows-x64.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Copy-Item LICENSE dist/LICENSE-SR-windows.txt
+          foreach ($binary in @("ssserver", "ssservice", "sswinservice")) {
+            Copy-Item "$core/$binary.exe" core-package/
+          }
+          Copy-Item .upstream/shadowsocks-rust/LICENSE core-package/LICENSE.txt
+          Copy-Item patches/shadowsocks-rust/manifest.json core-package/UPSTREAM.json
+          Compress-Archive -Path core-package/* -DestinationPath dist/shadowsocks-rust-patched-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
+
+  linux:
+    name: Package patched Linux server and services (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare pinned upstream core
+        run: python3 scripts/prepare-core.py
+      - name: Install stable Rust
+        run: |
+          rustup update stable
+          rustup default stable
+      - name: Build patched Linux server and services
+        run: cargo build --locked --manifest-path .upstream/shadowsocks-rust/Cargo.toml --target-dir target/patched-core --release --no-default-features --features service,logging,hickory-dns,dns-over-tls,dns-over-https,local-http-rustls,local-dns,multi-threaded,aead-cipher,aead-cipher-2022 --bin ssserver --bin ssservice
+      - name: Package Linux binaries and systemd templates
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          target/patched-core/release/ssserver --version
+          target/patched-core/release/ssservice --version
+          mkdir -p dist core-package/systemd
+          cp target/patched-core/release/ssserver target/patched-core/release/ssservice core-package/
+          cp .upstream/shadowsocks-rust/LICENSE core-package/LICENSE.txt
+          cp .upstream/shadowsocks-rust/debian/shadowsocks-rust*.service core-package/systemd/
+          cp patches/shadowsocks-rust/manifest.json core-package/UPSTREAM.json
+          tar -C core-package -czf "dist/shadowsocks-rust-patched-linux-$ARCH.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Create coordinated draft release
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Materialize exact corresponding core source
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare-core.py
+          core=.upstream/shadowsocks-rust
+          tree=$(git -C "$core" write-tree)
+          git -C "$core" archive --format=tar.gz --prefix=shadowsocks-rust-patched/ "$tree" > dist/shadowsocks-rust-patched-source.tar.gz
+          cp patches/shadowsocks-rust/manifest.json dist/UPSTREAM.json
+      - name: Verify complete asset set and create checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          for name in sr-windows-x64.exe LICENSE-SR-windows.txt shadowsocks-rust-patched-windows-x64.zip shadowsocks-rust-patched-linux-x64.tar.gz shadowsocks-rust-patched-linux-arm64.tar.gz shadowsocks-rust-patched-source.tar.gz UPSTREAM.json; do
+            test -s "$name"
+          done
+          sha256sum sr-windows-x64.exe LICENSE-SR-windows.txt shadowsocks-rust-patched-*.zip shadowsocks-rust-patched-*.tar.gz UPSTREAM.json > SHA256SUMS.txt
       - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          # Upload directly to the draft release; no intermediate Actions artifacts.
-          gh release create "$env:RELEASE_TAG" dist/sr-windows-x64.exe dist/SHA256SUMS.txt dist/LICENSE.txt --verify-tag --draft --generate-notes --title "$env:RELEASE_TAG"
+          gh release create "$RELEASE_TAG" dist/* --verify-tag --draft --generate-notes --title "$RELEASE_TAG"
