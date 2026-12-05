@@ -135,7 +135,7 @@ occasional direct attempts on otherwise unmatched destinations; this may disclos
 and client address. The route is selected before DNS. An adaptive direct attempt queries only
 `dns.direct` and connects to a public candidate IP without resolving again. A bounded positive cache
 honors the response TTL, capped at 60 seconds. A missing candidate or failed direct dial returns an
-error, never an automatic cross-egress DNS fallback. A proxy attempt preserves the domain for
+error, never an automatic cross-egress DNS fallback. Candidate unavailability pauses direct exploration for 30 seconds without training the TCP model as a dial failure. A proxy attempt preserves the domain for
 resolution on the Shadowsocks server. DNS responses remain untrusted;
 there is no joint lookup or cross-resolver comparison. Do not enable exploration if direct access
 is not acceptable. The learner uses bounded, in-memory hashed features and transport observations,
@@ -147,7 +147,7 @@ Models are reset when the service stops. The optional DNS relay selects one reso
 query, using explicit domain rules, bootstrap handling and the default route (proxy for unmatched
 names in adaptive mode). QUIC inspection, cryptographic DNS validation and network-aware learning
 are not yet implemented.
-No claim of DNS hijack protection is made.
+DNS relay provenance is bounded to 4096 IPs and at most 300 seconds of answer TTL. Remote or ambiguous shared-IP observations may tighten routing to proxy, but never authorize direct access or rewrite a destination. Missing/expired observations use configured policy; explicit IP rules take precedence. This is not proof of DNS-to-flow identity. No claim of DNS hijack protection is made.
 
 ## DNS relay
 

@@ -84,3 +84,6 @@ jobs:
       - name: Verify extension DNS address-family preservation
         working-directory: core
         run: cargo test -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib extension_keeps_first_family_when_second_answer_is_empty
+      - name: Verify bounded DNS provenance
+        working-directory: core
+        run: cargo test -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib provenance_tests

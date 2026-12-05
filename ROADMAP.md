@@ -16,7 +16,7 @@ SR Windows is pre-release. Milestones are implementation/verification order, not
 | Workstream | State | Acceptance |
 | --- | --- | --- |
 | M0 Core compatibility | Verified at previous baseline | Original constructor and ACL behavior with feature off/on; minimal local build and Windows tests. Re-run on every pinned core revision. |
-| M1 Routing and DNS ownership | In progress | Typed per-connection decision and reason, consistent default policy, unified DNS endpoint configuration, bounded per-destination UDP egress pin. Remaining: DNS relay-to-flow identity/provenance, explicit failure types, route diagnostics. |
+| M1 Routing and DNS ownership | In progress | Typed per-connection decision and reason, consistent default policy, unified DNS endpoint configuration, bounded per-destination UDP egress pin. Conservative TTL-bounded DNS provenance now prevents direct promotion by shared IP; adaptive candidate unavailability and numeric TCP failure are separate signals. Remaining: authenticated flow identity is unavailable, detailed DNS outcomes and route diagnostics. |
 | M2 Passive metadata | Partial | Robust bounded ClientHello across TCP segments/records; ECH outer-name handling; HTTP Host and QUIC Initial metadata. First-connection sniffing only with a documented handshake contract; never rewrite a destination silently. |
 | M3 Single-source resolver | Partial | One configured source per route and both address families retained, per-source cache/TTL, same-source address selection, request coalescing, negative cache and failure classification. Preserve local CDN placement. Optional DNSSEC validation without assuming unsigned answers authentic. |
 | M4 Local adaptive policy | Partial | Independent lightweight models, contextual feature hashing, calibrated uncertainty and restricted exploration; use only actual path evidence, separate transport/DNS failures from application unknowns. LRU/TTL history, EWMA and bounded optimizer state. |
@@ -27,7 +27,7 @@ SR Windows is pre-release. Milestones are implementation/verification order, not
 
 ## Current architecture boundary
 
-TCP learns only on explicitly enabled policy; UDP uses rules/default with an association-local egress pin. DNS relay resolves by rule/default, not a port-specific exploratory model. A separate application DNS request cannot currently be reliably tied to a subsequent IP-only connection. The existing rule-only reverse IP hint is ambiguous for shared CDN addresses; adaptive mode does not trust it. The next change must address provenance before claiming cross-flow consistency. No DNS authenticity or application success can be inferred solely from transport observations.
+TCP learns only on explicitly enabled policy; UDP uses rules/default with an association-local egress pin. DNS relay resolves by rule/default, not a port-specific exploratory model. A separate application DNS request cannot currently be reliably tied to a subsequent IP-only connection. Extension mode no longer uses the legacy last-answer reverse IP hint. TTL-bounded provenance only tightens routing to proxy for a remote or ambiguous answer; it does not authorize direct access or recover a hostname. Explicit IP rules still take precedence. Expired or absent hints fall back to configured policy. This is not a guarantee of DNS-to-flow identity or DNS authenticity. No DNS authenticity or application success can be inferred solely from transport observations.
 
 ## Engineering budgets (targets, not measurements)
 
@@ -37,4 +37,4 @@ TCP learns only on explicitly enabled policy; UDP uses rules/default with an ass
 - Zero cross-source DNS lookups per resolution, zero non-TUN GeoIP loading, zero MITM/replay.
 - CI: formatting, Clippy, tests, Windows x64 link and opt-in/default core isolation.
 
-Current focus: finish M1 and M3 coordination, then extend bounded passive metadata and learning. TUN is not assumed mandatory for the first release.
+Current focus: finish M1/M3 failure classification and resolver cache/coalescing, then extend bounded passive metadata and learning. TUN is not assumed mandatory for the first release.

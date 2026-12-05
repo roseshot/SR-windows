@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use shadowsocks::relay::Address;
@@ -61,6 +61,7 @@ impl Model {
 struct History {
     direct_samples: u32,
     direct_failures: u32,
+    dns_unavailable_until: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -121,6 +122,14 @@ impl AdaptiveRouter for Router {
         if !matches!(address, Address::DomainNameAddress(..)) {
             return Some(false);
         }
+        if state
+            .history
+            .get(&key)
+            .and_then(|h| h.dns_unavailable_until)
+            .is_some_and(|until| until > Instant::now())
+        {
+            return Some(false);
+        }
         let proven = state
             .history
             .get(&key)
@@ -128,6 +137,19 @@ impl AdaptiveRouter for Router {
         let direct = state.direct.predict(&features);
         let proxy = state.proxy.predict(&features);
         Some((proven && direct + 0.10 >= proxy) || state.requests.is_multiple_of(32))
+    }
+
+    fn observe_dns_unavailable(&self, address: &Address) {
+        if let Ok(mut state) = self.state.lock() {
+            let (key, _) = features(address);
+            if state.history.len() >= MAX_HISTORY && !state.history.contains_key(&key) {
+                return;
+            }
+            // No TCP label: resolver failure, filtering and saturation are not
+            // evidence that the destination is unreachable by direct TCP.
+            state.history.entry(key).or_default().dns_unavailable_until =
+                Some(Instant::now() + Duration::from_secs(30));
+        }
     }
 
     fn observe_direct_dial(&self, address: &Address, connected: bool, _elapsed: Duration) {
@@ -150,7 +172,7 @@ impl AdaptiveRouter for Router {
         &self,
         address: &Address,
         direct: bool,
-        sni: Option<&str>,
+        _sni: Option<&str>,
         up: u64,
         down: u64,
     ) {
@@ -167,12 +189,8 @@ impl AdaptiveRouter for Router {
                 &mut state.proxy
             };
             model.update(&features, 0.75);
-            // SNI is an unverified hint, never an instruction to rewrite the target.
-            if let (Address::DomainNameAddress(host, _), Some(sni)) = (address, sni)
-                && host.eq_ignore_ascii_case(sni)
-            {
-                model.update(&features, 0.75);
-            }
+            // SNI is an unverified hint, not an independent positive observation.
+            // Do not count the same tunnel twice.
             if direct {
                 if state.history.len() >= MAX_HISTORY && !state.history.contains_key(&key) {
                     state.history.clear();
@@ -218,6 +236,24 @@ mod tests {
             settings.router(direct).unwrap().direct_dns_endpoint(),
             Some(direct)
         );
+    }
+
+    #[test]
+    fn dns_unavailability_suppresses_exploration_without_tcp_label() {
+        let router = Router {
+            allow_direct: true,
+            dns: "223.5.5.5:53".parse().unwrap(),
+            state: Mutex::new(State::default()),
+        };
+        let address = Address::DomainNameAddress("example.com".into(), 443);
+        let (key, slots) = features(&address);
+        router.observe_dns_unavailable(&address);
+        for _ in 0..64 {
+            assert_eq!(router.bypass(&address), Some(false));
+        }
+        let state = router.state.lock().unwrap();
+        assert_eq!(state.direct.predict(&slots), 0.5);
+        assert_eq!(state.history[&key].direct_failures, 0);
     }
 
     #[test]
