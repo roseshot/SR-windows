@@ -119,6 +119,7 @@ not acceptable. The learner uses bounded, in-memory hashed features and transpor
 not verified TLS/application success. Passive TLS ClientHello SNI is inspected only after connection
 establishment, for feedback; ECH and unsupported records are ignored. No MITM, TLS termination,
 certificate installation, application payload logging, destination rewriting, or request replay.
+Adaptive selection is restricted to TCP; UDP uses explicit ACL rules and proxy fallback.
 Models are reset when the service stops. The existing optional DNS relay is unchanged; independent
 DNS candidate verification and selection, QUIC inspection, and network-aware learning are not yet implemented.
 No claim of DNS hijack protection is made.

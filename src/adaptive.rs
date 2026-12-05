@@ -112,9 +112,10 @@ impl AdaptiveRouter for Router {
         if !matches!(address, Address::DomainNameAddress(..)) {
             return Some(false);
         }
-        let proven = state.history.get(&key).is_some_and(|h| {
-            h.direct_samples >= 3 && h.direct_failures == 0
-        });
+        let proven = state
+            .history
+            .get(&key)
+            .is_some_and(|h| h.direct_samples >= 3 && h.direct_failures == 0);
         let direct = state.direct.predict(&features);
         let proxy = state.proxy.predict(&features);
         Some((proven && direct + 0.10 >= proxy) || state.requests.is_multiple_of(32))
