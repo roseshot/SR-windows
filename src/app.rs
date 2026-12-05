@@ -433,9 +433,11 @@ impl App {
                 let include_geoip = self.proxies.routing.direct_geoip;
                 return Task::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || crate::downloads::update_rules(include_geoip))
-                            .await
-                            .map_err(|_| "Routing update failed.".to_owned())?
+                        tokio::task::spawn_blocking(move || {
+                            crate::downloads::update_rules(include_geoip)
+                        })
+                        .await
+                        .map_err(|_| "Routing update failed.".to_owned())?
                     },
                     Message::RulesUpdated,
                 );
@@ -480,7 +482,9 @@ impl App {
             #[cfg(windows)]
             Message::DirectGeoip(enabled) if self.worker.is_none() => {
                 self.proxies.routing.direct_geoip = enabled;
-                self.changed("Direct domain GeoIP option updated. Update routing databases if needed.");
+                self.changed(
+                    "Direct domain GeoIP option updated. Update routing databases if needed.",
+                );
             }
             #[cfg(windows)]
             Message::DnsEnabled(enabled) if self.worker.is_none() => {
@@ -801,7 +805,9 @@ impl App {
             } else {
                 "Direct domain GeoIP: off"
             })
-            .on_press_maybe(editable.then_some(Message::DirectGeoip(!self.proxies.routing.direct_geoip))),
+            .on_press_maybe(
+                editable.then_some(Message::DirectGeoip(!self.proxies.routing.direct_geoip))
+            ),
             text("Direct DNS first; CN IP direct, other public IP proxy.").size(13),
             text("Direct GeoSite categories"),
             text_input("geosite:cn", &self.direct_rules)

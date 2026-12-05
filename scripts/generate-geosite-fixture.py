@@ -32,6 +32,22 @@ def category(code, count, kind):
     return field(1, entry)
 
 
+def geoip_fixture(destination):
+    # Synthetic disjoint /24 ranges; no IP is contacted by the idle test.
+    entry = bytearray(field(1, b"CN"))
+    for index in range(10000):
+        value = (0x01000000 + index * 512).to_bytes(4, "big")
+        cidr = field(1, value) + varint(16) + varint(24)
+        entry.extend(field(2, cidr))
+    encoded = field(1, entry)
+    destination.write_bytes(encoded)
+    return {
+        "geoip_bytes": len(encoded),
+        "geoip_sha256": hashlib.sha256(encoded).hexdigest(),
+        "geoip_cn_cidrs": 10000,
+    }
+
+
 def generate(destination, metadata):
     categories = [
         ("DIRECT", 10000, 2),
@@ -57,6 +73,7 @@ def generate(destination, metadata):
         "unselected_domains": 80000,
         "selected_categories": ["geosite:direct", "geosite:proxy"],
     }
+    report.update(geoip_fixture(destination.with_name('geoip.dat')))
     metadata.parent.mkdir(parents=True, exist_ok=True)
     metadata.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))

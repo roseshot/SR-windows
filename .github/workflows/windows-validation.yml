@@ -168,6 +168,9 @@ jobs:
       - name: Verify single-source candidate cache and filtering
         working-directory: .upstream/shadowsocks-rust
         run: cargo test --locked -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib candidate_tests
+      - name: Verify explicit direct domain GeoIP and numerical target selection
+        working-directory: .upstream/shadowsocks-rust
+        run: cargo test --locked -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib explicit_geoip_tests
       - name: Verify bounded fragmented ClientHello parser
         working-directory: .upstream/shadowsocks-rust
         run: cargo test --locked -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib sniffing_tests

@@ -118,6 +118,10 @@ method = "aes-256-gcm"
     $config = $config.Replace('direct = []', 'direct = ["geosite:direct"]').Replace('proxy = []', 'proxy = ["geosite:proxy"]')
     $config | Set-Content -Encoding utf8 (Join-Path $folder 'config.toml')
     Invoke-Sample -Phase release-geosite-idle -StartCore -Ports @($socks, $http)
+
+    $config = $config.Replace('default = "proxy"', 'default = "proxy"' + "`n" + 'direct_geoip = true')
+    $config | Set-Content -Encoding utf8 (Join-Path $folder 'config.toml')
+    Invoke-Sample -Phase release-geosite-geoip-idle -StartCore -Ports @($socks, $http)
 } finally {
     Remove-Item -LiteralPath $folder -Recurse -Force
 }

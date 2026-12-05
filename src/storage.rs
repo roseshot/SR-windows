@@ -262,6 +262,7 @@ method = "aes-256-gcm"
         assert_eq!(loaded.proxies.len(), 2);
         assert_eq!(loaded.active().unwrap().profile.password.0, "test-only");
         assert!(loaded.routing.enabled);
+        assert!(!loaded.routing.direct_geoip);
         assert!(loaded.system_proxy);
         assert!(loaded.start_minimized);
         assert!(loaded.start_proxy_on_login);

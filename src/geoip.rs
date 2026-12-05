@@ -175,7 +175,12 @@ impl AdaptiveRouter for Policy {
         }
     }
 
-    fn observe_direct_dial(&self, address: &Address, connected: bool, elapsed: std::time::Duration) {
+    fn observe_direct_dial(
+        &self,
+        address: &Address,
+        connected: bool,
+        elapsed: std::time::Duration,
+    ) {
         if let Some(inner) = &self.inner {
             inner.observe_direct_dial(address, connected, elapsed);
         }
@@ -234,7 +239,8 @@ mod tests {
 
     #[test]
     fn rejects_invalid_prefix_missing_cn_and_inverse() {
-        for (code, prefix, inverse_match) in [("US", 24, false), ("CN", 33, false), ("CN", 24, true)]
+        for (code, prefix, inverse_match) in
+            [("US", 24, false), ("CN", 33, false), ("CN", 24, true)]
         {
             let list = List {
                 entry: vec![Entry {

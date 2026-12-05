@@ -132,7 +132,8 @@ impl Policy {
             };
             if !valid {
                 return Err(
-                    "Invalid routing category. Use geosite: selectors; IP-only GeoIP requires TUN.".into(),
+                    "Invalid routing category. Use geosite: selectors; IP-only GeoIP requires TUN."
+                        .into(),
                 );
             }
         }
@@ -369,7 +370,7 @@ pub fn configure(
     } else {
         std::path::PathBuf::new()
     };
-    // All current listeners are non-TUN. No GeoIP rule or file enters their ACL.
+    // General IP-only GeoIP is not part of the native ACL.
     let acl = compile(&directory, policy)?;
     config.acl = Some(
         AccessControl::load_from_file(acl.path()).map_err(|_| "Unable to compile routing ACL.")?,

@@ -991,7 +991,7 @@ diff --git a/crates/shadowsocks-service/src/local/context/extension.rs b/crates/
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/context/extension.rs
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,295 @@
 +//! Instance-scoped routing extension. No state is allocated for the default path.
 +use std::{io, sync::Arc};
 +use shadowsocks::relay::socks5::Address;
@@ -1113,7 +1113,7 @@ new file mode 100644
 +            return RouteDecision::from_proxy(true, DecisionReason::DnsHistory);
 +        }
 +
-+        if let Some(router) = self.extension.as_ref().and_then(|extension| extension.router.as_ref()) {
++        if let Some(router) = self.adaptive_router() {
 +            if tcp && let Some(direct) = router.bypass(addr) {
 +                return RouteDecision::from_proxy(!direct, DecisionReason::Adaptive);
 +            }
@@ -1160,6 +1160,132 @@ new file mode 100644
 +        }
 +    }
 +
++}
++
++#[cfg(test)]
++mod explicit_geoip_tests {
++    use super::*;
++    use std::{net::{IpAddr, SocketAddr}, sync::atomic::{AtomicUsize, Ordering}};
++    use hickory_resolver::proto::{op::Message, rr::RecordType};
++    use shadowsocks::net::ConnectOpts;
++    use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
++
++    struct GeoPolicy(SocketAddr);
++
++    impl adaptive::AdaptiveRouter for GeoPolicy {
++        fn adaptive_enabled(&self) -> bool { false }
++        fn bypass(&self, _: &Address) -> Option<bool> { panic!("GeoIP is not an adaptive policy") }
++        fn explicit_direct_dns_endpoint(&self) -> Option<SocketAddr> { Some(self.0) }
++        fn explicit_direct_ip_bypassed(&self, ip: IpAddr) -> bool {
++            ip == "1.2.3.4".parse::<IpAddr>().unwrap()
++                || ip == "2400:3200::1".parse::<IpAddr>().unwrap()
++        }
++    }
++
++    async fn fixture() -> (SocketAddr, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let endpoint = listener.local_addr().unwrap();
++        let calls = Arc::new(AtomicUsize::new(0));
++        let observed = calls.clone();
++        let task = tokio::spawn(async move {
++            loop {
++                let (mut stream, _) = listener.accept().await.unwrap();
++                let length = stream.read_u16().await.unwrap();
++                let mut bytes = vec![0; length as usize];
++                stream.read_exact(&mut bytes).await.unwrap();
++                let request = Message::from_vec(&bytes).unwrap();
++                let query = &request.queries[0];
++                let name = query.name().to_ascii();
++                observed.fetch_add(1, Ordering::Relaxed);
++                let a = query.query_type() == RecordType::A;
++                let ips: Vec<IpAddr> = if name.starts_with("mixed.") && a {
++                    vec!["8.8.8.8".parse().unwrap(), "1.2.3.4".parse().unwrap()]
++                } else if name.starts_with("v6.") && !a {
++                    vec!["2400:3200::1".parse().unwrap()]
++                } else if name.starts_with("foreign.") && a {
++                    vec!["8.8.8.8".parse().unwrap()]
++                } else if name.starts_with("private.") && a {
++                    vec!["127.0.0.1".parse().unwrap()]
++                } else {
++                    vec![]
++                };
++                // Echo the exact question, encode only A/AAAA answers.
++                let mut end = 12;
++                while bytes[end] != 0 {
++                    end += 1 + usize::from(bytes[end]);
++                }
++                end += 5;
++                let mut response = bytes[..2].to_vec();
++                response.extend_from_slice(&[0x81, 0x80, 0, 1]);
++                response.extend_from_slice(&(ips.len() as u16).to_be_bytes());
++                response.extend_from_slice(&[0; 4]);
++                response.extend_from_slice(&bytes[12..end]);
++                for ip in ips {
++                    response.extend_from_slice(&[0xc0, 0x0c]);
++                    response.extend_from_slice(&(if a { 1u16 } else { 28 }).to_be_bytes());
++                    response.extend_from_slice(&[0, 1, 0, 0, 0, 30]);
++                    match ip {
++                        IpAddr::V4(ip) => {
++                            response.extend_from_slice(&[0, 4]);
++                            response.extend_from_slice(&ip.octets());
++                        }
++                        IpAddr::V6(ip) => {
++                            response.extend_from_slice(&[0, 16]);
++                            response.extend_from_slice(&ip.octets());
++                        }
++                    }
++                }
++                stream.write_u16(response.len() as u16).await.unwrap();
++                stream.write_all(&response).await.unwrap();
++            }
++        });
++        (endpoint, calls, task)
++    }
++
++    #[tokio::test]
++    async fn explicit_domain_dns_pins_numeric_outbound_and_never_queries_other_targets() {
++        let (endpoint, calls, fixture) = fixture().await;
++        let path = std::env::temp_dir().join(format!("ss-explicit-geoip-{}", std::process::id()));
++        std::fs::write(&path, "[bypass_all]\n[bypass_list]\n||direct.invalid\n[proxy_list]\n||proxy.direct.invalid\n").unwrap();
++        let acl = Arc::new(crate::acl::AccessControl::load_from_file(&path).unwrap());
++        std::fs::remove_file(path).unwrap();
++        let mut context = ServiceContext::new();
++        context.set_acl(acl);
++        let opts = ConnectOpts::default();
++        let named = |host: &str, port| Address::DomainNameAddress(host.into(), port);
++        let mixed = named("mixed.direct.invalid", 443);
++        context.set_adaptive_router(None);
++        assert!(context.explicit_direct_destination(&mixed, &opts).await.is_none());
++        context.set_adaptive_router(Some(Arc::new(GeoPolicy(endpoint))));
++        assert!(context.adaptive_router().is_none());
++        for target in [
++            named("unknown.invalid", 443),
++            named("proxy.direct.invalid", 443),
++            Address::SocketAddress("1.2.3.4:443".parse().unwrap()),
++        ] {
++            assert!(context.explicit_direct_destination(&target, &opts).await.is_none());
++        }
++        assert_eq!(calls.load(Ordering::Relaxed), 0);
++        assert!(context.extension_decision(&named("unknown.invalid", 443), true).await.is_direct());
++        for (host, port, direct, expected) in [
++            ("mixed.direct.invalid", 443, true, "1.2.3.4:443"),
++            ("mixed.direct.invalid", 80, true, "1.2.3.4:80"),
++            ("foreign.direct.invalid", 443, false, "8.8.8.8:443"),
++            ("v6.direct.invalid", 443, true, "[2400:3200::1]:443"),
++        ] {
++            let (actual, target) = context.explicit_direct_destination(&named(host, port), &opts)
++                .await.unwrap().unwrap();
++            assert_eq!(actual, direct);
++            assert_eq!(target, Address::SocketAddress(expected.parse().unwrap()));
++        }
++        assert_eq!(calls.load(Ordering::Relaxed), 6, "two A/AAAA requests per uncached name");
++        for _ in 0..2 {
++            assert!(matches!(context.explicit_direct_destination(&named("private.direct.invalid", 443), &opts).await,
++                Some(Err(_))));
++        }
++        assert_eq!(calls.load(Ordering::Relaxed), 8, "failure suppression uses the same source");
++        fixture.abort();
++    }
 +}
 diff --git a/crates/shadowsocks-service/src/local/mod.rs b/crates/shadowsocks-service/src/local/mod.rs
 --- a/crates/shadowsocks-service/src/local/mod.rs
