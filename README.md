@@ -16,7 +16,7 @@ A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/sh
 
 ## Build
 
-Requires Windows 10/11, the Rust MSVC toolchain (Rust 1.100.1 or later), and Visual Studio Build Tools with the Desktop development with C++ workload.
+Requires Windows 10/11, the Rust MSVC toolchain (Rust 1.100 or later), and Visual Studio Build Tools with the Desktop development with C++ workload.
 
     cargo build --release --target x86_64-pc-windows-msvc
 
