@@ -1,4 +1,4 @@
-name: Windows Release
+name: Windows Release Packaging
 
 on:
   push:
@@ -9,35 +9,38 @@ permissions:
 
 jobs:
   release:
+    name: Package Windows x64 Release
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out tagged source
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install Rust components
+      - name: Install rustfmt and Clippy
         run: rustup component add rustfmt clippy
-      - name: Verify committed lockfile
+      - name: Verify committed Cargo lockfile
         run: |
           if (-not (Test-Path Cargo.lock)) {
             throw "Commit Cargo.lock before creating a version tag."
           }
           git ls-files --error-unmatch Cargo.lock
-      - name: Check formatting
+      - name: Verify Rust formatting
         run: cargo fmt --all -- --check
-      - name: Check
+      - name: Lint all targets with Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Test
+      - name: Run all target tests
         run: cargo test --locked --all-targets
-      - name: Build release
+      - name: Build locked Windows x64 executable
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
-      - name: Prepare release files
+      - name: Package executable, license and SHA-256 checksum
         run: |
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/sr-windows.exe dist/sr-windows-x64.exe
           Copy-Item LICENSE dist/LICENSE.txt
           $hash = (Get-FileHash dist/sr-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  sr-windows-x64.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
-      - name: Create draft release
+      - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}

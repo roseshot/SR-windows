@@ -1,4 +1,4 @@
-name: Dependabot Auto Merge
+name: Dependabot Auto-Merge
 
 on:
   pull_request_target:
@@ -13,6 +13,7 @@ permissions: {}
 
 jobs:
   auto-merge:
+    name: Enable Dependabot Auto-Merge
     if: >-
       github.repository == 'roseshot/SR-windows' &&
       github.actor == 'dependabot[bot]' &&
@@ -26,7 +27,7 @@ jobs:
       pull-requests: write
     steps:
       # Never check out or execute pull request code with this privileged token.
-      - name: Enable squash auto-merge
+      - name: Verify required CI and enable squash auto-merge
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -38,8 +39,8 @@ jobs:
 
           # Fail closed if the required Windows CI gate is removed or weakened.
           rules=$(gh api --paginate --slurp "repos/$REPOSITORY/rules/branches/main")
-          if ! jq -e 'flatten | any(.type == "required_status_checks" and .parameters.strict_required_status_checks_policy == true and any(.parameters.required_status_checks[]?; .context == "build" and .integration_id == 15368))' <<< "$rules" >/dev/null; then
-            echo "::error::Require the GitHub Actions build check and an up-to-date branch."
+          if ! jq -e 'flatten | any(.type == "required_status_checks" and .parameters.strict_required_status_checks_policy == true and any(.parameters.required_status_checks[]?; .context == "Validate Windows x64" and .integration_id == 15368))' <<< "$rules" >/dev/null; then
+            echo "::error::Require the Validate Windows x64 check from GitHub Actions and an up-to-date branch."
             exit 1
           fi
 

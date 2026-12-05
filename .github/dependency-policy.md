@@ -2,7 +2,7 @@
 
 Dependabot checks Cargo and GitHub Actions every Tuesday at 05:00 UTC using its native schedule. Routine version updates are grouped by ecosystem, with one open version-update pull request per ecosystem. Security updates are independent of the schedule and may create additional pull requests.
 
-All non-draft Dependabot pull requests targeting main are eligible for automatic squash merging, regardless of ecosystem, semantic version change, or lockfile presence. The required Windows CI build must pass and the branch must be up to date. GitHub enforces all applicable repository rules, and the automation never requests an administrator bypass.
+All non-draft Dependabot pull requests targeting main are eligible for automatic squash merging, regardless of ecosystem, semantic version change, or lockfile presence. The required Validate Windows x64 check must pass and the branch must be up to date. GitHub enforces all applicable repository rules, and the automation never requests an administrator bypass.
 
 The privileged workflow verifies the event actor and pull request author using GitHub-provided context. It never checks out or executes pull request code. It uses the built-in GitHub token and CLI, without a metadata action, separate scheduled workflow, or Actions artifacts. Superseded runs for the same pull request are cancelled.
 
@@ -15,7 +15,7 @@ Under **Settings > Rules > Rulesets**, keep an active branch ruleset targeting m
 - Require a pull request before merging.
 - Required approvals: 0.
 - Allowed merge methods: squash.
-- Require the **build** check from **GitHub Actions** (integration ID 15368).
+- Require the **Validate Windows x64** check from **GitHub Actions** (integration ID 15368).
 - Require branches to be up to date before merging.
 - Block force pushes and restrict deletions.
 - Require linear history.
@@ -31,6 +31,8 @@ Keep the existing scoped policy permitting the pull_request_target event for .gi
 
 ## Verification
 
-Confirm the first eligible Dependabot pull request enables auto-merge and remains blocked until required CI succeeds. The workflow refuses to enable auto-merge if the required GitHub Actions build check or strict status-check policy is missing. Existing open pull requests may retain their previous grouping until Dependabot processes the new configuration.
+When migrating the ruleset from the old build check, replace it with Validate Windows x64 from GitHub Actions after the new check is registered. Do not remove the old check without adding the new check. Automatic merging fails closed while the new required check is absent.
+
+Confirm the first eligible Dependabot pull request enables auto-merge and remains blocked until required CI succeeds. The workflow refuses to enable auto-merge if the required Validate Windows x64 check from GitHub Actions or strict status-check policy is missing. Existing open pull requests may retain their previous grouping until Dependabot processes the new configuration.
 
 Cargo.lock should still be committed for reproducible application builds and releases. It is not an additional auto-merge eligibility gate.
