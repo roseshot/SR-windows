@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,13 +26,57 @@ pub struct Settings {
     pub allow_direct_unknown: bool,
 }
 
+#[derive(Default)]
+pub struct LearningStats {
+    direct: AtomicU64,
+    proxy: AtomicU64,
+    dns_failures: AtomicU64,
+    dial_failures: AtomicU64,
+    two_way: AtomicU64,
+}
+
+impl LearningStats {
+    pub fn reset(&self) {
+        for counter in [
+            &self.direct,
+            &self.proxy,
+            &self.dns_failures,
+            &self.dial_failures,
+            &self.two_way,
+        ] {
+            counter.store(0, Ordering::Relaxed);
+        }
+    }
+
+    fn decision(&self, direct: bool) {
+        let counter = if direct { &self.direct } else { &self.proxy };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn summary(&self) -> String {
+        format!(
+            "Learner: direct {} / proxy {} | DNS failures {} | dial failures {} | two-way observations {}",
+            self.direct.load(Ordering::Relaxed),
+            self.proxy.load(Ordering::Relaxed),
+            self.dns_failures.load(Ordering::Relaxed),
+            self.dial_failures.load(Ordering::Relaxed),
+            self.two_way.load(Ordering::Relaxed),
+        )
+    }
+}
+
 impl Settings {
-    pub fn router(&self, direct_dns: SocketAddr) -> Option<Arc<dyn AdaptiveRouter>> {
+    pub fn router(
+        &self,
+        direct_dns: SocketAddr,
+        stats: Option<Arc<LearningStats>>,
+    ) -> Option<Arc<dyn AdaptiveRouter>> {
         self.enabled.then(|| {
             Arc::new(Router {
                 allow_direct: self.allow_direct_unknown,
                 dns: direct_dns,
                 state: Mutex::new(State::default()),
+                stats: stats.unwrap_or_default(),
             }) as Arc<dyn AdaptiveRouter>
         })
     }
@@ -362,6 +407,7 @@ struct Router {
     allow_direct: bool,
     dns: SocketAddr,
     state: Mutex<State>,
+    stats: Arc<LearningStats>,
 }
 
 impl AdaptiveRouter for Router {
@@ -370,16 +416,16 @@ impl AdaptiveRouter for Router {
     }
 
     fn bypass(&self, address: &Address) -> Option<bool> {
-        if !self.allow_direct {
-            return Some(false);
-        }
-        let Some(target) = Target::from_address(address) else {
-            return Some(false);
+        let direct = if self.allow_direct
+            && let Some(target) = Target::from_address(address)
+            && let Ok(mut state) = self.state.lock()
+        {
+            state.choose(&target, Instant::now())
+        } else {
+            false
         };
-        let Ok(mut state) = self.state.lock() else {
-            return Some(false);
-        };
-        Some(state.choose(&target, Instant::now()))
+        self.stats.decision(direct);
+        Some(direct)
     }
 
     fn observe_dns_failure(&self, address: &Address, failure: DnsFailure) {
@@ -387,6 +433,7 @@ impl AdaptiveRouter for Router {
             && let Ok(mut state) = self.state.lock()
         {
             state.dns_failure(&target, failure, Instant::now());
+            self.stats.dns_failures.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -395,6 +442,9 @@ impl AdaptiveRouter for Router {
             && let Ok(mut state) = self.state.lock()
         {
             state.direct_dial(&target, connected, elapsed, Instant::now());
+            if !connected {
+                self.stats.dial_failures.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
@@ -414,6 +464,7 @@ impl AdaptiveRouter for Router {
             && let Ok(mut state) = self.state.lock()
         {
             state.tunnel(&target, direct, sni, Instant::now());
+            self.stats.two_way.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -439,7 +490,7 @@ mod tests {
             ..Settings::default()
         };
         let direct = "223.5.5.5:53".parse().unwrap();
-        let router = settings.router(direct).unwrap();
+        let router = settings.router(direct, None).unwrap();
         let address = Address::DomainNameAddress("example.com".into(), 443);
         for _ in 0..100 {
             router.observe_tunnel(&address, false, None, 10, 10);
@@ -451,9 +502,35 @@ mod tests {
             ..settings
         };
         assert_eq!(
-            settings.router(direct).unwrap().direct_dns_endpoint(),
+            settings.router(direct, None).unwrap().direct_dns_endpoint(),
             Some(direct)
         );
+    }
+
+    #[test]
+    fn counters_are_aggregate_and_reset_without_retaining_the_model() {
+        let stats = Arc::new(LearningStats::default());
+        let router = Settings {
+            enabled: true,
+            allow_direct_unknown: false,
+        }
+        .router("223.5.5.5:53".parse().unwrap(), Some(stats.clone()))
+        .unwrap();
+        let address = Address::DomainNameAddress("example.com".into(), 443);
+        assert_eq!(router.bypass(&address), Some(false));
+        router.observe_dns_failure(&address, DnsFailure::Timeout);
+        router.observe_direct_dial(&address, false, Duration::from_secs(1));
+        router.observe_tunnel(&address, false, None, 1, 1);
+        drop(router);
+        assert_eq!(stats.proxy.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.dns_failures.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.dial_failures.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.two_way.load(Ordering::Relaxed), 1);
+        stats.reset();
+        assert_eq!(stats.proxy.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.dns_failures.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.dial_failures.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.two_way.load(Ordering::Relaxed), 0);
     }
 
     #[test]

@@ -30,6 +30,8 @@ pub struct Worker {
     stop: Option<oneshot::Sender<()>>,
     events: Receiver<Event>,
     switches: async_mpsc::Sender<(u64, Vec<ServerInstanceConfig>)>,
+    #[cfg(windows)]
+    learning: Option<Arc<crate::adaptive::LearningStats>>,
 }
 
 impl Worker {
@@ -41,6 +43,13 @@ impl Worker {
         let (stop, mut cancellation) = oneshot::channel();
         let (sender, events) = mpsc::channel();
         let (switches, mut requests) = async_mpsc::channel::<(u64, Vec<ServerInstanceConfig>)>(1);
+        #[cfg(windows)]
+        let learning = policy
+            .adaptive
+            .enabled
+            .then(|| Arc::new(crate::adaptive::LearningStats::default()));
+        #[cfg(windows)]
+        let generation_stats = learning.clone();
         thread::Builder::new()
             .name("shadowsocks-local".into())
             .spawn(move || {
@@ -57,6 +66,10 @@ impl Worker {
                     let mut lease = None;
 
                     let result = loop {
+                        #[cfg(windows)]
+                        if let Some(stats) = &generation_stats {
+                            stats.reset();
+                        }
                         #[cfg(windows)]
                         let (generation_config, _acl_file) =
                             crate::routing::configure(config.clone(), &policy)?;
@@ -76,7 +89,7 @@ impl Worker {
                                 // An unknown network must never authorize learned direct access.
                                 settings.allow_direct_unknown = false;
                             }
-                            settings.router(*direct)
+                            settings.router(*direct, generation_stats.clone())
                         };
                         #[cfg(not(windows))]
                         let router = None;
@@ -188,7 +201,14 @@ impl Worker {
             stop: Some(stop),
             events,
             switches,
+            #[cfg(windows)]
+            learning,
         })
+    }
+
+    #[cfg(windows)]
+    pub fn learning_summary(&self) -> Option<String> {
+        self.learning.as_ref().map(|stats| stats.summary())
     }
 
     pub fn switch(&self, id: u64, config: Config) -> Result<(), String> {

@@ -13,6 +13,10 @@ on:
         description: "Optional stable upstream tag to validate (blank uses selected tag)"
         required: false
         type: string
+      memory_baseline:
+        description: "Build release client and record an idle memory baseline (not full acceptance)"
+        type: boolean
+        default: false
   schedule:
     - cron: "21 4 * * 2"
 
@@ -60,7 +64,7 @@ jobs:
     needs: prepare
     name: Validate Windows x64
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -90,6 +94,35 @@ jobs:
         # Test harnesses do not verify the standalone application entry point.
         # Reuse the debug dependencies compiled by the preceding test step.
         run: cargo build --target x86_64-pc-windows-msvc
+      - name: Test memory sampler against the current PowerShell process
+        run: |
+          ./scripts/measure-memory.ps1 -ProcessId $PID -Phase sampler-smoke -WarmupSeconds 0 -Samples 2 -IntervalMilliseconds 100
+      - name: Build optimized client for optional idle baseline
+        if: ${{ inputs.memory_baseline == true }}
+        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Sample fresh release client at idle
+        if: ${{ inputs.memory_baseline == true }}
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP "sr-memory-baseline"
+          New-Item -ItemType Directory -Path $folder -Force | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/sr-windows.exe "$folder/sr-windows.exe"
+          $client = Start-Process "$folder/sr-windows.exe" -WorkingDirectory $folder -PassThru
+          try {
+            ./scripts/measure-memory.ps1 -ProcessId $client.Id -Phase release-idle -WarmupSeconds 15 -Samples 30
+          } finally {
+            if (-not $client.HasExited) {
+              Stop-Process -Id $client.Id -Force
+            }
+            $client.Dispose()
+          }
+      - name: Upload memory samples
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-memory-samples
+          path: memory-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
   core-compatibility:
     needs: prepare

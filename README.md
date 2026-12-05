@@ -52,7 +52,7 @@ Published downloads will be available under [Releases](https://github.com/rosesh
 ## Usage
 
 1. Enter a name, server address, password/key and encryption method, then select **Add**, or import whitespace-separated ss:// URLs.
-2. Select a proxy, choose distinct local ports, and select **Start proxy**. Use **Apply edits** to commit editor changes. Switching while running replaces the upstream server through the native balancer without restarting local listeners or releasing the system proxy lease. Existing connections may continue using the previous server until closed.
+2. Select a proxy, choose distinct local ports, and select **Start proxy**. Use **Apply edits** to commit editor changes. Switching while running rebuilds the local service generation without releasing the system proxy lease. Existing connections must reconnect.
 3. Configure an application to use SOCKS5 at 127.0.0.1:1080 or HTTP at 127.0.0.1:1081, using your selected ports if different.
 4. Enable automatic system proxy before starting to use the local HTTP listener as the Windows LAN proxy. Otherwise configure Windows manually and restore the settings before stopping.
 5. Close the window to hide it to the tray, or use **Quit** to stop the service and exit. If the tray cannot be created, closing the window quits.
@@ -173,11 +173,17 @@ The default listener is 127.0.0.1:1053 (TCP and UDP). Point a DNS-capable applic
 
 Automatic system proxy is disabled by default. Enable it before starting the local service. The current user's WinINet LAN proxy is changed only after local listeners are constructed, and the original flags and server are restored on shutdown. Existing bypass exclusions and the PAC URL are left unchanged; PAC and automatic detection are inactive while SR Windows owns the proxy. A global mutex prevents competing SR Windows instances from acquiring the same lease. A durable per-user registry recovery record (not application configuration) is flushed before modifying Windows settings. Restart SR Windows after an unexpected exit to recover the original settings, provided the current settings still match the values SR Windows applied. External changes are not overwritten. If recovery reports an error, inspect Windows proxy settings before continuing. This is not WinHTTP, VPN, TUN, or a system-wide kill switch.
 
+## Memory and learner diagnostics
+
+The GUI samples the current process once per second. Private committed bytes use a decimal 32 MB budget; working set and peak working set are reported separately. The private peak is the maximum sampled value, not the OS lifetime peak. The learner display reports only calls reaching adaptive routing and accepted feedback callbacks, not global ACL/UDP route totals or verified application successes. Counters are aggregate, in-memory and reset per service generation. No hostname or payload is logged.
+
+Use [the Windows memory test procedure](docs/memory-validation.md) to record repeatable samples and enforce the steady-state budget when appropriate. No budget compliance is claimed until actual representative workloads have been measured.
+
 ## Startup and traffic
 
 Use **Launch on login** to register the current executable with the current user's Windows Run key. The registration is an operating-system setting, not a second application configuration. A different executable copy's registration is not overwritten. If the executable is moved, disable the previous registration before moving it. **Hide to tray on login** and **Start proxy on login** are opt-in settings in config.toml and apply only to launches with the startup flag. Save the configuration before signing out. Automatic proxy startup is skipped after a recovery error or without a valid saved selection.
 
-The traffic display uses the upstream shared transport counters. It shows upload and download rates and per-worker cumulative bytes; starting a new worker resets the counters; hot switching preserves them. These are transport-level values, not application payload, per-destination usage, or total system traffic.
+The traffic display uses the upstream shared transport counters. It shows upload and download rates and per-generation cumulative bytes. Starting, switching nodes or detecting a network change resets the counters. These are transport-level values, not application payload, per-destination usage, or total system traffic.
 
 ## Node tools
 
@@ -201,6 +207,7 @@ Only one SR Windows instance may run per interactive Windows session. A second l
 - src/startup.rs: opt-in Windows logon registration.
 - src/instance.rs: session-scoped application instance guard.
 - src/traffic.rs: shared upstream traffic counters and rate sampling.
+- src/memory.rs: Windows process memory diagnostics.
 - src/probe.rs: bounded encrypted tunnel connectivity timing.
 - src/dns.rs: optional upstream DNS relay configuration.
 - src/resources.rs: atomic geodata generation activation.

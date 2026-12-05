@@ -15,7 +15,9 @@ use windows_sys::Win32::{
         },
         Ndis::IfOperStatusUp,
     },
-    Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6, SOCKET_ADDRESS},
+    Networking::WinSock::{
+        AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6, SOCKET_ADDRESS,
+    },
 };
 
 const MAX_BUFFER: usize = 256 * 1024;
@@ -35,11 +37,19 @@ fn address_hash(address: &SOCKET_ADDRESS) -> Option<u64> {
         match (*ptr).sa_family {
             AF_INET if length >= size_of::<SOCKADDR_IN>() => {
                 AF_INET.hash(&mut hash);
-                (*ptr.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr.hash(&mut hash);
+                (*ptr.cast::<SOCKADDR_IN>())
+                    .sin_addr
+                    .S_un
+                    .S_addr
+                    .hash(&mut hash);
             }
             AF_INET6 if length >= size_of::<SOCKADDR_IN6>() => {
                 AF_INET6.hash(&mut hash);
-                (*ptr.cast::<SOCKADDR_IN6>()).sin6_addr.u.Byte.hash(&mut hash);
+                (*ptr.cast::<SOCKADDR_IN6>())
+                    .sin6_addr
+                    .u
+                    .Byte
+                    .hash(&mut hash);
             }
             _ => return None,
         }

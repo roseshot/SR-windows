@@ -11,6 +11,8 @@ mod downloads;
 #[cfg(windows)]
 mod instance;
 #[cfg(windows)]
+mod memory;
+#[cfg(windows)]
 mod network;
 mod probe;
 mod proxy;

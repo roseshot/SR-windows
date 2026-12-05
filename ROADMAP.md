@@ -22,7 +22,7 @@ SR Windows is pre-release. Milestones are implementation/verification order, not
 | M4 Local adaptive policy | Implemented, pending validation | Separate 4096-weight AdaGrad logistic models, exact host/port LRU history with TTL and aging epochs, bounded fractional Bayesian reward evidence, direct dial EWMA, evidence-gated rate-limited exploration, SNI mismatch restriction, DNS/transport separation. Remaining: empirical calibration, workload benchmarks and network/node-specific epochs. |
 | M5 Network lifecycle | Implemented, pending validation | Best-effort local Windows adapter fingerprint, unknown-network direct-learning gate, one active runtime/model generation, full cache/UDP/observer disposal on network or node change, system proxy lease continuity, UI flow reset. Remaining: real network transition and memory benchmarks, finer identity detection. Existing connections must reconnect; no inactive models retained. |
 | M6 TUN / GeoIP | Optional scope, not implemented | Dedicated TUN inbound, routing loop prevention, IPv4/IPv6, DNS handling and rollback, privilege/driver/distribution review. Do not add GeoIP before TUN. |
-| M7 UI / diagnostics | Partial | Explain route reason, aggregate direct/proxy traffic and DNS/cache/model counters, editable current schema, reset history/model. |
+| M7 UI / diagnostics | Partial | Process private bytes, sampled private peak, working set and OS peak; aggregate adaptive decisions and DNS/dial/two-way feedback counters; generation-reset traffic display. Remaining: explicit ACL/DNS/UDP route explanations, cache statistics and manual history reset. |
 | M8 Release validation | Not complete | Coordinated tagged release of the client, patched Windows/Linux services and exact patched source;  Real-network DNS interference/CDN/ECH/QUIC/IPv6 tests, compatibility matrix, throughput and memory benchmarks, packaging/security review. |
 
 ## Current architecture boundary
@@ -39,4 +39,4 @@ TCP learns only on explicitly enabled policy; UDP uses rules/default with an ass
 - Zero cross-source DNS lookups per resolution, zero non-TUN GeoIP loading, zero MITM/replay.
 - CI: formatting, Clippy, tests, Windows x64 link and opt-in/default core isolation.
 
-Current focus: validate M4/M5 together, measure real Windows process memory under the 32 MB budget, then finish M7 diagnostics and remaining M1/M3 resolver integration. Continue M1/M3 resolver and diagnostics integration without cross-source lookups. TUN is not assumed mandatory for the first release.
+Current focus: validate M4/M5/M7 together and run the documented Windows memory workloads under the 32 MB budget. The sampler and optional CI idle baseline are implemented, but representative budget and performance measurements remain open; then finish M1/M3 integration and route diagnostics. Continue M1/M3 resolver and diagnostics integration without cross-source lookups. TUN is not assumed mandatory for the first release.

@@ -108,6 +108,8 @@ pub struct App {
     worker: Option<Worker>,
     traffic: crate::traffic::Traffic,
     #[cfg(windows)]
+    memory: crate::memory::Memory,
+    #[cfg(windows)]
     login_registered: bool,
     #[cfg(windows)]
     recovery_failed: bool,
@@ -602,8 +604,8 @@ impl App {
                 Event::Ready(_) => {}
                 Event::Reconnected(flow) if self.status == Status::Running => {
                     self.traffic.attach(flow);
-                    self.notice = "Network or proxy changed. Connections re-established on demand."
-                        .into();
+                    self.notice =
+                        "Network or proxy changed. Connections re-established on demand.".into();
                 }
                 Event::Reconnected(_) => {}
                 Event::Switched(id, result) => {
@@ -613,7 +615,9 @@ impl App {
                             Ok(()) => {
                                 self.proxies.selected = Some(id);
                                 self.sync_draft();
-                                self.changed("Proxy switched. Existing connections must reconnect.");
+                                self.changed(
+                                    "Proxy switched. Existing connections must reconnect.",
+                                );
                             }
                             Err(error) => self.notice = error,
                         }
@@ -635,6 +639,8 @@ impl App {
         }
 
         self.traffic.sample();
+        #[cfg(windows)]
+        self.memory.sample();
 
         #[cfg(windows)]
         if let Some(action) = self.tray.as_ref().and_then(crate::tray::Tray::poll) {
@@ -872,10 +878,26 @@ impl App {
         #[cfg(not(windows))]
         let dns_controls = column![];
 
+        #[cfg(windows)]
+        let diagnostics = column![
+            text(self.memory.summary()).size(13),
+            text(
+                self.worker
+                    .as_ref()
+                    .and_then(Worker::learning_summary)
+                    .unwrap_or_else(|| "Learner inactive".into())
+            )
+            .size(13),
+        ]
+        .spacing(4);
+        #[cfg(not(windows))]
+        let diagnostics = column![];
+
         let content = column![
             text("SR Windows").size(32),
             text(status).size(20),
             text(self.traffic.summary()).size(14),
+            diagnostics,
             row![start, stop, hide, button("Quit").on_press(Message::Quit)].spacing(8),
             text("Proxy list").size(22),
             proxy_rows,
