@@ -5,6 +5,7 @@ The server is a standalone ssserver from the same prepared upstream tree.
 Only synthetic payloads and numeric loopback addresses are used.
 """
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
@@ -14,6 +15,7 @@ import socket
 import socketserver
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -86,7 +88,11 @@ def expect_failure(operation, label):
     raise RuntimeError(f"{label} still works without ssserver; unexpected bypass")
 
 
-def run(executable, server_executable, output):
+def run(executable, server_executable, output, method, combined):
+    password = base64.b64encode(bytes(range(32))).decode('ascii') if method.startswith('2022-') else 'ci-fixture-only'
+    phase = 'release-proxy-tcp-udp' if method == 'aes-256-gcm' else 'release-proxy-2022-tcp-udp'
+    if combined:
+        phase += '-combined'
     output.mkdir(parents=True, exist_ok=True)
     sampler = Path(__file__).with_name("measure-memory.ps1").resolve()
     with tempfile.TemporaryDirectory(prefix="sr-proxy-workload-") as directory, ExitStack() as stack:
@@ -99,15 +105,24 @@ def run(executable, server_executable, output):
         udp_target = serve(stack, udp_echo)
         # Reserve a server port usable by both transports. Keep the echo
         # destinations distinct from the SOCKS listener and the SS server.
-        socks, http, server_port = reserve_ports(3)
-        while server_port == udp_target or socks == udp_target or http == udp_target:
-            socks, http, server_port = reserve_ports(3)
+        socks, http, server_port, dns_port, local_dns, remote_dns = reserve_ports(6)
+        while udp_target in (socks, http, server_port, dns_port, local_dns, remote_dns):
+            socks, http, server_port, dns_port, local_dns, remote_dns = reserve_ports(6)
+        if combined:
+            subprocess.run([
+                sys.executable, str(Path(__file__).with_name('generate-geosite-fixture.py')),
+                '--destination', str(folder / 'resources' / 'geosite.dat'),
+                '--metadata', str(output / f'{phase}-fixture.json'),
+            ], check=True, timeout=30)
+        direct_rules = '["geosite:direct"]' if combined else '[]'
+        proxy_rules = '["geosite:proxy"]' if combined else '[]'
+        enabled = str(combined).lower()
         server_config = folder / "server.json"
         server_config.write_text(json.dumps({
             "server": "127.0.0.1",
             "server_port": server_port,
-            "password": "ci-fixture-only",
-            "method": "aes-256-gcm",
+            "password": password,
+            "method": method,
             "mode": "tcp_and_udp",
         }), encoding="utf-8")
         server = subprocess.Popen([str(server_executable), "-c", str(server_config)], cwd=folder)
@@ -124,25 +139,26 @@ start_proxy_on_login = true
 [routing]
 enabled = true
 default = "proxy"
-direct = []
-proxy = []
+direct_geoip = {enabled}
+direct = {direct_rules}
+proxy = {proxy_rules}
 
 [routing.adaptive]
 enabled = true
 allow_direct_unknown = false
 
 [dns]
-enabled = false
-port = 1053
-direct = "223.5.5.5:53"
-remote = "1.1.1.1:53"
+enabled = {enabled}
+port = {dns_port}
+direct = "127.0.0.1:{local_dns}"
+remote = "127.0.0.1:{remote_dns}"
 
 [[proxies]]
 id = 1
 name = "CI loopback"
 address = "127.0.0.1:{server_port}"
-password = "ci-fixture-only"
-method = "aes-256-gcm"
+password = "{password}"
+method = "{method}"
 ''', encoding="utf-8")
         client = subprocess.Popen([str(binary), "--startup"], cwd=folder)
         stack.callback(stop_process, client)
@@ -168,7 +184,7 @@ method = "aes-256-gcm"
                 subprocess.run([
                     "pwsh", "-NoProfile", "-File", str(sampler),
                     "-ProcessId", str(client.pid),
-                    "-Phase", "release-proxy-tcp-udp",
+                    "-Phase", phase,
                     "-WarmupSeconds", "10", "-Samples", "30",
                     "-OutputDirectory", str(output),
                 ], check=True, timeout=90)
@@ -202,7 +218,11 @@ method = "aes-256-gcm"
             if read_exact(stream, 2) != bytes([5, 0]):
                 raise RuntimeError("SOCKS listener stopped during negative control")
         report = {
-            "route": "default proxy, numeric loopback, aes-256-gcm",
+            "route": "default proxy, numeric loopback",
+            "method": method,
+            "geosite_selected_rules": 20000 if combined else 0,
+            "geoip_cn_cidrs": 10000 if combined else 0,
+            "direct_geoip_enabled": combined,
             "tcp_connections": TCP_COUNT,
             "udp_associations": UDP_COUNT,
             "tcp_exchanges": sum(tcp_counts),
@@ -213,10 +233,10 @@ method = "aes-256-gcm"
             "server_stop_negative_control": "passed",
             "adaptive_enabled": True,
             "exploration_enabled": False,
-            "dns_relay_enabled": False,
+            "dns_relay_enabled": combined,
             "system_proxy_enabled": False,
         }
-        (output / "release-proxy-tcp-udp-workload.json").write_text(
+        (output / f"{phase}-workload.json").write_text(
             json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, indent=2))
 
@@ -226,5 +246,7 @@ if __name__ == "__main__":
     parser.add_argument("--executable", type=Path, required=True)
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=Path("memory-results"))
+    parser.add_argument("--method", choices=["aes-256-gcm", "2022-blake3-aes-256-gcm"], default="aes-256-gcm")
+    parser.add_argument("--combined", action="store_true", help="Load synthetic GeoSite/GeoIP and enable DNS relay; numeric traffic only")
     args = parser.parse_args()
-    run(args.executable.resolve(strict=True), args.server.resolve(strict=True), args.output.resolve())
+    run(args.executable.resolve(strict=True), args.server.resolve(strict=True), args.output.resolve(), args.method, args.combined)

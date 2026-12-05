@@ -313,7 +313,7 @@ diff --git a/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs b/c
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,362 @@
 +//! Resolve opt-in adaptive direct TCP destinations using only the selected local resolver.
 +//!
 +//! Responses are untrusted candidates, not authenticated DNS data. Never query the
@@ -436,20 +436,23 @@ new file mode 100644
 +            let a = a.ok().flatten();
 +            let aaaa = aaaa.ok().flatten();
 +            let answered = a.is_some() || aaaa.is_some();
-+            let mut v4 = a.unwrap_or_default();
-+            let mut v6 = aaaa.unwrap_or_default();
-+            // Keep room for both families even when one response is very large.
-+            v4.truncate(MAX_CANDIDATES / 2);
-+            v6.truncate(MAX_CANDIDATES / 2);
 +            let mut seen = HashSet::new();
 +            let mut ttl = MAX_TTL;
-+            let addresses: Vec<_> = v4.into_iter().chain(v6).filter_map(|(ip, record_ttl)| {
-+                if !public_candidate(ip) || !seen.insert(ip) {
-+                    return None;
++            let mut addresses = Vec::new();
++            // Reject invalid and duplicate addresses before consuming either
++            // family's quota. An invalid prefix of answers must not hide good candidates.
++            for family in [a.unwrap_or_default(), aaaa.unwrap_or_default()] {
++                let mut count = 0;
++                for (ip, record_ttl) in family {
++                    if !public_candidate(ip) || !seen.insert(ip) {
++                        continue;
++                    }
++                    ttl = ttl.min(u64::from(record_ttl));
++                    addresses.push(ip);
++                    count += 1;
++                    if count == MAX_CANDIDATES / 2 { break; }
 +                }
-+                ttl = ttl.min(u64::from(record_ttl));
-+                Some(ip)
-+            }).collect();
++            }
 +            let answer = if addresses.is_empty() {
 +                Err(if timed_out {
 +                    DnsFailure::Timeout
@@ -517,30 +520,52 @@ new file mode 100644
 +    {
 +        return None;
 +    }
-+    // Follow only aliases reachable from the queried name, not unrelated additional records.
-+    let mut names = HashSet::from([query.name().clone()]);
-+    for _ in 0..16 {
-+        let mut added = false;
++    // A DNS CNAME chain is a single path. Reject cycles, conflicting aliases
++    // and address data at an alias owner. Ignore unrelated answers/additionals.
++    // Never resolve another name, even if a terminal address is missing.
++    let mut owner = query.name().clone();
++    let mut visited = HashSet::new();
++    let mut ttl = u32::MAX;
++    for depth in 0..=16 {
++        if !visited.insert(owner.clone()) { return None; }
++        let mut next: Option<Name> = None;
++        let mut addresses = Vec::new();
++        let mut has_address = false;
 +        for record in &message.answers {
-+            if names.contains(&record.name) {
-+                if record.dns_class == DNSClass::IN && let RData::CNAME(ref alias) = record.data {
-+                    added |= names.insert(alias.0.clone());
++            if record.name != owner || record.dns_class != DNSClass::IN { continue; }
++            match &record.data {
++                RData::CNAME(alias) => {
++                    if next.as_ref().is_some_and(|name| name != &alias.0) { return None; }
++                    next = Some(alias.0.clone());
++                    ttl = ttl.min(record.ttl);
 +                }
++                RData::A(ip) => {
++                    has_address = true;
++                    if query.query_type() == RecordType::A {
++                        addresses.push((IpAddr::V4(Ipv4Addr::from(*ip)), record.ttl));
++                    }
++                }
++                RData::AAAA(ip) => {
++                    has_address = true;
++                    if query.query_type() == RecordType::AAAA {
++                        addresses.push((IpAddr::V6(Ipv6Addr::from(*ip)), record.ttl));
++                    }
++                }
++                _ => {}
 +            }
 +        }
-+        if !added { break; }
++        if let Some(alias) = next {
++            if has_address || depth == 16 { return None; }
++            owner = alias;
++        } else {
++            // Each returned TTL must also respect every traversed CNAME.
++            for (_, record_ttl) in &mut addresses {
++                *record_ttl = (*record_ttl).min(ttl);
++            }
++            return Some(addresses);
++        }
 +    }
-+    let ttl = message.answers.iter().map(|record| record.ttl).min().unwrap_or(0);
-+    Some(message.answers.iter().filter_map(|record| {
-+        if !names.contains(&record.name) || record.record_type() != query.query_type() || record.dns_class != DNSClass::IN {
-+            return None;
-+        }
-+        match record.data {
-+            RData::A(ip) => Some((IpAddr::V4(Ipv4Addr::from(ip)), ttl)),
-+            RData::AAAA(ip) => Some((IpAddr::V6(Ipv6Addr::from(ip)), ttl)),
-+            _ => None,
-+        }
-+    }).collect())
++    None
 +}
 +
 +fn public_candidate(ip: IpAddr) -> bool {
@@ -584,6 +609,62 @@ new file mode 100644
 +        assert!(second.lock().await.as_ref().unwrap().answer.is_ok());
 +        let other = cache.slot((key.0, "127.0.0.2:53".parse().unwrap())).unwrap();
 +        assert!(!Arc::ptr_eq(&first, &other));
++    }
++
++    fn wire_name(name: &str) -> Vec<u8> {
++        let mut bytes = Vec::new();
++        for label in name.split('.') {
++            bytes.push(label.len() as u8);
++            bytes.extend_from_slice(label.as_bytes());
++        }
++        bytes.push(0);
++        bytes
++    }
++
++    fn response(records: &[(&str, u16, u32, Vec<u8>)]) -> Message {
++        let mut bytes = vec![0, 42, 0x81, 0x80, 0, 1];
++        bytes.extend_from_slice(&(records.len() as u16).to_be_bytes());
++        bytes.extend_from_slice(&[0, 0, 0, 0]);
++        bytes.extend(wire_name("target.invalid"));
++        bytes.extend_from_slice(&[0, 1, 0, 1]);
++        for (name, kind, ttl, data) in records {
++            bytes.extend(wire_name(name));
++            bytes.extend_from_slice(&kind.to_be_bytes());
++            bytes.extend_from_slice(&[0, 1]);
++            bytes.extend_from_slice(&ttl.to_be_bytes());
++            bytes.extend_from_slice(&(data.len() as u16).to_be_bytes());
++            bytes.extend(data);
++        }
++        Message::from_vec(&bytes).unwrap()
++    }
++
++    #[test]
++    fn cname_chain_uses_only_terminal_reachable_addresses_and_alias_ttl() {
++        let message = response(&[
++            ("unrelated.invalid", 1, 1, vec![8, 8, 8, 8]),
++            ("target.invalid", 5, 12, wire_name("alias.invalid")),
++            ("alias.invalid", 5, 8, wire_name("final.invalid")),
++            ("final.invalid", 1, 60, vec![1, 2, 3, 4]),
++        ]);
++        let query = &message.queries[0];
++        assert_eq!(answer_addresses(&message, query, 42),
++            Some(vec![("1.2.3.4".parse().unwrap(), 8)]));
++        assert!(answer_addresses(&message, query, 43).is_none());
++    }
++
++    #[test]
++    fn cname_conflicts_cycles_and_alias_address_data_are_rejected() {
++        let alias = ("target.invalid", 5, 30, wire_name("alias.invalid"));
++        for records in [
++            vec![alias.clone(), ("target.invalid", 5, 30, wire_name("other.invalid"))],
++            vec![alias.clone(), ("alias.invalid", 5, 30, wire_name("target.invalid"))],
++            vec![alias.clone(), ("target.invalid", 1, 30, vec![1, 2, 3, 4])],
++        ] {
++            let message = response(&records);
++            assert!(answer_addresses(&message, &message.queries[0], 42).is_none());
++        }
++        let message = response(&[alias]);
++        assert_eq!(answer_addresses(&message, &message.queries[0], 42), Some(vec![]));
 +    }
 +
 +    #[test]
