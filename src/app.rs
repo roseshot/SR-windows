@@ -112,7 +112,16 @@ impl App {
             .active()
             .ok_or_else(|| "Add or select a proxy first.".to_owned())
             .and_then(|proxy| self.proxies.with_ports(&proxy.profile).build())
-            .and_then(Worker::start);
+            .and_then(|config| {
+                #[cfg(windows)]
+                {
+                    Worker::start(config, self.proxies.routing.clone())
+                }
+                #[cfg(not(windows))]
+                {
+                    Worker::start(config)
+                }
+            });
         match result {
             Ok(worker) => {
                 self.worker = Some(worker);
@@ -230,7 +239,7 @@ impl App {
                         self.sync_draft();
                         "Configuration loaded.".into()
                     }
-                    Ok(None) => "No config.yaml found beside the executable.".into(),
+                    Ok(None) => "No config.toml found beside the executable.".into(),
                     Err(error) => error,
                 };
             }
@@ -496,7 +505,7 @@ impl App {
             text("To use the system proxy, manually configure the HTTP listener in Windows. Disable or restore it before stopping the proxy.").size(14),
             text(&self.notice).size(15),
             text("Apply edits before starting or switching. Save once to enable auto-save.").size(13),
-            text("config.yaml stores credentials in plain text. Keep it private.").size(13),
+            text("config.toml stores credentials in plain text. Keep it private.").size(13),
         ]
         .spacing(10)
         .padding(24);

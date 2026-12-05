@@ -15,6 +15,8 @@ pub struct ProxyList {
     pub selected: Option<u64>,
     pub socks_port: String,
     pub http_port: String,
+    #[cfg(windows)]
+    pub routing: crate::routing::Policy,
 }
 
 impl Default for ProxyList {
@@ -24,6 +26,8 @@ impl Default for ProxyList {
             selected: None,
             socks_port: "1080".into(),
             http_port: "1081".into(),
+            #[cfg(windows)]
+            routing: crate::routing::Policy::default(),
         }
     }
 }
@@ -53,7 +57,7 @@ impl ProxyList {
         }
         let mut ids = std::collections::HashSet::new();
         for proxy in &self.proxies {
-            if proxy.id == 0 || !ids.insert(proxy.id) {
+            if proxy.id == 0 || proxy.id > i64::MAX as u64 || !ids.insert(proxy.id) {
                 return Err("Proxy IDs must be unique and nonzero.".into());
             }
             if proxy.name.trim().is_empty() {
@@ -77,6 +81,7 @@ impl ProxyList {
             .max()
             .unwrap_or(0)
             .checked_add(1)
+            .filter(|id| *id <= i64::MAX as u64)
             .ok_or("No more proxy IDs are available.")?;
         let profile = self.with_ports(profile);
         profile.build()?;

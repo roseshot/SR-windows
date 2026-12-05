@@ -1,8 +1,0 @@
-# Copy to routing.yaml beside the executable and provide the referenced databases.
-enabled: false
-default: proxy
-direct:
-  - geoip:private
-  - geoip:cn
-  - geosite:cn
-proxy: []

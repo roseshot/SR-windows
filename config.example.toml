@@ -1,0 +1,18 @@
+# Copy to config.toml beside the executable and replace the example credentials.
+[proxy]
+selected = 1
+socks_port = 1080
+http_port = 1081
+
+[routing]
+enabled = false
+default = "proxy"
+direct = ["geoip:private", "geoip:cn", "geosite:cn"]
+proxy = []
+
+[[proxies]]
+id = 1
+name = "Example"
+address = "example.org:8388"
+password = "your-password"
+method = "aes-256-gcm"

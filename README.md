@@ -12,7 +12,7 @@ A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/sh
 - Windows system tray with show and quit actions.
 - Explicit start, stop, and shutdown states.
 - Multiple named proxies with stable IDs, editing, selection, duplication, removal, ordering, and batch SIP002 import.
-- Portable YAML proxy list with version 1 migration and opt-in automatic saving.
+- A single portable TOML configuration with opt-in automatic saving.
 - Credentials and share URLs are excluded from application debug output.
 
 ## Build
@@ -50,48 +50,49 @@ Local readiness does not prove that the remote server is reachable or that its c
     curl.exe --proxy socks5h://127.0.0.1:1080 https://example.com
     curl.exe --proxy http://127.0.0.1:1081 https://example.com
 
-## Proxy list and configuration
+## Configuration
 
-Select **Save configuration** to write config.yaml beside the executable and enable auto-save for committed list changes. Existing configuration is loaded at startup. **Delete saved configuration** removes the file and disables auto-save without clearing the in-memory list. Port edits are saved explicitly or on start. Unapplied editor changes are discarded when changing selection.
+The only application configuration is config.toml beside the executable. Copy [config.example.toml](config.example.toml) or select **Save configuration** in the UI to create it and enable auto-save. Existing configuration is loaded at startup. **Delete saved configuration** removes the file and disables auto-save without clearing the in-memory list. Unapplied editor changes are discarded when changing selection. Manual edits require loading the configuration again or restarting the application.
 
-```yaml
-version: 2
-proxy:
-  selected: 1
-  socks_port: 1080
-  http_port: 1081
-proxies:
-  - id: 1
-    name: Example
-    address: "example.org:8388"
-    password: "your-password"
-    method: aes-256-gcm
+```text
+SR-Windows/
+  sr-windows.exe
+  config.toml
+  resources/
+    geoip.dat
+    geosite.dat
 ```
 
-IDs are unique within the list; selection does not depend on order. All proxies share the local ports. Version 1 YAML migrates in memory on load and is written as version 2 on the next save. Unsupported versions, invalid selections, duplicate IDs and invalid configurations are rejected.
+```toml
+[proxy]
+selected = 1
+socks_port = 1080
+http_port = 1081
 
-Passwords and server information are stored in plain text. Keep config.yaml private. Saves use atomic replacement; the executable directory must be writable. Older DPAPI files and registry values are not automatically imported or deleted.
+[routing]
+enabled = false
+default = "proxy"
+direct = ["geoip:private", "geoip:cn", "geosite:cn"]
+proxy = []
 
+[[proxies]]
+id = 1
+name = "Example"
+address = "example.org:8388"
+password = "your-password"
+method = "aes-256-gcm"
+```
+
+IDs are unique within the list and selection is independent of order. All proxies share the local ports. An empty list omits selected. Invalid selections, duplicate IDs and unknown fields are rejected. Passwords and server information are stored in plain text. Keep config.toml private. Saves replace the file atomically and may reformat or remove comments. The executable directory must be writable.
 
 ## GeoIP and GeoSite routing
 
-SR Windows can use the protobuf databases from [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) without another proxy core. Download [geoip.dat](https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat) and [geosite.dat](https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat) beside the executable. Verify the corresponding upstream SHA-256 files before using the data. Rule databases are not bundled or downloaded automatically.
+Download the upstream [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) databases into the resources directory beside the executable, as described in [resources/README.md](resources/README.md). Rule databases are not bundled or downloaded automatically.
 
-Create an optional routing.yaml beside the executable:
+The routing table in config.toml controls split routing. Only referenced databases are read. Categories are case-insensitive; positive GeoSite attribute selectors such as geosite:steam@cn are supported. Domain rules support substring, suffix, exact matching and compatible regular expressions. IP rules support IPv4 and IPv6 CIDR. Missing or invalid data prevents startup when routing is enabled. Disabled routing retains proxy-all behavior. Stop the service and reload the configuration before applying manual edits; restart the service to reload rule data.
 
-```yaml
-enabled: true
-default: proxy
-direct:
-  - geoip:private
-  - geoip:cn
-  - geosite:cn
-proxy: []
-```
+Routing uses the native shadowsocks ACL, not V2Ray's ordered router. Explicit proxy domains take precedence over direct domains; direct IP rules take precedence over proxy IP rules. Unmatched domains may be resolved locally for CIDR matching according to the upstream ACL strategy. Use disjoint categories where possible. Reject rules, inverse IP categories, negative attribute selectors, incompatible regexes and V2Ray's full routing configuration are not supported. This is split routing for the local listeners, not system-wide routing or DNS leak prevention.
 
-Only referenced databases are read. Categories are case-insensitive and GeoSite supports positive attribute selectors such as geosite:steam@cn. Domain rules support substring, suffix, exact matching and compatible regular expressions; IP rules support IPv4 and IPv6 CIDR. Missing or invalid data prevents startup when routing is enabled. With no policy or with enabled set to false, the existing proxy-all behavior is unchanged. Restart the local service to reload data or policy.
-
-Routing uses the native shadowsocks ACL, not V2Ray's ordered router. Explicit proxy domains take precedence over direct domains; direct IP rules take precedence over proxy IP rules. Unmatched domains may be resolved locally for CIDR matching according to the upstream ACL strategy. Use disjoint categories where possible. Reject rules, inverse IP categories, negative attribute selectors, incompatible regexes and V2Ray's full routing configuration are not supported. This is split routing for the local proxy listeners, not system-wide routing or DNS leak prevention.
 
 ## Architecture
 
@@ -100,7 +101,7 @@ Routing uses the native shadowsocks ACL, not V2Ray's ordered router. Explicit pr
 - src/service.rs: dedicated Tokio runtime, cancellation, and lifecycle events.
 - src/tray.rs: native Windows tray integration.
 - src/proxy.rs: proxy identity, selection, ordering, and batch import.
-- src/storage.rs: executable-relative YAML list persistence, validation, and migration.
+- src/storage.rs: executable-relative TOML configuration persistence and validation.
 - src/routing.rs: protobuf geodata decoding and native ACL compilation.
 
 The UI owns the active worker and allows edits only while it is stopped. A dedicated runtime isolates networking from the GUI, and shutdown disposes of the runtime before another worker can start. Local listeners are loopback-only by design.

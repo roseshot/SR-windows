@@ -18,7 +18,10 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(config: Config) -> Result<Self, String> {
+    pub fn start(
+        config: Config,
+        #[cfg(windows)] policy: crate::routing::Policy,
+    ) -> Result<Self, String> {
         let (stop, mut cancellation) = oneshot::channel();
         let (sender, events) = mpsc::channel();
         thread::Builder::new()
@@ -27,7 +30,7 @@ impl Worker {
                 let result = (|| {
                     // Parsing large rule databases belongs on the worker, not the UI thread.
                     #[cfg(windows)]
-                    let (config, _acl_file) = crate::routing::configure(config)?;
+                    let (config, _acl_file) = crate::routing::configure(config, &policy)?;
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()

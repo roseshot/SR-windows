@@ -24,11 +24,9 @@ rustc-ice-*.txt
 #.idea/
 
 # Local application configuration (contains credentials)
-config.dat
-config.yaml
-config.yaml.tmp-*
+config.toml
+config.toml.tmp-*
 
-# Local routing policy and downloaded geodata
-routing.yaml
-geoip.dat
-geosite.dat
+# Downloaded routing resources
+resources/*.dat
+resources/*.sha256sum

@@ -1,17 +1,16 @@
 //! Translate V2Ray geodata into the native shadowsocks ACL on worker startup.
 
 use std::fs::File;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
 use prost::Message;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use shadowsocks_service::{acl::AccessControl, config::Config};
 use tempfile::NamedTempFile;
 
 const MAX_DATA: u64 = 64 * 1024 * 1024;
-const MAX_POLICY: u64 = 64 * 1024;
 
 // Wire tags match v2fly/v2ray-core/app/router/routercommon/common.proto.
 // Unknown protobuf fields are ignored for forward compatibility.
@@ -69,7 +68,7 @@ struct Cidr {
     prefix: u32,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum DefaultRoute {
     #[default]
@@ -77,12 +76,12 @@ enum DefaultRoute {
     Direct,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-struct Policy {
-    enabled: bool,
+pub struct Policy {
+    pub enabled: bool,
     default: DefaultRoute,
-    direct: Vec<String>,
+    pub direct: Vec<String>,
     proxy: Vec<String>,
 }
 
@@ -110,7 +109,7 @@ fn read_limited(file: File, limit: u64) -> Result<Vec<u8>, String> {
 
 fn read_data(directory: &Path, name: &str) -> Result<Vec<u8>, String> {
     let file = File::open(directory.join(name))
-        .map_err(|_| format!("Unable to open {name} beside the executable."))?;
+        .map_err(|_| format!("Unable to open resources/{name}."))?;
     read_limited(file, MAX_DATA)
 }
 
@@ -246,24 +245,20 @@ fn compile(directory: &Path, policy: &Policy) -> Result<NamedTempFile, String> {
     Ok(acl)
 }
 
-pub fn configure(mut config: Config) -> Result<(Config, Option<NamedTempFile>), String> {
-    let executable = std::env::current_exe().map_err(|_| "Unable to locate executable.")?;
-    let directory = executable
-        .parent()
-        .ok_or("Unable to locate executable directory.")?;
-    let file = match File::open(directory.join("routing.yaml")) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok((config, None)),
-        Err(_) => return Err("Unable to open routing.yaml.".into()),
-    };
-    let bytes = read_limited(file, MAX_POLICY)?;
-    let yaml = std::str::from_utf8(&bytes).map_err(|_| "Routing policy must be UTF-8.")?;
-    let policy: Policy = serde_saphyr::from_str(yaml).map_err(|_| "Invalid routing.yaml.")?;
+pub fn configure(
+    mut config: Config,
+    policy: &Policy,
+) -> Result<(Config, Option<NamedTempFile>), String> {
     if !policy.enabled {
         return Ok((config, None));
     }
-    // An enabled but invalid policy must not silently change the traffic route.
-    let acl = compile(directory, &policy)?;
+    let executable = std::env::current_exe().map_err(|_| "Unable to locate executable.")?;
+    let directory = executable
+        .parent()
+        .ok_or("Unable to locate executable directory.")?
+        .join("resources");
+    // Invalid or missing geodata must not silently change the traffic route.
+    let acl = compile(&directory, policy)?;
     config.acl = Some(
         AccessControl::load_from_file(acl.path()).map_err(|_| "Unable to compile routing ACL.")?,
     );
