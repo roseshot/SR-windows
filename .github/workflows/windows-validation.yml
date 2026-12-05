@@ -106,18 +106,19 @@ jobs:
             throw "Independently prepared core differs from validation receipt."
           }
           Get-Content core-input/UPSTREAM.json
-      - name: Resolve client lockfile before all builds
+      - name: Verify committed client lockfile or resolve candidate
         env:
           RELEASE_GATE: ${{ inputs.release_gate == true }}
-          CANDIDATE_TAG: ${{ inputs.upstream_tag || '' }}
+          CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
         run: |
-          if ($env:RELEASE_GATE -eq 'true') {
-            git ls-files --error-unmatch Cargo.lock
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path Cargo.lock)) { throw "Commit Cargo.lock before release." }
-          } elseif ($env:CANDIDATE_TAG -ne '' -or "${{ github.event_name }}" -eq 'schedule' -or -not (Test-Path Cargo.lock)) {
+          git ls-files --error-unmatch Cargo.lock
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path Cargo.lock)) { throw "Client Cargo.lock must be committed." }
+          if ($env:CANDIDATE_TAG -and $env:RELEASE_GATE -ne 'true') {
             cargo generate-lockfile
-            if ($LASTEXITCODE -ne 0) { throw "Client lockfile resolution failed." }
+            if ($LASTEXITCODE -ne 0) { throw "Candidate lockfile resolution failed." }
           }
+          cargo metadata --locked --no-deps --format-version 1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Client lockfile does not match the selected source." }
           New-Item -ItemType Directory -Path memory-results -Force | Out-Null
           Copy-Item Cargo.lock memory-results/Cargo.lock
       - name: Verify Rust formatting
@@ -191,17 +192,9 @@ jobs:
           if (Test-Path Cargo.lock) {
             Write-Output "Client Cargo.lock SHA256: $((Get-FileHash Cargo.lock -Algorithm SHA256).Hash)"
           }
-      - name: Log generated selected client lockfile for review
-        if: ${{ always() && github.event_name == 'push' }}
-        run: |
-          git ls-files --error-unmatch Cargo.lock 2>$null
-          $tracked = $LASTEXITCODE -eq 0
-          if (-not $tracked -and (Test-Path Cargo.lock)) {
-            Write-Output "::group::Generated client Cargo.lock (not committed)"
-            Get-Content Cargo.lock
-            Write-Output "::endgroup::"
-          }
-          exit 0
+      - name: Verify selected client lockfile stayed unchanged
+        if: ${{ always() && needs.prepare.outputs.candidate_tag == '' }}
+        run: git diff --exit-code -- Cargo.lock
 
   core-compatibility:
     needs: prepare

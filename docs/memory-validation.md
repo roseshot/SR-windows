@@ -146,12 +146,13 @@ within 32,000,000 bytes, and the server-stop negative control passed.
 
 The reusable validation workflow resolves the application lockfile once and uses
 --locked for its subsequent builds. It records the lockfile hash, core receipt,
-executable hash and compiler versions in the CI log. A generated selected
-client Cargo.lock is printed in a collapsed log group on main while the
-application lockfile is absent; it must be reviewed and committed manually.
-A tagged release requires a committed client Cargo.lock before building.
-Candidate upstream checks may resolve a new lockfile; the release gate uses
-the committed lock. GitHub Actions artifacts are not used. Each validation
+executable hash and compiler versions in the CI log. The committed client
+Cargo.lock was recovered from two successful independent no-artifact runs
+47525191821 and 47525499405; both copies were byte-identical and independently
+hashed to ea4f7406fb3177d293db7be5d36bcbead826dbb83dc7c10f8c9387428fd37dff.
+It contains 484 package entries. Selected CI and release builds require it
+and use --locked; candidate upstream checks may resolve a new lockfile only
+in their isolated checkout. No automatic lockfile changes on main. GitHub Actions artifacts are not used. Each validation
 job independently prepares the upstream tree and compares its receipt hash
 against the prepare job output. Candidate dependency resolution differences
 cause a failure, not silent divergence.
@@ -166,7 +167,7 @@ alone. The PowerShell sampler smoke is excluded. This gate does not prove
 production workload, live GeoIP named-target delivery, learned exploration,
 transition memory, P99 or throughput acceptance. The selected-version validation and tagged release builds use the exact Rust
 version in upstream/rust-toolchain.txt; candidate checks may use current stable.
-The application Cargo.lock must still be committed. Runner and native linker
+The application Cargo.lock is now committed. Runner and native linker
 versions are not pinned, so bit-for-bit reproducibility is not claimed.
 
 Commit 465b5dc (run 47523082289) passed all 52 client tests, six controlled
@@ -197,3 +198,9 @@ Commit d069668 passed complete CI (run 47524105167), including 52 client
 tests, 16 exclusive-source DNS cases and zero cross-source queries. The
 AEAD-2022 combined workload maximum was 17,924,096 private bytes (within
 the 32,000,000-byte budget).
+
+The no-artifact workflow at e44e126 (run 47525191821) passed all five jobs and
+the controlled evidence checker: seven phases within budget, combined maximum
+17,743,872 private bytes, 16 DNS cases and zero cross-source queries. Run
+47525499405 independently passed the same gate with a combined maximum of
+17,801,216 private bytes. Neither run uploaded Actions artifacts.

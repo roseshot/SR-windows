@@ -3,3 +3,4 @@ patches/shadowsocks-rust/series text eol=lf
 upstream/*.json text eol=lf
 upstream/*.lock text eol=lf
 scripts/*.py text eol=lf
+Cargo.lock text eol=lf
