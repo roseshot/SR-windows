@@ -182,7 +182,9 @@ impl AdaptiveRouter for Policy {
     }
 
     fn learning_epoch(&self) -> u64 {
-        self.inner.as_ref().map_or(0, |inner| inner.learning_epoch())
+        self.inner
+            .as_ref()
+            .map_or(0, |inner| inner.learning_epoch())
     }
 
     fn reset_learning(&self) -> bool {

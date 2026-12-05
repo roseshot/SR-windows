@@ -45,13 +45,20 @@ def reserve_ports(count):
             stream.close()
 
 
-def connect_socks(socks, target):
+def connect_socks(socks, target, host=None):
     stream = socket.create_connection(("127.0.0.1", socks), timeout=5)
     try:
         stream.sendall(bytes([5, 1, 0]))
         if read_exact(stream, 2) != bytes([5, 0]):
             raise ConnectionError("SOCKS authentication negotiation failed")
-        stream.sendall(bytes([5, 1, 0, 1, 127, 0, 0, 1]) + struct.pack("!H", target))
+        if host is None:
+            destination = bytes([1, 127, 0, 0, 1])
+        else:
+            encoded = host.encode("ascii")
+            if not 1 <= len(encoded) <= 253:
+                raise ValueError("Invalid fixture hostname")
+            destination = bytes([3, len(encoded)]) + encoded
+        stream.sendall(bytes([5, 1, 0]) + destination + struct.pack("!H", target))
         version, status, reserved, address_type = read_exact(stream, 4)
         if (version, status, reserved) != (5, 0, 0):
             raise ConnectionError("SOCKS CONNECT failed")
@@ -73,7 +80,7 @@ def connect_socks(socks, target):
 def exchange(stream):
     stream.sendall(PAYLOAD)
     if read_exact(stream, len(PAYLOAD)) != PAYLOAD:
-        raise ConnectionError("Echo payload mismatch")
+        raise AssertionError("Echo payload mismatch")
 
 
 def traffic(stream, stop):
