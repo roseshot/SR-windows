@@ -4,6 +4,8 @@ mod app;
 mod config;
 #[cfg(windows)]
 mod downloads;
+#[cfg(windows)]
+mod instance;
 mod probe;
 mod proxy;
 #[cfg(windows)]
@@ -22,6 +24,11 @@ mod tray;
 mod storage;
 
 fn main() -> iced::Result {
+    #[cfg(windows)]
+    let Some(_instance) = instance::acquire() else {
+        return Ok(());
+    };
+
     iced::application(app::App::new, app::App::update, app::App::view)
         .title("SR Windows")
         .subscription(app::App::subscription)

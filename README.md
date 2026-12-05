@@ -113,7 +113,11 @@ The traffic display uses the upstream shared transport counters. It shows upload
 
 ## Node tools
 
-Use **Tunnel test** to measure the time for a Shadowsocks TCP connection and HTTP response from detectportal.firefox.com. It tests the selected node directly, without changing active listeners or using routing ACLs. The HTTP endpoint is not TLS-authenticated; this is a connectivity check, not a security guarantee. **Copy URL** exports credentials to the clipboard. HTTPS subscription import accepts plain or Base64-encoded Shadowsocks URL lists; it synchronizes nodes belonging to the same HTTPS source without changing manually managed nodes. Select a managed node and use **Refresh selected** to fetch its source again. Unchanged nodes retain their IDs; removed nodes disappear. An invalid or empty response does not replace the list. Manually editing or duplicating a managed node makes it independent. The source URL may contain credentials and is saved in the same plaintext configuration. Stop the local service before importing subscriptions or updating resources.
+Use **Tunnel test** to measure the time for a Shadowsocks TCP connection and HTTP response from detectportal.firefox.com. It tests the selected node directly, without changing active listeners or using routing ACLs. The HTTP endpoint is not TLS-authenticated; this is a connectivity check, not a security guarantee. **Copy URL** exports credentials to the clipboard. HTTPS subscription import accepts plain or Base64-encoded Shadowsocks URL lists and SIP008 version 1 JSON; it synchronizes nodes belonging to the same HTTPS source without changing manually managed nodes. Select a managed node and use **Refresh selected** to fetch its source again. Unchanged connection profiles retain their local IDs; removed nodes disappear. SIP008 remarks and SIP002 fragments are imported as node names. Provider IDs are validated for uniqueness but are not used as local identity keys. External plugins are unsupported. An invalid or empty response does not replace the list. Manually editing or duplicating a managed node makes it independent. The source URL may contain credentials and is saved in the same plaintext configuration. Stop the local service before importing subscriptions or updating resources.
+
+## Application instance
+
+Only one SR Windows instance may run per interactive Windows session. A second launch displays a native message directing the user to the existing tray instance. The mutex is held for the GUI lifetime and is released by Windows after process termination. This does not replace the separate system proxy recovery lock.
 
 ## Architecture
 
@@ -127,6 +131,7 @@ Use **Tunnel test** to measure the time for a Shadowsocks TCP connection and HTT
 - src/downloads.rs: bounded HTTPS downloads, subscription decoding, and checksum verification.
 - src/system_proxy.rs: recoverable WinINet LAN proxy lease.
 - src/startup.rs: opt-in Windows logon registration.
+- src/instance.rs: session-scoped application instance guard.
 - src/traffic.rs: shared upstream traffic counters and rate sampling.
 - src/probe.rs: bounded encrypted tunnel connectivity timing.
 

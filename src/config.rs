@@ -49,7 +49,7 @@ impl Default for Profile {
 }
 
 impl Profile {
-    pub fn import_url(&mut self, url: &str) -> Result<(), String> {
+    pub fn import_url(&mut self, url: &str) -> Result<Option<String>, String> {
         let server = ServerConfig::from_url(url.trim())
             .map_err(|_| "Invalid or unsupported Shadowsocks URL.".to_owned())?;
         if server.plugin().is_some() {
@@ -65,7 +65,7 @@ impl Profile {
         self.address = server.addr().to_string();
         self.password = Secret(server.export_password());
         self.method = method;
-        Ok(())
+        Ok(server.remarks().map(str::to_owned))
     }
 
     pub fn export_url(&self) -> Result<String, String> {

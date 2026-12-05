@@ -190,7 +190,7 @@ impl ProxyList {
                     && candidate.profile.method == proxy.profile.method
                     && candidate.profile.password.0 == proxy.profile.password.0
             };
-            if replacement.iter().any(&same) {
+            if replacement.iter().any(same) {
                 continue;
             }
             if let Some(existing) = self.proxies.iter().filter(|p| belongs(p)).find(|p| same(p)) {
@@ -201,8 +201,10 @@ impl ProxyList {
                     .checked_add(1)
                     .filter(|id| *id <= i64::MAX as u64)
                     .ok_or("No more proxy IDs are available.")?;
+                if proxy.name == format!("Proxy {}", proxy.id) {
+                    proxy.name = format!("Proxy {next_id}");
+                }
                 proxy.id = next_id;
-                proxy.name = format!("Proxy {next_id}");
             }
             proxy.subscription = Some(Secret(source.into()));
             replacement.push(proxy);
@@ -225,8 +227,8 @@ impl ProxyList {
         let mut count = 0;
         for url in urls.split_whitespace() {
             let mut profile = Profile::default();
-            profile.import_url(url)?;
-            staged.add("", &profile)?;
+            let name = profile.import_url(url)?.unwrap_or_default();
+            staged.add(&name, &profile)?;
             count += 1;
         }
         if count == 0 {
