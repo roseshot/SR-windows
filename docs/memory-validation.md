@@ -274,3 +274,27 @@ No new client runtime instrumentation or Actions Artifact is used.
 The previous reset commit failed Windows formatting only; the exact geoip.rs
 rustfmt difference was corrected in this change. New workload and reset
 regressions require CI verification.
+
+## Learner occupancy and worker lifecycle benchmark
+
+The GUI learner summary now includes current retained history entries out
+of 2,048. The counter is set from the real map size under the existing state
+lock, after feedback and after a decision that changes size, and cleared on
+reset or generation change. It is a fixed atomic counter, not a new history.
+The optimized learner benchmark checks the counter against the full map.
+This does not automatically read the GUI from the separate Python named
+workload; the release named-feedback phase still does not prove occupancy.
+
+A separate ignored optimized Windows test samples private committed bytes
+using the same Win32 counter as the GUI. It runs six Worker start/stop cycles,
+three node switches per cycle (18 total) and one manual learning reset per
+cycle, all in one test process. It checks previous flow-owner release after
+switch and stop, retained ownership after reset, and actual acknowledgments.
+Samples are taken while waiting for events (20 ms polling) and during
+one-second settled windows (100 ms polling). Initial, ready, switched,
+stopped and observed peak bytes are logged. This is an idle worker lifecycle
+diagnostic in the release test executable, not a GUI process or real network
+change/active-traffic measurement. No strict 32 MB gate is applied to this
+test harness, nor is the last-minus-first value assumed to be a leak.
+The actual release GUI retains the eight-phase evidence gate. No Actions
+artifacts are used. New measurements are pending CI.

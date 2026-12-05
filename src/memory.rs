@@ -38,6 +38,11 @@ fn query() -> Option<Sample> {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn test_private_bytes() -> usize {
+    query().expect("Windows process memory counters").private
+}
+
 #[derive(Default)]
 pub struct Memory {
     current: Option<Sample>,

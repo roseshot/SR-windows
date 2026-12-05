@@ -34,6 +34,7 @@ pub struct LearningStats {
     dns_failures: AtomicU64,
     dial_failures: AtomicU64,
     two_way: AtomicU64,
+    history_entries: AtomicU64,
 }
 
 impl LearningStats {
@@ -44,6 +45,7 @@ impl LearningStats {
             &self.dns_failures,
             &self.dial_failures,
             &self.two_way,
+            &self.history_entries,
         ] {
             counter.store(0, Ordering::Relaxed);
         }
@@ -54,14 +56,20 @@ impl LearningStats {
         counter.fetch_add(1, Ordering::Relaxed);
     }
 
+    fn history_size(&self, state: &State) {
+        self.history_entries
+            .store(state.history.entries.len() as u64, Ordering::Relaxed);
+    }
+
     pub fn summary(&self) -> String {
         format!(
-            "Learner: direct {} / proxy {} | DNS failures {} | dial failures {} | two-way observations {}",
+            "Learner: direct {} / proxy {} | DNS failures {} | dial failures {} | two-way observations {} | history {}/{MAX_HISTORY}",
             self.direct.load(Ordering::Relaxed),
             self.proxy.load(Ordering::Relaxed),
             self.dns_failures.load(Ordering::Relaxed),
             self.dial_failures.load(Ordering::Relaxed),
             self.two_way.load(Ordering::Relaxed),
+            self.history_entries.load(Ordering::Relaxed),
         )
     }
 }
@@ -436,7 +444,12 @@ impl AdaptiveRouter for Router {
             && let Ok(mut state) = self.state.lock()
             && let Some(state) = state.as_mut()
         {
-            state.choose(&target, Instant::now())
+            let before = state.history.entries.len();
+            let decision = state.choose(&target, Instant::now());
+            if state.history.entries.len() != before {
+                self.stats.history_size(state);
+            }
+            decision
         } else {
             false
         };
@@ -450,11 +463,9 @@ impl AdaptiveRouter for Router {
             if self.allow_direct
                 && let Ok(mut state) = self.state.lock()
             {
-                state.get_or_insert_with(State::default).dns_failure(
-                    &target,
-                    failure,
-                    Instant::now(),
-                );
+                let state = state.get_or_insert_with(State::default);
+                state.dns_failure(&target, failure, Instant::now());
+                self.stats.history_size(state);
             }
         }
     }
@@ -467,12 +478,9 @@ impl AdaptiveRouter for Router {
             if self.allow_direct
                 && let Ok(mut state) = self.state.lock()
             {
-                state.get_or_insert_with(State::default).direct_dial(
-                    &target,
-                    connected,
-                    elapsed,
-                    Instant::now(),
-                );
+                let state = state.get_or_insert_with(State::default);
+                state.direct_dial(&target, connected, elapsed, Instant::now());
+                self.stats.history_size(state);
             }
         }
     }
@@ -494,12 +502,9 @@ impl AdaptiveRouter for Router {
             if self.allow_direct
                 && let Ok(mut state) = self.state.lock()
             {
-                state.get_or_insert_with(State::default).tunnel(
-                    &target,
-                    direct,
-                    sni,
-                    Instant::now(),
-                );
+                let state = state.get_or_insert_with(State::default);
+                state.tunnel(&target, direct, sni, Instant::now());
+                self.stats.history_size(state);
             }
         }
     }
@@ -611,9 +616,11 @@ mod tests {
             router.observe_tunnel(&address, true, None, 64, 64);
         }
         assert!(router.state.lock().unwrap().is_some());
+        assert_eq!(router.stats.history_entries.load(Ordering::Relaxed), 1);
         let epoch = router.learning_epoch();
         assert!(router.reset_learning());
         assert_ne!(router.learning_epoch(), epoch);
+        assert_eq!(router.stats.history_entries.load(Ordering::Relaxed), 0);
         assert!(router.state.lock().unwrap().is_none());
         assert_eq!(router.stats.summary(), LearningStats::default().summary());
         assert_eq!(router.bypass(&address), Some(false));
@@ -795,6 +802,10 @@ mod tests {
         // The model has seen many unrelated proxy samples. Measure the actual
         // stable decision rather than assuming a synthetic reward forces Direct.
         let expected = router.bypass(&address).unwrap();
+        assert_eq!(
+            router.stats.history_entries.load(Ordering::Relaxed),
+            MAX_HISTORY as u64
+        );
         println!("route_latency full_history_entries={MAX_HISTORY} known_direct={expected}");
         measure_decisions("full_history_known", expected, || {
             router.bypass(std::hint::black_box(&address)).unwrap()

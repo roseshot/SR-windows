@@ -140,6 +140,9 @@ jobs:
       - name: Measure optimized adaptive decision P99 and history cache latency
         if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
         run: cargo test --locked --release --target x86_64-pc-windows-msvc --bin sr-windows route_latency_benchmark -- --ignored --nocapture
+      - name: Measure optimized worker lifecycle process memory
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc --bin sr-windows worker_lifecycle_memory_benchmark -- --ignored --nocapture
       - name: Sample release client at idle, with local core and GeoSite rules
         if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
         run: |

@@ -397,6 +397,101 @@ mod tests {
         assert!(previous.upgrade().is_none());
     }
 
+    // This benchmark uses the optimized test executable, not the GUI binary.
+    // Sample while waiting for actual worker lifecycle events, then after a
+    // fixed settle period. Do not treat its peak as the client release gate.
+    #[test]
+    #[ignore = "release-only lifecycle benchmark; run with --ignored --nocapture"]
+    fn worker_lifecycle_memory_benchmark() {
+        use std::sync::mpsc::RecvTimeoutError;
+        use std::time::Instant;
+
+        fn sample(peak: &mut usize) -> usize {
+            let bytes = crate::memory::test_private_bytes();
+            *peak = (*peak).max(bytes);
+            bytes
+        }
+
+        fn event(worker: &Worker, peak: &mut usize) -> Event {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                sample(peak);
+                match worker.events.recv_timeout(Duration::from_millis(20)) {
+                    Ok(event) => {
+                        sample(peak);
+                        return event;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        assert!(Instant::now() < deadline, "Worker event timed out");
+                    }
+                    Err(RecvTimeoutError::Disconnected) => panic!("Worker disconnected"),
+                }
+            }
+        }
+
+        fn settled(cycle: usize, phase: &str, peak: &mut usize) -> usize {
+            let mut last = sample(peak);
+            for _ in 0..10 {
+                thread::sleep(Duration::from_millis(100));
+                last = sample(peak);
+            }
+            println!("worker_memory cycle={cycle} phase={phase} private_bytes={last}");
+            last
+        }
+
+        let mut peak = 0;
+        let baseline = settled(0, "initial", &mut peak);
+        let mut stopped = baseline;
+        for cycle in 1..=6 {
+            let policy = crate::routing::Policy {
+                enabled: true,
+                adaptive: crate::adaptive::Settings {
+                    enabled: true,
+                    allow_direct_unknown: false,
+                },
+                ..crate::routing::Policy::default()
+            };
+            let mut worker = Worker::start(profile(8388), policy, None).unwrap();
+            let Event::Ready(flow) = event(&worker, &mut peak) else {
+                panic!("Expected ready");
+            };
+            let mut previous = Arc::downgrade(&flow);
+            drop(flow);
+            settled(cycle, "ready", &mut peak);
+            for id in 2..=4 {
+                worker.switch(id, profile(8389)).unwrap();
+                let Event::Reconnected(flow) = event(&worker, &mut peak) else {
+                    panic!("Expected reconnect");
+                };
+                assert!(previous.upgrade().is_none());
+                previous = Arc::downgrade(&flow);
+                drop(flow);
+                assert!(matches!(
+                    event(&worker, &mut peak),
+                    Event::Switched(current, Ok(())) if current == id
+                ));
+                settled(cycle, "switched", &mut peak);
+            }
+            worker.reset_learning().unwrap();
+            assert!(matches!(
+                event(&worker, &mut peak),
+                Event::LearningReset(true)
+            ));
+            assert!(previous.upgrade().is_some());
+            worker.stop();
+            assert!(matches!(
+                event(&worker, &mut peak),
+                Event::Finished(Ok(()))
+            ));
+            assert!(previous.upgrade().is_none());
+            drop(worker);
+            stopped = settled(cycle, "stopped", &mut peak);
+        }
+        println!(
+            "worker_memory cycles=6 switches=18 baseline_private_bytes={baseline} final_private_bytes={stopped} sampled_peak_private_bytes={peak}"
+        );
+    }
+
     #[test]
     fn repeated_generations_release_previous_flow_owners() {
         for _ in 0..3 {
