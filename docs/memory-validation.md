@@ -120,7 +120,11 @@ Proxy hit forces numeric proxy egress for the authorized direct candidate
 path, including a CN result. A Direct alias cannot override GeoIP or promote
 an initially proxied target. Relay provenance can tighten but never authorize
 direct. Cached candidate answers retain the Proxy decision bit, not alias
-names. New tests exercise explicit alias matches, conflicts, unrelated aliases
+names. Ordinary explicit Direct rules also use this path without GeoIP; the
+cache separates local-eligible and public-only resolution modes, and a Proxy
+alias always requires a public candidate. Alias-only response TTL also limits
+the combined cache entry. The real TCP DNS fixture tests both modes and
+private-only Proxy alias rejection. No default-direct unmatched path change. New tests exercise explicit alias matches, conflicts, unrelated aliases
 and repeated cached port selection. Wire-format regressions cover these cases; this is not DNS authenticity
 or DNSSEC verification.
 

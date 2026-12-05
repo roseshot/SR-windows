@@ -2,7 +2,7 @@ diff --git a/crates/shadowsocks-service/src/local/adaptive.rs b/crates/shadowsoc
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/adaptive.rs
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,310 @@
 +//! Optional, instance-scoped routing extension for v1 local services.
 +//!
 +//! Implementations must be nonblocking. Only bounded TLS handshake metadata is exposed.
@@ -69,6 +69,10 @@ new file mode 100644
 +
 +    /// Optional explicit-domain DNS source for a post-resolution IP policy.
 +    fn explicit_direct_dns_endpoint(&self) -> Option<std::net::SocketAddr> { None }
++
++    /// Ordinary explicitly direct names may retain local unicast candidates.
++    /// Strict GeoIP and adaptive direct resolution use public candidates only.
++    fn explicit_direct_allows_local(&self) -> bool { false }
 +
 +    /// Classify an already resolved candidate; never perform DNS here.
 +    fn explicit_direct_ip_bypassed(&self, _ip: std::net::IpAddr) -> bool { false }
@@ -313,7 +317,7 @@ diff --git a/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs b/c
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,433 @@
 +//! Resolve opt-in adaptive direct TCP destinations using only the selected local resolver.
 +//!
 +//! Responses are untrusted candidates, not authenticated DNS data. Never query the
@@ -347,7 +351,7 @@ new file mode 100644
 +const LOOKUP_TIMEOUT: Duration = Duration::from_millis(1200);
 +const RETRY_SUPPRESSION: Duration = Duration::from_secs(3);
 +
-+type CacheKey = (String, SocketAddr);
++type CacheKey = (String, SocketAddr, bool);
 +// Only a bounded decision bit is cached, not the alias names. ACL is immutable
 +// within the SR Windows service generation.
 +type Answer = Result<(Vec<IpAddr>, bool), DnsFailure>;
@@ -360,6 +364,7 @@ new file mode 100644
 +pub(crate) struct AnswerChain {
 +    pub(crate) addresses: Vec<(IpAddr, u32)>,
 +    aliases: Vec<Name>,
++    alias_ttl: u32,
 +}
 +
 +impl AnswerChain {
@@ -425,7 +430,7 @@ new file mode 100644
 +    ) -> Result<ResolvedCandidates, DnsFailure> {
 +        let local = context.adaptive_router().and_then(|router| router.direct_dns_endpoint())
 +            .ok_or(DnsFailure::Unavailable)?;
-+        self.select_at(context, target, opts, local).await
++        self.select_at(context, target, opts, local, false).await
 +    }
 +
 +    pub(crate) async fn select_at(
@@ -434,13 +439,14 @@ new file mode 100644
 +        target: &Address,
 +        opts: &ConnectOpts,
 +        local: SocketAddr,
++        allow_local: bool,
 +    ) -> Result<ResolvedCandidates, DnsFailure> {
 +        let Address::DomainNameAddress(host, port) = target else {
 +            return Err(DnsFailure::InvalidName);
 +        };
 +        let mut name = Name::from_utf8(host).map_err(|_| DnsFailure::InvalidName)?;
 +        name.set_fqdn(true);
-+        let key = (name.to_ascii().to_ascii_lowercase(), local);
++        let key = (name.to_ascii().to_ascii_lowercase(), local, allow_local);
 +        let slot = self.slot(key)?;
 +        // Per-key singleflight; cancellation releases the slot lock and semaphore.
 +        let mut entry = tokio::time::timeout(LOOKUP_TIMEOUT + Duration::from_millis(200), slot.lock())
@@ -462,14 +468,16 @@ new file mode 100644
 +            // Do not allow an inconsistent family to authorize direct access.
 +            let proxy_alias = a.iter().chain(aaaa.iter()).any(|chain| chain.proxy_alias(context));
 +            let mut seen = HashSet::new();
-+            let mut ttl = MAX_TTL;
++            // An alias-only answer in the other family can force proxy too.
++            let mut ttl = a.iter().chain(aaaa.iter()).fold(MAX_TTL, |ttl, chain| ttl.min(u64::from(chain.alias_ttl)));
 +            let mut addresses = Vec::new();
 +            // Reject invalid and duplicate addresses before consuming either
 +            // family's quota. An invalid prefix of answers must not hide good candidates.
 +            for family in [a, aaaa].into_iter().flatten() {
 +                let mut count = 0;
 +                for (ip, record_ttl) in family.addresses {
-+                    if !public_candidate(ip) || !seen.insert(ip) {
++                    let eligible = if allow_local && !proxy_alias { ordinary_candidate(ip) } else { public_candidate(ip) };
++                    if !eligible || !seen.insert(ip) {
 +                        continue;
 +                    }
 +                    ttl = ttl.min(u64::from(record_ttl));
@@ -589,10 +597,19 @@ new file mode 100644
 +            for (_, record_ttl) in &mut addresses {
 +                *record_ttl = (*record_ttl).min(ttl);
 +            }
-+            return Some(AnswerChain { addresses, aliases });
++            return Some(AnswerChain { addresses, aliases, alias_ttl: ttl });
 +        }
 +    }
 +    None
++}
++
++// Explicit Direct rules already authorize local unicast destinations.
++fn ordinary_candidate(ip: IpAddr) -> bool {
++    match ip {
++        IpAddr::V4(ip) => !ip.is_unspecified() && !ip.is_multicast()
++            && !ip.is_broadcast() && ip.octets()[0] != 0 && ip.octets()[0] < 224,
++        IpAddr::V6(ip) => !ip.is_unspecified() && !ip.is_multicast(),
++    }
 +}
 +
 +fn public_candidate(ip: IpAddr) -> bool {
@@ -622,7 +639,7 @@ new file mode 100644
 +    async fn same_key_shares_slot_and_live_slots_are_not_evicted() {
 +        let cache = CandidateCache::default();
 +        let resolver = "127.0.0.1:53".parse().unwrap();
-+        let key = ("example.com.".to_owned(), resolver);
++        let key = ("example.com.".to_owned(), resolver, false);
 +        let first = cache.slot(key.clone()).unwrap();
 +        let second = cache.slot(key.clone()).unwrap();
 +        assert!(Arc::ptr_eq(&first, &second));
@@ -634,7 +651,9 @@ new file mode 100644
 +        assert!(second.try_lock().is_err());
 +        drop(guard);
 +        assert!(second.lock().await.as_ref().unwrap().answer.is_ok());
-+        let other = cache.slot((key.0, "127.0.0.2:53".parse().unwrap())).unwrap();
++        let local = cache.slot((key.0.clone(), resolver, true)).unwrap();
++        assert!(!Arc::ptr_eq(&first, &local));
++        let other = cache.slot((key.0, "127.0.0.2:53".parse().unwrap(), false)).unwrap();
 +        assert!(!Arc::ptr_eq(&first, &other));
 +    }
 +
@@ -725,6 +744,9 @@ new file mode 100644
 +        for address in ["127.0.0.1", "10.1.1.1", "100.64.0.1", "192.0.2.1", "::1", "fc00::1", "2001:db8::1"] {
 +            assert!(!public_candidate(address.parse().unwrap()));
 +        }
++        assert!(ordinary_candidate("127.0.0.1".parse().unwrap()));
++        assert!(ordinary_candidate("192.168.1.1".parse().unwrap()));
++        assert!(!ordinary_candidate("255.255.255.255".parse().unwrap()));
 +        assert!(public_candidate("1.1.1.1".parse().unwrap()));
 +        assert!(public_candidate("2606:4700::1111".parse().unwrap()));
 +    }
@@ -917,7 +939,7 @@ diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crate
          };
          let handle = tokio::spawn(async move { assoc.dispatch_packet(receiver).await });
  
-@@ -514,6 +520,34 @@ where
+@@ -514,6 +520,37 @@ where
  
      async fn dispatch_received_packet(&mut self, target_addr: &Address, data: &[u8]) {
          // Check if target should be bypassed. If so, send packets directly.
@@ -933,7 +955,10 @@ diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crate
 +                }
 +                let route = if !self.balancer.is_empty() {
 +                    match self.context.explicit_direct_destination(target_addr, self.context.connect_opts_ref()).await {
-+                        Some(Ok((direct, target))) => (direct, Some(target)),
++                        Some(Ok((direct, targets))) => {
++                            let Some(target) = targets.first() else { return; };
++                            (direct, Some(Address::SocketAddress(*target)))
++                        },
 +                        Some(Err(_)) => return,
 +                        None => (self.context.extension_decision(target_addr, false).await.is_direct(), None),
 +                    }
@@ -1125,7 +1150,7 @@ diff --git a/crates/shadowsocks-service/src/local/context/extension.rs b/crates/
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/context/extension.rs
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,341 @@
 +//! Instance-scoped routing extension. No state is allocated for the default path.
 +use std::{io, sync::Arc};
 +use shadowsocks::relay::socks5::Address;
@@ -1169,12 +1194,12 @@ new file mode 100644
 +    }
 +
 +    /// Resolve only explicitly bypassed domains at the selected direct source.
-+    /// Prefer a domestic candidate; otherwise pin one numerical proxy target.
++    /// Honor Proxy aliases and optional IP refinement; pin numerical targets.
 +    pub(crate) async fn explicit_direct_destination(
 +        &self,
 +        addr: &Address,
 +        opts: &shadowsocks::net::ConnectOpts,
-+    ) -> Option<Result<(bool, Address), adaptive::DnsFailure>> {
++    ) -> Option<Result<(bool, Vec<std::net::SocketAddr>), adaptive::DnsFailure>> {
 +        if !matches!(addr, Address::DomainNameAddress(..))
 +            || self.explicit_proxy_rule(addr) != Some(false)
 +        {
@@ -1185,17 +1210,20 @@ new file mode 100644
 +        let endpoint = router.explicit_direct_dns_endpoint()?;
 +        let result = async {
 +            let cache = extension.candidate_cache.as_ref().ok_or(adaptive::DnsFailure::Unavailable)?;
-+            let candidates = cache.select_at(self, addr, opts, endpoint).await?;
-+            let selected = if candidates.proxy_alias {
-+                None
++            let candidates = cache.select_at(self, addr, opts, endpoint, router.explicit_direct_allows_local()).await?;
++            let direct: Vec<_> = if candidates.proxy_alias {
++                Vec::new()
 +            } else {
-+                candidates.addresses.iter().find(|candidate| router.explicit_direct_ip_bypassed(candidate.ip()))
++                candidates.addresses.iter().copied()
++                    .filter(|candidate| router.explicit_direct_ip_bypassed(candidate.ip())).collect()
 +            };
-+            let (direct, candidate) = match selected {
-+                Some(candidate) => (true, *candidate),
-+                None => (false, *candidates.addresses.first().ok_or(adaptive::DnsFailure::NoAnswer)?),
-+            };
-+            Ok((direct, Address::SocketAddress(candidate)))
++            if direct.is_empty() {
++                // Proxy a numeric candidate only; no replay or remote re-resolution.
++                let candidate = *candidates.addresses.first().ok_or(adaptive::DnsFailure::NoAnswer)?;
++                Ok((false, vec![candidate]))
++            } else {
++                Ok((true, direct))
++            }
 +        }.await;
 +        Some(result)
 +    }
@@ -1309,14 +1337,15 @@ new file mode 100644
 +    use shadowsocks::net::ConnectOpts;
 +    use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
 +
-+    struct GeoPolicy(SocketAddr);
++    struct GeoPolicy(SocketAddr, bool);
 +
 +    impl adaptive::AdaptiveRouter for GeoPolicy {
 +        fn adaptive_enabled(&self) -> bool { false }
 +        fn bypass(&self, _: &Address) -> Option<bool> { panic!("GeoIP is not an adaptive policy") }
 +        fn explicit_direct_dns_endpoint(&self) -> Option<SocketAddr> { Some(self.0) }
++        fn explicit_direct_allows_local(&self) -> bool { self.1 }
 +        fn explicit_direct_ip_bypassed(&self, ip: IpAddr) -> bool {
-+            ip == "1.2.3.4".parse::<IpAddr>().unwrap()
++            self.1 || ip == "1.2.3.4".parse::<IpAddr>().unwrap()
 +                || ip == "2400:3200::1".parse::<IpAddr>().unwrap()
 +        }
 +    }
@@ -1337,13 +1366,15 @@ new file mode 100644
 +                let name = query.name().to_ascii();
 +                observed.fetch_add(1, Ordering::Relaxed);
 +                let a = query.query_type() == RecordType::A;
-+                let alias = name.starts_with("alias-proxy.") || name.starts_with("alias-direct.");
-+                let alias_wire: &[u8] = if name.starts_with("alias-proxy.") {
++                let alias = name.starts_with("alias-proxy.") || name.starts_with("alias-direct.") || name.starts_with("alias-private.");
++                let alias_wire: &[u8] = if name.starts_with("alias-proxy.") || name.starts_with("alias-private.") {
 +                    b"\x05proxy\x06direct\x07invalid\0"
 +                } else {
 +                    b"\x06direct\x07invalid\0"
 +                };
-+                let ips: Vec<IpAddr> = if alias && a {
++                let ips: Vec<IpAddr> = if name.starts_with("alias-private.") && a {
++                    vec!["127.0.0.1".parse().unwrap()]
++                } else if alias && a {
 +                    vec!["1.2.3.4".parse().unwrap()]
 +                } else if name.starts_with("mixed.") && a {
 +                    vec!["8.8.8.8".parse().unwrap(), "1.2.3.4".parse().unwrap()]
@@ -1412,7 +1443,7 @@ new file mode 100644
 +        let mixed = named("mixed.direct.invalid", 443);
 +        context.set_adaptive_router(None);
 +        assert!(context.explicit_direct_destination(&mixed, &opts).await.is_none());
-+        context.set_adaptive_router(Some(Arc::new(GeoPolicy(endpoint))));
++        context.set_adaptive_router(Some(Arc::new(GeoPolicy(endpoint, false))));
 +        assert!(context.adaptive_router().is_none());
 +        for target in [
 +            named("unknown.invalid", 443),
@@ -1435,7 +1466,7 @@ new file mode 100644
 +            let (actual, target) = context.explicit_direct_destination(&named(host, port), &opts)
 +                .await.unwrap().unwrap();
 +            assert_eq!(actual, direct);
-+            assert_eq!(target, Address::SocketAddress(expected.parse().unwrap()));
++            assert_eq!(target[0], expected.parse::<SocketAddr>().unwrap());
 +        }
 +        assert_eq!(calls.load(Ordering::Relaxed), 10, "two A/AAAA requests per uncached name");
 +        for _ in 0..2 {
@@ -1443,6 +1474,21 @@ new file mode 100644
 +                Some(Err(_))));
 +        }
 +        assert_eq!(calls.load(Ordering::Relaxed), 12, "failure suppression uses the same source");
++        // Ordinary explicit Direct policy, no GeoIP loaded. Private unicast
++        // remains direct, but a Proxy alias may never export a private target.
++        context.set_adaptive_router(Some(Arc::new(GeoPolicy(endpoint, true))));
++        for (host, direct, expected) in [
++            ("foreign.direct.invalid", true, "8.8.8.8:443"),
++            ("private.direct.invalid", true, "127.0.0.1:443"),
++            ("alias-proxy.direct.invalid", false, "1.2.3.4:443"),
++        ] {
++            let (actual, targets) = context.explicit_direct_destination(&named(host, 443), &opts)
++                .await.unwrap().unwrap();
++            assert_eq!(actual, direct);
++            assert_eq!(targets[0], expected.parse::<SocketAddr>().unwrap());
++        }
++        assert!(matches!(context.explicit_direct_destination(&named("alias-private.direct.invalid", 443), &opts).await, Some(Err(_))));
++        assert_eq!(calls.load(Ordering::Relaxed), 20);
 +        fixture.abort();
 +    }
 +}
@@ -1739,7 +1785,7 @@ diff --git a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream/exte
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream/extension.rs
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,98 @@
 +//! Opt-in TCP routing; the upstream connector remains the default.
 +use super::*;
 +
@@ -1751,12 +1797,26 @@ new file mode 100644
 +        opts: &ConnectOpts,
 +    ) -> io::Result<Self> {
 +        if let Some(resolved) = context.explicit_direct_destination(&addr, opts).await {
-+            let (direct, target) = resolved.map_err(|error| io::Error::other(format!("Explicit direct DNS: {error:?}")))?;
-+            return if direct {
-+                Self::connect_bypassed_with_opts_inner(context, target, opts).await
-+            } else {
-+                Self::connect_proxied_with_opts_inner(context, server, target, opts).await
-+            };
++            let (direct, targets) = resolved.map_err(|error| io::Error::other(format!("Explicit direct DNS: {error:?}")))?;
++            if !direct {
++                let target = *targets.first().ok_or_else(|| io::Error::other("No proxy candidate"))?;
++                return Self::connect_proxied_with_opts_inner(context, server, Address::SocketAddress(target), opts).await;
++            }
++            // Retry only eligible numeric direct candidates before payload.
++            return tokio::time::timeout(std::time::Duration::from_secs(4), async {
++                let mut last_error = io::Error::other("No explicit direct candidate connected");
++                for target in targets {
++                    match tokio::time::timeout(
++                        std::time::Duration::from_secs(1),
++                        Self::connect_bypassed_with_opts_inner(context.clone(), Address::SocketAddress(target), opts),
++                    ).await {
++                        Ok(Ok(stream)) => return Ok(stream),
++                        Ok(Err(error)) => last_error = error,
++                        Err(_) => last_error = io::Error::new(io::ErrorKind::TimedOut, "Direct candidate timed out"),
++                    }
++                }
++                Err(last_error)
++            }).await.unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "Direct dial budget exhausted")));
 +        }
 +        let decision = context.extension_decision(&addr, true).await;
 +        if decision.is_direct() {

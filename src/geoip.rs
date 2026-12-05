@@ -130,7 +130,7 @@ pub fn validate_data(bytes: &[u8]) -> Result<(), String> {
 }
 
 struct Policy {
-    china: China,
+    china: Option<China>,
     dns: SocketAddr,
     inner: Option<Arc<dyn AdaptiveRouter>>,
 }
@@ -152,8 +152,12 @@ impl AdaptiveRouter for Policy {
         Some(self.dns)
     }
 
+    fn explicit_direct_allows_local(&self) -> bool {
+        self.china.is_none()
+    }
+
     fn explicit_direct_ip_bypassed(&self, ip: IpAddr) -> bool {
-        self.china.matches(ip)
+        self.china.as_ref().is_none_or(|china| china.matches(ip))
     }
 
     fn observe_tunnel(
@@ -190,11 +194,16 @@ impl AdaptiveRouter for Policy {
 pub fn wrap(
     dns: SocketAddr,
     inner: Option<Arc<dyn AdaptiveRouter>>,
+    use_geoip: bool,
 ) -> Result<Arc<dyn AdaptiveRouter>, String> {
-    let directory = crate::resources::active(&crate::resources::root()?)?;
-    let file = File::open(directory.join("geoip.dat"))
-        .map_err(|_| "Missing geoip.dat. Update routing databases first.")?;
-    let china = China::decode(BufReader::new(file))?;
+    let china = if use_geoip {
+        let directory = crate::resources::active(&crate::resources::root()?)?;
+        let file = File::open(directory.join("geoip.dat"))
+            .map_err(|_| "Missing geoip.dat. Update routing databases first.")?;
+        Some(China::decode(BufReader::new(file))?)
+    } else {
+        None
+    };
     Ok(Arc::new(Policy { china, dns, inner }))
 }
 

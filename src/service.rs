@@ -90,8 +90,8 @@ impl Worker {
                                 settings.allow_direct_unknown = false;
                             }
                             let router = settings.router(*direct, generation_stats.clone());
-                            if policy.enabled && policy.direct_geoip {
-                                Some(crate::geoip::wrap(*direct, router)?)
+                            if policy.enabled && (policy.direct_geoip || !policy.direct.is_empty()) {
+                                Some(crate::geoip::wrap(*direct, router, policy.direct_geoip)?)
                             } else {
                                 router
                             }
