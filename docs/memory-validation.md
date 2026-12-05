@@ -51,7 +51,7 @@ suffix direct and 10,000 exact proxy) out of 100,000 domains. The deterministic
 fixture's size, SHA-256 and category counts are recorded alongside samples.
 The test confirms the configured TCP listeners belong to the sampled process.
 No system proxy setting is changed; the synthetic profile targets loopback. The
-results and build receipt are uploaded as windows-memory-samples. These are
+results and build receipt are printed in the CI job log. CSV/JSON samples stay on the runner for same-job verification; no Actions artifacts are created. These are
 baselines only: CI desktop behavior, representative rules and real traffic differ
 from local acceptance. Main-branch runs report an over-budget sample; the tagged release workflow now enforces the controlled synthetic budget.
 Failure to start or sample the process fails the baseline step.
@@ -64,7 +64,7 @@ process memory during traffic. The workload JSON records counts, bytes and
 duration. This is a controlled direct TCP regression, not a representative
 proxy/UDP workload or proof of the full 32 MB budget. The CI workflow uses a distinct concurrency group per main commit, so running and pending main measurements are not replaced by later pushes.
 
-An additional mixed proxy workload uses a standalone ssserver built from the same verified upstream tree (server feature only, debug build; only client memory is measured). It runs 16 SOCKS TCP connections and 8 UDP associations concurrently through AEAD aes-256-gcm to loopback echo fixtures. Every exchange checks returned payload and UDP source address. Stopping ssserver while both echo fixtures remain alive must break a new TCP tunnel and an existing UDP association; the SOCKS listener must still answer. This negative control checks that the workload did not bypass the server. The release-proxy-tcp-udp CSV/JSON and workload summary are uploaded. No joint DNS lookup, real credentials, remote targets or system proxy changes are used. It does not cover domain resolution, AEAD-2022, real-network loss or representative GeoSite loads.
+An additional mixed proxy workload uses a standalone ssserver built from the same verified upstream tree (server feature only, debug build; only client memory is measured). It runs 16 SOCKS TCP connections and 8 UDP associations concurrently through AEAD aes-256-gcm to loopback echo fixtures. Every exchange checks returned payload and UDP source address. Stopping ssserver while both echo fixtures remain alive must break a new TCP tunnel and an existing UDP association; the SOCKS listener must still answer. This negative control checks that the workload did not bypass the server. The release-proxy-tcp-udp CSV/JSON are verified on the runner and summaries are printed in the job log. No joint DNS lookup, real credentials, remote targets or system proxy changes are used. It does not cover domain resolution, AEAD-2022, real-network loss or representative GeoSite loads.
 
 The lifecycle regression also exercises three worker start/stop cycles and three
 node switches per cycle. Weak flow-counter references must become unreachable
@@ -145,12 +145,16 @@ within 32,000,000 bytes, and the server-stop negative control passed.
 ## Controlled release gate
 
 The reusable validation workflow resolves the application lockfile once and uses
---locked for its subsequent builds. It uploads the actual Cargo.lock, core
-receipt, executable hash and compiler versions with memory evidence. A tagged
-release requires a committed client Cargo.lock before building. Candidate
-upstream checks may resolve a new lockfile; the release gate uses the committed
-lock. The lock artifact from a successful selected-upstream main run is a
-candidate for review and commit, not automatically committed.
+--locked for its subsequent builds. It records the lockfile hash, core receipt,
+executable hash and compiler versions in the CI log. A generated selected
+client Cargo.lock is printed in a collapsed log group on main while the
+application lockfile is absent; it must be reviewed and committed manually.
+A tagged release requires a committed client Cargo.lock before building.
+Candidate upstream checks may resolve a new lockfile; the release gate uses
+the committed lock. GitHub Actions artifacts are not used. Each validation
+job independently prepares the upstream tree and compares its receipt hash
+against the prepare job output. Candidate dependency resolution differences
+cause a failure, not silent divergence.
 
 verify-release-evidence.py independently recomputes sampled maximum and P95
 from each of seven required CSVs, checks the matching summaries and build

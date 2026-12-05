@@ -38,14 +38,14 @@ The [Windows Validation workflow](.github/workflows/windows-validation.yml) chec
 
 ## Releases
 
-Version tags matching `v*` trigger the [Windows Release Packaging workflow](.github/workflows/windows-release-packaging.yml). The same verified patched upstream tree is used for the SR Windows client and standalone Shadowsocks programs. Only after the complete selected-version validation workflow and every platform build succeed does the workflow create one draft GitHub Release with the following assets:
+Version tags matching `v*` trigger the [Windows Release Packaging workflow](.github/workflows/windows-release-packaging.yml). The same verified patched upstream tree is used for the SR Windows client and standalone Shadowsocks programs. After selected-version validation succeeds, the workflow creates an explicitly incomplete draft GitHub Release. Each platform builds and uploads its release files directly to that draft; a final job checks the complete asset set, matching core receipts and checksums before marking the draft complete. It never publishes automatically. The completed draft contains:
 
 - `sr-windows-x64.exe` (Windows client).
 - `shadowsocks-rust-patched-windows-x64.zip` (`ssserver.exe`, `ssservice.exe`, `sswinservice.exe`).
 - `shadowsocks-rust-patched-linux-x64.tar.gz` and `shadowsocks-rust-patched-linux-arm64.tar.gz` (`ssserver`, `ssservice`, unmodified upstream systemd templates; native glibc builds, not universal static binaries).
 - `shadowsocks-rust-patched-source.tar.gz`, `UPSTREAM.json`, licenses and `SHA256SUMS.txt`.
 
-Short-lived Actions artifacts transfer platform packages to the single release job. The CLI programs use explicit AEAD/AEAD-2022 and service features; the SR Windows-specific routing extension is enabled only in the embedding client. Standalone server/services use the upstream implementation and do not require a modified server protocol. Review binaries and complete third-party license materials before publishing the draft. Generate and commit the application Cargo.lock after preparing the source before creating the first release tag; the release workflow enforces both lockfiles.
+GitHub Actions artifact storage is prohibited. Independent validation jobs reconstruct the core from the selected tag and compare the canonical receipt SHA-256 using small job outputs. A moving candidate tag or independently resolved lockfile mismatch fails validation rather than mixing sources. Platform packages are sent only to the draft GitHub Release as release assets; a failed packaging run leaves an incomplete, unpublished draft for review and cleanup. The CLI programs use explicit AEAD/AEAD-2022 and service features; the SR Windows-specific routing extension is enabled only in the embedding client. Standalone server/services use the upstream implementation and do not require a modified server protocol. Review binaries and complete third-party license materials before publishing the draft. Generate and commit the application Cargo.lock after preparing the source before creating the first release tag; the release workflow enforces both lockfiles.
 
 Published downloads will be available under [Releases](https://github.com/roseshot/SR-windows/releases).
 

@@ -18,8 +18,26 @@ jobs:
     with:
       release_gate: true
 
-  windows:
+  draft:
     needs: validate
+    name: Create private draft release staging area
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Create a new draft only for the existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release create "$RELEASE_TAG" --verify-tag --draft --title "$RELEASE_TAG (incomplete)" --notes "Packaging in progress. Do not publish until all verification jobs pass."
+
+  windows:
+    needs: draft
+    permissions:
+      contents: write
     name: Package Windows x64 client and patched services
     runs-on: windows-latest
     timeout-minutes: 45
@@ -69,15 +87,22 @@ jobs:
           Copy-Item core-input/UPSTREAM.json core-package/UPSTREAM.json
           Compress-Archive -Path core-package/* -DestinationPath dist/shadowsocks-rust-patched-windows-x64.zip
           Copy-Item core-input/UPSTREAM.json dist/windows-core.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-windows
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 3
+      - name: Upload Windows release assets directly to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $draft = gh release view $env:RELEASE_TAG --json isDraft --jq .isDraft
+          if ($LASTEXITCODE -ne 0 -or $draft -ne 'true') { throw "Expected an unpublished draft." }
+          $assets = @(Get-ChildItem dist -File | ForEach-Object { $_.FullName })
+          gh release upload $env:RELEASE_TAG @assets
+          if ($LASTEXITCODE -ne 0) { throw "Release asset upload failed." }
 
   linux:
-    needs: validate
+    needs: draft
+    permissions:
+      contents: write
     name: Package patched Linux server and services (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -115,15 +140,18 @@ jobs:
           cp core-input/UPSTREAM.json core-package/UPSTREAM.json
           tar -C core-package -czf "dist/shadowsocks-rust-patched-linux-$ARCH.tar.gz" .
           cp core-input/UPSTREAM.json "dist/linux-$ARCH-core.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-linux-${{ matrix.arch }}
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 3
+      - name: Upload Linux release assets directly to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$RELEASE_TAG" dist/*
 
   publish:
-    name: Create coordinated draft release
+    name: Verify and complete coordinated draft release
     needs: [windows, linux]
     runs-on: ubuntu-24.04
     permissions:
@@ -132,11 +160,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: release-*
-          path: dist
-          merge-multiple: true
+      - name: Retrieve staged release assets for final verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+          mkdir -p dist
+          gh release download "$RELEASE_TAG" --dir dist --pattern 'sr-windows-x64.exe' --pattern 'LICENSE-SR-windows.txt' --pattern 'shadowsocks-rust-patched-*.zip' --pattern 'shadowsocks-rust-patched-linux-*.tar.gz' --pattern '*-core.json'
       - name: Materialize exact corresponding core source
         run: |
           set -euo pipefail
@@ -157,9 +190,19 @@ jobs:
             test -s "$name"
           done
           sha256sum sr-windows-x64.exe LICENSE-SR-windows.txt shadowsocks-rust-patched-*.zip shadowsocks-rust-patched-*.tar.gz UPSTREAM.json > SHA256SUMS.txt
-      - name: Create draft GitHub Release
+      - name: Complete verified draft release (never publish automatically)
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$RELEASE_TAG" dist/* --verify-tag --draft --generate-notes --title "$RELEASE_TAG"
+          set -euo pipefail
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$RELEASE_TAG" dist/shadowsocks-rust-patched-source.tar.gz dist/UPSTREAM.json dist/SHA256SUMS.txt
+          for receipt in windows-core.json linux-x64-core.json linux-arm64-core.json; do
+            gh release delete-asset "$RELEASE_TAG" "$receipt" --yes
+          done
+          expected=$(printf '%s\n' sr-windows-x64.exe LICENSE-SR-windows.txt shadowsocks-rust-patched-windows-x64.zip shadowsocks-rust-patched-linux-x64.tar.gz shadowsocks-rust-patched-linux-arm64.tar.gz shadowsocks-rust-patched-source.tar.gz UPSTREAM.json SHA256SUMS.txt | sort)
+          actual=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | sort)
+          test "$expected" = "$actual"
+          gh release edit "$RELEASE_TAG" --draft --title "$RELEASE_TAG" --notes "All automated packaging and controlled release gates passed. Review binaries and licenses before publishing. See SHA256SUMS.txt."
