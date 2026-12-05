@@ -5,17 +5,24 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use shadowsocks_service::{config::Config, local::Server, net::FlowStat};
-use tokio::sync::oneshot;
+use shadowsocks::config::ServerSource;
+use shadowsocks_service::{
+    config::{Config, ServerInstanceConfig},
+    local::Server,
+    net::FlowStat,
+};
+use tokio::sync::{mpsc as async_mpsc, oneshot};
 
 pub enum Event {
     Ready(Arc<FlowStat>),
+    Switched(u64, Result<(), String>),
     Finished(Result<(), String>),
 }
 
 pub struct Worker {
     stop: Option<oneshot::Sender<()>>,
     events: Receiver<Event>,
+    switches: async_mpsc::Sender<(u64, Vec<ServerInstanceConfig>)>,
 }
 
 impl Worker {
@@ -26,6 +33,7 @@ impl Worker {
     ) -> Result<Self, String> {
         let (stop, mut cancellation) = oneshot::channel();
         let (sender, events) = mpsc::channel();
+        let (switches, mut requests) = async_mpsc::channel::<(u64, Vec<ServerInstanceConfig>)>(1);
         thread::Builder::new()
             .name("shadowsocks-local".into())
             .spawn(move || {
@@ -61,13 +69,34 @@ impl Worker {
                             .map(crate::system_proxy::Lease::acquire)
                             .transpose()?;
 
-                        let flow = server.server_balancer().context().flow_stat();
+                        let balancer = server.server_balancer().clone();
+                        let flow = balancer.context().flow_stat();
                         if sender.send(Event::Ready(flow)).is_err() {
                             return Ok(());
                         }
 
+                        // The upstream balancer swaps its context only after constructing the
+                        // replacement; keep listeners and existing connections alive meanwhile.
+                        let switch_task = async {
+                            while let Some((id, servers)) = requests.recv().await {
+                                let result = tokio::time::timeout(
+                                    Duration::from_secs(15),
+                                    balancer.reset_servers(servers, &[ServerSource::Default]),
+                                )
+                                .await;
+                                let result = match result {
+                                    Ok(Ok(())) => Ok(()),
+                                    Ok(Err(_)) => Err("Unable to switch upstream proxy.".into()),
+                                    Err(_) => Err("Proxy switch timed out.".into()),
+                                };
+                                if sender.send(Event::Switched(id, result)).is_err() {
+                                    break;
+                                }
+                            }
+                        };
                         let result = tokio::select! {
                             _ = &mut cancellation => Ok(()),
+                            _ = switch_task => Ok(()),
                             result = server.run() => match result {
                                 Ok(()) => Err("The local proxy stopped unexpectedly.".to_owned()),
                                 Err(_) => Err("The local proxy failed while running.".to_owned()),
@@ -92,7 +121,14 @@ impl Worker {
         Ok(Self {
             stop: Some(stop),
             events,
+            switches,
         })
+    }
+
+    pub fn switch(&self, id: u64, config: Config) -> Result<(), String> {
+        self.switches
+            .try_send((id, config.server))
+            .map_err(|_| "The proxy worker cannot accept a switch.".into())
     }
 
     pub fn stop(&mut self) {

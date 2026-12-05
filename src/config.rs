@@ -3,7 +3,7 @@
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 
-use shadowsocks::config::{Mode, ServerAddr, ServerConfig};
+use shadowsocks::config::{Mode, ServerAddr, ServerConfig, ServerSource};
 use shadowsocks_service::config::{
     Config, ConfigType, LocalConfig, LocalInstanceConfig, ProtocolType, ServerInstanceConfig,
 };
@@ -107,6 +107,7 @@ impl Profile {
         let mut server = ServerConfig::new(address, self.password.0.clone(), method)
             .map_err(|_| "Invalid password or encryption key.".to_owned())?;
         server.set_mode(Mode::TcpAndUdp);
+        server.set_source(ServerSource::Default);
 
         let mut config = Config::new(ConfigType::Local);
         config

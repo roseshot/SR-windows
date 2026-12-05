@@ -44,7 +44,7 @@ Published downloads will be available under [Releases](https://github.com/rosesh
 ## Usage
 
 1. Enter a name, server address, password/key and encryption method, then select **Add**, or import whitespace-separated ss:// URLs.
-2. Select a proxy, choose distinct local ports, and select **Start proxy**. Use **Apply edits** to commit editor changes. Switching while running stops and restarts the local service, interrupting existing connections.
+2. Select a proxy, choose distinct local ports, and select **Start proxy**. Use **Apply edits** to commit editor changes. Switching while running replaces the upstream server through the native balancer without restarting local listeners or releasing the system proxy lease. Existing connections may continue using the previous server until closed.
 3. Configure an application to use SOCKS5 at 127.0.0.1:1080 or HTTP at 127.0.0.1:1081, using your selected ports if different.
 4. Enable automatic system proxy before starting to use the local HTTP listener as the Windows LAN proxy. Otherwise configure Windows manually and restore the settings before stopping.
 5. Close the window to hide it to the tray, or use **Quit** to stop the service and exit. If the tray cannot be created, closing the window quits.
@@ -90,7 +90,7 @@ password = "your-password"
 method = "aes-256-gcm"
 ```
 
-IDs are unique within the list and selection is independent of order. All proxies share the local ports. An empty list omits selected. Invalid selections, duplicate IDs and unknown fields are rejected. Passwords and server information are stored in plain text. Keep config.toml private. Saves replace the file atomically and may reformat or remove comments. The executable directory must be writable.
+IDs are unique within the list and selection is independent of order. All proxies share the local ports. An empty list omits selected. Invalid selections, duplicate IDs and unknown fields are rejected. Passwords, subscription URLs and server information are stored in plain text. Keep config.toml private. Saves replace the file atomically and may reformat or remove comments. The executable directory must be writable.
 
 ## GeoIP and GeoSite routing
 
@@ -109,11 +109,11 @@ Automatic system proxy is disabled by default. Enable it before starting the loc
 
 Use **Launch on login** to register the current executable with the current user's Windows Run key. The registration is an operating-system setting, not a second application configuration. A different executable copy's registration is not overwritten. If the executable is moved, disable the previous registration before moving it. **Hide to tray on login** and **Start proxy on login** are opt-in settings in config.toml and apply only to launches with the startup flag. Save the configuration before signing out. Automatic proxy startup is skipped after a recovery error or without a valid saved selection.
 
-The traffic display uses the upstream shared transport counters. It shows upload and download rates and per-worker cumulative bytes; switching nodes or starting a new worker resets the counters. These are transport-level values, not application payload, per-destination usage, or total system traffic.
+The traffic display uses the upstream shared transport counters. It shows upload and download rates and per-worker cumulative bytes; starting a new worker resets the counters; hot switching preserves them. These are transport-level values, not application payload, per-destination usage, or total system traffic.
 
 ## Node tools
 
-Use **TCP test** to measure the time to establish a direct TCP connection to a server, including DNS lookup. This does not authenticate the server or measure tunneled latency. **Copy URL** exports credentials to the clipboard. HTTPS subscription import accepts plain or Base64-encoded Shadowsocks URL lists; it appends nodes, does not synchronize existing subscriptions, and rejects a malformed batch without partial import. Stop the local service before importing subscriptions or updating resources.
+Use **TCP test** to measure the time to establish a direct TCP connection to a server, including DNS lookup. This does not authenticate the server or measure tunneled latency. **Copy URL** exports credentials to the clipboard. HTTPS subscription import accepts plain or Base64-encoded Shadowsocks URL lists; it synchronizes nodes belonging to the same HTTPS source without changing manually managed nodes. Select a managed node and use **Refresh selected** to fetch its source again. Unchanged nodes retain their IDs; removed nodes disappear. An invalid or empty response does not replace the list. Manually editing or duplicating a managed node makes it independent. The source URL may contain credentials and is saved in the same plaintext configuration. Stop the local service before importing subscriptions or updating resources.
 
 ## Architecture
 
@@ -146,7 +146,7 @@ Use English for source code, comments, documentation, and commit messages. Comme
 
 ## Scope
 
-This is the initial client implementation. It does not yet synchronize subscriptions, measure tunneled latency, or support TUN. Those features require additional Windows integration and testing.
+This is the initial client implementation. It does not yet measure tunneled latency or support TUN. Those features require additional Windows integration and testing.
 
 ## License
 

@@ -35,6 +35,8 @@ struct ProxyRef<'a> {
     address: &'a str,
     password: &'a str,
     method: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subscription: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -62,11 +64,15 @@ struct StoredProxy {
     address: String,
     password: String,
     method: String,
+    subscription: Option<String>,
 }
 
 impl Drop for StoredProxy {
     fn drop(&mut self) {
         self.password.zeroize();
+        if let Some(source) = &mut self.subscription {
+            source.zeroize();
+        }
     }
 }
 
@@ -92,6 +98,7 @@ fn decode(contents: &str) -> Result<ProxyList, String> {
         list.proxies.push(Proxy {
             id: proxy.id,
             name: std::mem::take(&mut proxy.name),
+            subscription: proxy.subscription.take().map(Secret),
             profile: Profile {
                 address: std::mem::take(&mut proxy.address),
                 password: Secret(std::mem::take(&mut proxy.password)),
@@ -144,6 +151,7 @@ fn save_to(path: &Path, list: &ProxyList) -> Result<(), String> {
                     address: &proxy.profile.address,
                     password: &proxy.profile.password.0,
                     method: proxy.profile.method,
+                    subscription: proxy.subscription.as_ref().map(|url| url.0.as_str()),
                 })
                 .collect(),
         })

@@ -34,7 +34,9 @@ pub enum Message {
     #[cfg(windows)]
     FetchSubscription,
     #[cfg(windows)]
-    SubscriptionResult(Result<Secret, String>),
+    RefreshSubscription,
+    #[cfg(windows)]
+    SubscriptionResult(Secret, Result<Secret, String>),
     #[cfg(windows)]
     UpdateRules,
     #[cfg(windows)]
@@ -213,11 +215,22 @@ impl App {
                     self.proxies.selected = Some(id);
                     self.sync_draft();
                     self.changed("Proxy selected.");
-                } else if self.status == Status::Running {
-                    // Wait for the old runtime to release the listeners before restarting.
-                    self.pending_switch = Some(id);
-                    self.stop();
-                    self.notice = "Switching proxy...".into();
+                } else if self.status == Status::Running
+                    && self.pending_switch.is_none()
+                    && let (Some(worker), Some(proxy)) = (&self.worker, self.proxies.get(id))
+                {
+                    let result = self
+                        .proxies
+                        .with_ports(&proxy.profile)
+                        .build()
+                        .and_then(|config| worker.switch(id, config));
+                    match result {
+                        Ok(()) => {
+                            self.pending_switch = Some(id);
+                            self.notice = "Switching proxy...".into();
+                        }
+                        Err(error) => self.notice = error,
+                    }
                 }
             }
             Message::AddProxy if self.worker.is_none() => {
@@ -351,26 +364,36 @@ impl App {
             #[cfg(windows)]
             Message::SubscriptionUrl(url) => self.subscription_url = url,
             #[cfg(windows)]
+            Message::RefreshSubscription if self.worker.is_none() && !self.downloading => {
+                if let Some(source) = self.proxies.active().and_then(|p| p.subscription.as_ref()) {
+                    self.subscription_url = source.clone();
+                    return self.update(Message::FetchSubscription);
+                }
+            }
+            #[cfg(windows)]
             Message::FetchSubscription if self.worker.is_none() && !self.downloading => {
                 self.downloading = true;
-                let url = self.subscription_url.clone();
+                let url = Secret(self.subscription_url.0.trim().to_owned());
+                let source = url.clone();
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || crate::downloads::subscription(&url.0))
                             .await
                             .map_err(|_| "Subscription download failed.".to_owned())?
                     },
-                    Message::SubscriptionResult,
+                    move |result| Message::SubscriptionResult(source.clone(), result),
                 );
             }
             #[cfg(windows)]
-            Message::SubscriptionResult(result) => {
+            Message::SubscriptionResult(source, result) => {
                 self.downloading = false;
-                self.notice = match result.and_then(|urls| self.proxies.import(&urls.0)) {
+                self.notice = match result.and_then(|urls| {
+                    self.proxies.sync_subscription(&source.0, &urls.0)
+                }) {
                     Ok(count) => {
                         self.subscription_url.0.clear();
                         self.sync_draft();
-                        self.changed(&format!("Imported {count} subscription proxies."));
+                        self.changed(&format!("Synchronized {count} subscription proxies."));
                         return Task::none();
                     }
                     Err(error) => error,
@@ -524,24 +547,29 @@ impl App {
                         "Local listeners are ready. Remote connectivity is not verified.".into();
                 }
                 Event::Ready(_) => {}
+                Event::Switched(id, result) => {
+                    if self.status == Status::Running && self.pending_switch == Some(id) {
+                        self.pending_switch = None;
+                        match result {
+                            Ok(()) => {
+                                self.proxies.selected = Some(id);
+                                self.sync_draft();
+                                self.changed("Proxy switched. Existing connections may drain.");
+                            }
+                            Err(error) => self.notice = error,
+                        }
+                    }
+                }
                 Event::Finished(result) => {
                     self.traffic.detach();
                     self.worker = None;
                     self.status = Status::Idle;
-                    let stopped_cleanly = result.is_ok();
+                    self.pending_switch = None;
                     self.notice = result
                         .err()
                         .unwrap_or_else(|| "Local proxy stopped.".into());
                     if self.quitting {
                         return self.close_window();
-                    }
-                    if let Some(id) = self.pending_switch.take()
-                        && stopped_cleanly
-                    {
-                        self.proxies.selected = Some(id);
-                        self.sync_draft();
-                        self.changed("Proxy selected.");
-                        self.start_selected();
                     }
                 }
             }
@@ -647,7 +675,8 @@ impl App {
         #[cfg(not(windows))]
         let profile_actions = row![];
 
-        let selectable = editable || self.status == Status::Running;
+        let selectable = editable
+            || (self.status == Status::Running && self.pending_switch.is_none());
         let mut proxy_rows = column![].spacing(6);
         for proxy in &self.proxies.proxies {
             let selected = Some(proxy.id) == self.proxies.selected;
@@ -699,6 +728,10 @@ impl App {
                     .on_input(|value| Message::SubscriptionUrl(Secret(value))),
                 button("Import subscription")
                     .on_press_maybe(editable.then_some(Message::FetchSubscription)),
+                button("Refresh selected").on_press_maybe(
+                    (editable && self.proxies.active().is_some_and(|p| p.subscription.is_some()))
+                        .then_some(Message::RefreshSubscription)
+                ),
             ]
             .spacing(8),
             text(if self.downloading {
@@ -744,9 +777,9 @@ impl App {
             } else {
                 "Start proxy on login"
             })
-            .on_press_maybe(
-                editable.then_some(Message::StartProxyOnLogin(!self.proxies.start_proxy_on_login))
-            ),
+            .on_press_maybe(editable.then_some(Message::StartProxyOnLogin(
+                !self.proxies.start_proxy_on_login
+            ))),
         ]
         .spacing(8);
         #[cfg(not(windows))]

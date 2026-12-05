@@ -1,12 +1,16 @@
 //! Manage saved proxy identities independently of the active local worker.
 
 use crate::config::{Profile, parse_port};
+#[cfg(windows)]
+use crate::config::Secret;
 
 #[derive(Clone)]
 pub struct Proxy {
     pub id: u64,
     pub name: String,
     pub profile: Profile,
+    #[cfg(windows)]
+    pub subscription: Option<Secret>,
 }
 
 #[derive(Clone)]
@@ -105,6 +109,8 @@ impl ProxyList {
                 name.trim().to_owned()
             },
             profile,
+            #[cfg(windows)]
+            subscription: None,
         });
         self.selected = Some(id);
         Ok(())
@@ -122,6 +128,11 @@ impl ProxyList {
             proxy.name = name.trim().to_owned();
         }
         proxy.profile = profile;
+        // A manually edited node no longer belongs to a remotely managed list.
+        #[cfg(windows)]
+        {
+            proxy.subscription = None;
+        }
         Ok(())
     }
 
@@ -148,6 +159,62 @@ impl ProxyList {
         if let Some(destination) = destination {
             self.proxies.swap(index, destination);
         }
+    }
+
+    #[cfg(windows)]
+    pub fn sync_subscription(&mut self, source: &str, urls: &str) -> Result<usize, String> {
+        if !source.starts_with("https://") {
+            return Err("Subscription sources must use HTTPS.".into());
+        }
+        let belongs = |proxy: &Proxy| {
+            proxy
+                .subscription
+                .as_ref()
+                .is_some_and(|url| url.0 == source)
+        };
+        // Stage validation before modifying the saved list. Unchanged nodes keep their
+        // IDs and names; newly imported nodes get IDs above the current high-water mark.
+        let mut incoming = Self {
+            socks_port: self.socks_port.clone(),
+            http_port: self.http_port.clone(),
+            ..Self::default()
+        };
+        incoming.import(urls)?;
+        let mut next_id = self.proxies.iter().map(|proxy| proxy.id).max().unwrap_or(0);
+        let mut replacement: Vec<Proxy> = Vec::new();
+        for mut proxy in incoming.proxies {
+            let same = |candidate: &Proxy| {
+                candidate.profile.address == proxy.profile.address
+                    && candidate.profile.method == proxy.profile.method
+                    && candidate.profile.password.0 == proxy.profile.password.0
+            };
+            if replacement.iter().any(&same) {
+                continue;
+            }
+            if let Some(existing) = self.proxies.iter().filter(|p| belongs(p)).find(|p| same(p)) {
+                proxy.id = existing.id;
+                proxy.name.clone_from(&existing.name);
+            } else {
+                next_id = next_id
+                    .checked_add(1)
+                    .filter(|id| *id <= i64::MAX as u64)
+                    .ok_or("No more proxy IDs are available.")?;
+                proxy.id = next_id;
+                proxy.name = format!("Proxy {next_id}");
+            }
+            proxy.subscription = Some(Secret(source.into()));
+            replacement.push(proxy);
+        }
+        let count = replacement.len();
+        let mut staged = self.clone();
+        staged.proxies.retain(|proxy| !belongs(proxy));
+        staged.proxies.extend(replacement);
+        if staged.active().is_none() {
+            staged.selected = staged.proxies.first().map(|proxy| proxy.id);
+        }
+        staged.validate()?;
+        *self = staged;
+        Ok(count)
     }
 
     pub fn import(&mut self, urls: &str) -> Result<usize, String> {
@@ -192,6 +259,31 @@ mod tests {
         assert_eq!(list.selected, selected);
         list.remove_selected();
         assert_eq!(list.active().unwrap().name, "First");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn subscription_refresh_keeps_manual_nodes_and_stable_ids() {
+        let mut list = ProxyList::default();
+        list.add("Manual", &profile()).unwrap();
+        let manual = list.selected.unwrap();
+        let first = profile().export_url().unwrap();
+        let mut second = profile();
+        second.address = "127.0.0.1:8389".into();
+        let second = second.export_url().unwrap();
+        let source = "https://example.org/subscription";
+        list.sync_subscription(source, &first).unwrap();
+        let managed = list.proxies[1].id;
+        list.sync_subscription(source, &format!("{first} {second}"))
+            .unwrap();
+        assert_eq!(list.proxies.len(), 3);
+        assert!(list.get(managed).is_some());
+        list.sync_subscription(source, &second).unwrap();
+        assert_eq!(list.proxies.len(), 2);
+        assert!(list.get(manual).is_some());
+        assert!(list.get(managed).is_none());
+        assert!(list.sync_subscription(source, "invalid").is_err());
+        assert_eq!(list.proxies.len(), 2);
     }
 
     #[test]

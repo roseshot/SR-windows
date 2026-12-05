@@ -9,7 +9,9 @@ const VALUE: &str = "SR Windows";
 
 fn command() -> Result<String, String> {
     let path = std::env::current_exe().map_err(|_| "Unable to locate executable.")?;
-    let path = path.to_str().ok_or("Executable path is not valid Unicode.")?;
+    let path = path
+        .to_str()
+        .ok_or("Executable path is not valid Unicode.")?;
     let command = format!("\"{path}\" --startup");
     // Windows documents a 260-character limit for Run command lines.
     if command.encode_utf16().count() >= 260 {
