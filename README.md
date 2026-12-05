@@ -13,6 +13,7 @@ A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/sh
 - Explicit start, stop, and shutdown states.
 - Multiple named proxies with stable IDs, editing, selection, duplication, removal, ordering, and batch SIP002 import.
 - A single portable TOML configuration with opt-in automatic saving.
+- Opt-in Windows LAN proxy management with ownership checks and crash recovery.
 - TCP connection timing, share URL export, HTTPS subscription import, and verified routing database downloads.
 - Credentials and share URLs are excluded from application debug output.
 
@@ -43,7 +44,7 @@ Published downloads will be available under [Releases](https://github.com/rosesh
 1. Enter a name, server address, password/key and encryption method, then select **Add**, or import whitespace-separated ss:// URLs.
 2. Select a proxy, choose distinct local ports, and select **Start proxy**. Use **Apply edits** to commit editor changes. Switching while running stops and restarts the local service, interrupting existing connections.
 3. Configure an application to use SOCKS5 at 127.0.0.1:1080 or HTTP at 127.0.0.1:1081, using your selected ports if different.
-4. For the Windows system proxy, open the Windows proxy settings from the client and manually enable the HTTP proxy at the selected loopback address and port. Restore or disable that setting before stopping the client.
+4. Enable automatic system proxy before starting to use the local HTTP listener as the Windows LAN proxy. Otherwise configure Windows manually and restore the settings before stopping.
 5. Close the window to hide it to the tray, or use **Quit** to stop the service and exit. If the tray cannot be created, closing the window quits.
 
 Local readiness does not prove that the remote server is reachable or that its credentials are correct. Test with a trusted server, for example:
@@ -69,6 +70,7 @@ SR-Windows/
 selected = 1
 socks_port = 1080
 http_port = 1081
+system_proxy = false
 
 [routing]
 enabled = false
@@ -95,6 +97,10 @@ The routing table in config.toml controls split routing. Only referenced databas
 Routing uses the native shadowsocks ACL, not V2Ray's ordered router. Explicit proxy domains take precedence over direct domains; direct IP rules take precedence over proxy IP rules. Unmatched domains may be resolved locally for CIDR matching according to the upstream ACL strategy. Use disjoint categories where possible. Reject rules, inverse IP categories, negative attribute selectors, incompatible regexes and V2Ray's full routing configuration are not supported. This is split routing for the local listeners, not system-wide routing or DNS leak prevention.
 
 
+## Windows system proxy
+
+Automatic system proxy is disabled by default. Enable it before starting the local service. The current user's WinINet LAN proxy is changed only after local listeners are constructed, and the original flags and server are restored on shutdown. Existing bypass exclusions and the PAC URL are left unchanged; PAC and automatic detection are inactive while SR Windows owns the proxy. A global mutex prevents competing SR Windows instances from acquiring the same lease. A durable per-user registry recovery record (not application configuration) is flushed before modifying Windows settings. Restart SR Windows after an unexpected exit to recover the original settings, provided the current settings still match the values SR Windows applied. External changes are not overwritten. If recovery reports an error, inspect Windows proxy settings before continuing. This is not WinHTTP, VPN, TUN, or a system-wide kill switch.
+
 ## Node tools
 
 Use **TCP test** to measure the time to establish a direct TCP connection to a server, including DNS lookup. This does not authenticate the server or measure tunneled latency. **Copy URL** exports credentials to the clipboard. HTTPS subscription import accepts plain or Base64-encoded Shadowsocks URL lists; it appends nodes, does not synchronize existing subscriptions, and rejects a malformed batch without partial import. Stop the local service before importing subscriptions or updating resources.
@@ -109,6 +115,7 @@ Use **TCP test** to measure the time to establish a direct TCP connection to a s
 - src/storage.rs: executable-relative TOML configuration persistence and validation.
 - src/routing.rs: protobuf geodata decoding and native ACL compilation.
 - src/downloads.rs: bounded HTTPS downloads, subscription decoding, and checksum verification.
+- src/system_proxy.rs: recoverable WinINet LAN proxy lease.
 
 The UI owns the active worker and allows edits only while it is stopped. A dedicated runtime isolates networking from the GUI, and shutdown disposes of the runtime before another worker can start. Local listeners are loopback-only by design.
 
@@ -127,7 +134,7 @@ Use English for source code, comments, documentation, and commit messages. Comme
 
 ## Scope
 
-This is the initial client implementation. It does not yet automatically modify system proxy settings, synchronize subscriptions, measure tunneled latency, provide traffic statistics, start on login, or support TUN. Those features require additional Windows integration and testing. System proxy settings are deliberately manual until safe restoration and crash recovery are implemented.
+This is the initial client implementation. It does not yet synchronize subscriptions, measure tunneled latency, provide traffic statistics, start on login, or support TUN. Those features require additional Windows integration and testing.
 
 ## License
 

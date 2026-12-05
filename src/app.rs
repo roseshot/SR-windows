@@ -42,6 +42,8 @@ pub enum Message {
     #[cfg(windows)]
     RoutingEnabled(bool),
     #[cfg(windows)]
+    SystemProxy(bool),
+    #[cfg(windows)]
     DefaultRoute(crate::routing::DefaultRoute),
     Start,
     Stop,
@@ -105,6 +107,10 @@ impl App {
             Ok(None) => {}
             Err(error) => app.notice = error,
         }
+        #[cfg(windows)]
+        if let Err(error) = crate::system_proxy::recover() {
+            app.notice = error;
+        }
         app
     }
 
@@ -138,7 +144,12 @@ impl App {
             .and_then(|config| {
                 #[cfg(windows)]
                 {
-                    Worker::start(config, self.proxies.routing.clone())
+                    let port = if self.proxies.system_proxy {
+                        Some(crate::config::parse_port(&self.proxies.http_port, "HTTP")?)
+                    } else {
+                        None
+                    };
+                    Worker::start(config, self.proxies.routing.clone(), port)
                 }
                 #[cfg(not(windows))]
                 {
@@ -361,6 +372,11 @@ impl App {
                 self.notice = result
                     .map(|()| "Routing databases updated.".into())
                     .unwrap_or_else(|error| error);
+            }
+            #[cfg(windows)]
+            Message::SystemProxy(enabled) if self.worker.is_none() => {
+                self.proxies.system_proxy = enabled;
+                self.changed("System proxy setting updated.");
             }
             #[cfg(windows)]
             Message::RoutingEnabled(enabled) if self.worker.is_none() => {
@@ -621,7 +637,7 @@ impl App {
             row![
                 text_input("HTTPS subscription URL", &self.subscription_url.0)
                     .secure(true)
-                    .on_input(Message::SubscriptionUrl),
+                    .on_input(|value| Message::SubscriptionUrl(Secret(value))),
                 button("Import subscription")
                     .on_press_maybe(editable.then_some(Message::FetchSubscription)),
             ]
@@ -636,6 +652,16 @@ impl App {
         .spacing(8);
         #[cfg(not(windows))]
         let routing_controls = column![];
+
+        #[cfg(windows)]
+        let system_proxy = button(if self.proxies.system_proxy {
+            "Disable automatic system proxy"
+        } else {
+            "Enable automatic system proxy"
+        })
+        .on_press_maybe(editable.then_some(Message::SystemProxy(!self.proxies.system_proxy)));
+        #[cfg(not(windows))]
+        let system_proxy = button("System proxy unavailable");
 
         let content = column![
             text("SR Windows").size(32),
@@ -675,8 +701,9 @@ impl App {
             ]
             .spacing(12),
             text("Listeners bind to 127.0.0.1 only."),
+            system_proxy,
             button("Open Windows proxy settings").on_press(Message::ProxySettings),
-            text("To use the system proxy, manually configure the HTTP listener in Windows. Disable or restore it before stopping the proxy.").size(14),
+            text("Automatic system proxy is opt-in. Original Windows LAN settings are restored when the local service stops.").size(14),
             text(&self.notice).size(15),
             text("Apply edits before starting or switching. Save once to enable auto-save.").size(13),
             text("config.toml stores credentials in plain text. Keep it private.").size(13),

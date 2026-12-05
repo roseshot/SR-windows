@@ -3,6 +3,7 @@
 selected = 1
 socks_port = 1080
 http_port = 1081
+system_proxy = false
 
 [routing]
 enabled = false

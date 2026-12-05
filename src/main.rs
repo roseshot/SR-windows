@@ -8,6 +8,8 @@ mod proxy;
 #[cfg(windows)]
 mod routing;
 mod service;
+#[cfg(windows)]
+mod system_proxy;
 
 #[cfg(windows)]
 mod tray;

@@ -17,6 +17,8 @@ pub struct ProxyList {
     pub http_port: String,
     #[cfg(windows)]
     pub routing: crate::routing::Policy,
+    #[cfg(windows)]
+    pub system_proxy: bool,
 }
 
 impl Default for ProxyList {
@@ -28,6 +30,8 @@ impl Default for ProxyList {
             http_port: "1081".into(),
             #[cfg(windows)]
             routing: crate::routing::Policy::default(),
+            #[cfg(windows)]
+            system_proxy: false,
         }
     }
 }

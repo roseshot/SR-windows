@@ -20,6 +20,8 @@ struct Selection {
     selected: Option<u64>,
     socks_port: u16,
     http_port: u16,
+    #[serde(default)]
+    system_proxy: bool,
 }
 
 #[derive(Serialize)]
@@ -72,6 +74,7 @@ fn decode(contents: &str) -> Result<ProxyList, String> {
         socks_port: stored.proxy.socks_port.to_string(),
         http_port: stored.proxy.http_port.to_string(),
         routing: stored.routing,
+        system_proxy: stored.proxy.system_proxy,
         ..ProxyList::default()
     };
     for mut proxy in stored.proxies {
@@ -121,6 +124,7 @@ fn save_to(path: &Path, list: &ProxyList) -> Result<(), String> {
                 selected: list.selected,
                 socks_port: crate::config::parse_port(&list.socks_port, "SOCKS5")?,
                 http_port: crate::config::parse_port(&list.http_port, "HTTP")?,
+                system_proxy: list.system_proxy,
             },
             routing: &list.routing,
             proxies: list
@@ -202,6 +206,7 @@ mod tests {
 selected = 1
 socks_port = 1080
 http_port = 1081
+system_proxy = true
 
 [routing]
 enabled = true
@@ -230,6 +235,7 @@ method = "aes-256-gcm"
         assert_eq!(loaded.proxies.len(), 2);
         assert_eq!(loaded.active().unwrap().profile.password.0, "test-only");
         assert!(loaded.routing.enabled);
+        assert!(loaded.system_proxy);
         assert_eq!(loaded.routing.direct, list.routing.direct);
         list.remove_selected();
         save_to(&path, &list).unwrap();

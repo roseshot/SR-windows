@@ -25,6 +25,9 @@ tempfile = "3"
 zeroize = "1"
 tray-icon = { version = "0.21", default-features = false }
 
+winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinInet", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading"] }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

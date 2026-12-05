@@ -21,6 +21,7 @@ impl Worker {
     pub fn start(
         config: Config,
         #[cfg(windows)] policy: crate::routing::Policy,
+        #[cfg(windows)] system_proxy_port: Option<u16>,
     ) -> Result<Self, String> {
         let (stop, mut cancellation) = oneshot::channel();
         let (sender, events) = mpsc::channel();
@@ -53,17 +54,28 @@ impl Worker {
                             },
                         };
 
+                        // Take ownership only after the HTTP listener is constructed.
+                        #[cfg(windows)]
+                        let lease = system_proxy_port
+                            .map(crate::system_proxy::Lease::acquire)
+                            .transpose()?;
+
                         if sender.send(Event::Ready).is_err() {
                             return Ok(());
                         }
 
-                        tokio::select! {
+                        let result = tokio::select! {
                             _ = &mut cancellation => Ok(()),
                             result = server.run() => match result {
                                 Ok(()) => Err("The local proxy stopped unexpectedly.".to_owned()),
                                 Err(_) => Err("The local proxy failed while running.".to_owned()),
                             },
+                        };
+                        #[cfg(windows)]
+                        if let Some(lease) = lease {
+                            lease.release()?;
                         }
+                        result
                     });
 
                     // Dropping the runtime ends background tasks before the UI permits a restart.
