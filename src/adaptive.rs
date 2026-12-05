@@ -28,6 +28,7 @@ pub struct Settings {
 
 #[derive(Default)]
 pub struct LearningStats {
+    epoch: AtomicU64,
     direct: AtomicU64,
     proxy: AtomicU64,
     dns_failures: AtomicU64,
@@ -411,6 +412,20 @@ struct Router {
 }
 
 impl AdaptiveRouter for Router {
+    fn learning_epoch(&self) -> u64 {
+        self.stats.epoch.load(Ordering::Relaxed)
+    }
+
+    fn reset_learning(&self) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        *state = None;
+        self.stats.reset();
+        self.stats.epoch.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
     fn direct_dns_endpoint(&self) -> Option<SocketAddr> {
         self.allow_direct.then_some(self.dns)
     }
@@ -580,6 +595,31 @@ mod tests {
         router.observe_tunnel(&address, false, None, 1, 1);
         assert!(router.state.lock().unwrap().is_some());
         assert_eq!(router.bypass(&address), Some(false));
+    }
+
+    #[test]
+    fn manual_reset_releases_model_history_and_cooldowns() {
+        let router = Router {
+            allow_direct: true,
+            dns: "127.0.0.1:53".parse().unwrap(),
+            state: Mutex::new(None),
+            stats: Arc::new(LearningStats::default()),
+        };
+        let address = Address::DomainNameAddress("reset.example.invalid".into(), 443);
+        for _ in 0..16 {
+            router.observe_tunnel(&address, false, None, 64, 64);
+            router.observe_tunnel(&address, true, None, 64, 64);
+        }
+        assert!(router.state.lock().unwrap().is_some());
+        let epoch = router.learning_epoch();
+        assert!(router.reset_learning());
+        assert_ne!(router.learning_epoch(), epoch);
+        assert!(router.state.lock().unwrap().is_none());
+        assert_eq!(router.stats.summary(), LearningStats::default().summary());
+        assert_eq!(router.bypass(&address), Some(false));
+        assert!(router.state.lock().unwrap().is_none());
+        router.observe_tunnel(&address, false, None, 64, 64);
+        assert!(router.state.lock().unwrap().is_some());
     }
 
     #[test]

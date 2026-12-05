@@ -63,6 +63,8 @@ pub enum Message {
     ApplyRules,
     #[cfg(windows)]
     DnsEnabled(bool),
+    #[cfg(windows)]
+    ResetLearning,
     Start,
     Stop,
     Tick,
@@ -532,6 +534,17 @@ impl App {
                 self.changed("Proxy configuration validated.");
                 self.start_selected();
             }
+            #[cfg(windows)]
+            Message::ResetLearning
+                if self.status == Status::Running && self.pending_switch.is_none() =>
+            {
+                if let Some(worker) = &self.worker {
+                    self.notice = match worker.reset_learning() {
+                        Ok(()) => "Learning reset requested.".into(),
+                        Err(error) => error,
+                    };
+                }
+            }
             Message::Stop => {
                 self.pending_switch = None;
                 self.stop();
@@ -633,6 +646,16 @@ impl App {
                             }
                             Err(error) => self.notice = error,
                         }
+                    }
+                }
+                #[cfg(windows)]
+                Event::LearningReset(cleared) => {
+                    if self.status == Status::Running {
+                        self.notice = if cleared {
+                            "Learning history cleared; existing connections retained.".into()
+                        } else {
+                            "Unable to reset learning history.".into()
+                        };
                     }
                 }
                 Event::Finished(result) => {
@@ -917,6 +940,12 @@ impl App {
                     .unwrap_or_else(|| "Learner inactive".into())
             )
             .size(13),
+            button("Reset learning history").on_press_maybe(
+                (self.status == Status::Running
+                    && self.pending_switch.is_none()
+                    && self.proxies.routing.adaptive.enabled)
+                    .then_some(Message::ResetLearning)
+            ),
         ]
         .spacing(4);
         #[cfg(not(windows))]

@@ -16,6 +16,8 @@ pub enum Event {
     Ready(Arc<FlowStat>),
     Reconnected(Arc<FlowStat>),
     Switched(u64, Result<(), String>),
+    #[cfg(windows)]
+    LearningReset(bool),
     Finished(Result<(), String>),
 }
 
@@ -34,6 +36,8 @@ pub struct Worker {
     learning: Option<Arc<crate::adaptive::LearningStats>>,
     #[cfg(windows)]
     routes: Option<Arc<crate::route_stats::RouteStats>>,
+    #[cfg(windows)]
+    resets: async_mpsc::Sender<()>,
 }
 
 impl Worker {
@@ -58,6 +62,8 @@ impl Worker {
             .then(|| Arc::new(crate::route_stats::RouteStats::default()));
         #[cfg(windows)]
         let generation_routes = routes.clone();
+        #[cfg(windows)]
+        let (resets, mut reset_requests) = async_mpsc::channel::<()>(1);
         thread::Builder::new()
             .name("shadowsocks-local".into())
             .spawn(move || {
@@ -126,6 +132,8 @@ impl Worker {
                             .map_err(|_| "Unable to initialize the network runtime.".to_owned())?;
 
                         let exit = runtime.block_on(async {
+                            #[cfg(windows)]
+                            let reset_router = router.clone();
                             let server = tokio::select! {
                                 biased;
                                 _ = &mut cancellation => return Ok(GenerationExit::Stop),
@@ -172,23 +180,45 @@ impl Worker {
                             #[cfg(not(windows))]
                             let network_change = std::future::pending::<()>();
 
-                            tokio::select! {
-                                biased;
-                                _ = &mut cancellation => Ok(GenerationExit::Stop),
-                                request = requests.recv() => Ok(match request {
-                                    Some((id, servers)) => GenerationExit::Switch(id, servers),
-                                    None => GenerationExit::Stop,
-                                }),
-                                changed = network_change => {
-                                    #[cfg(windows)]
-                                    { Ok(GenerationExit::Network(changed)) }
-                                    #[cfg(not(windows))]
-                                    { let _ = changed; Ok(GenerationExit::Stop) }
-                                },
-                                result = server.run() => match result {
-                                    Ok(()) => Err("The local proxy stopped unexpectedly.".to_owned()),
-                                    Err(_) => Err("The local proxy failed while running.".to_owned()),
-                                },
+                            // Pin both long-lived futures once. Handling a reset
+                            // must not cancel/recreate the server or network watcher.
+                            let server_run = server.run();
+                            tokio::pin!(server_run, network_change);
+                            loop {
+                                #[cfg(windows)]
+                                let reset = reset_requests.recv();
+                                #[cfg(not(windows))]
+                                let reset = std::future::pending::<Option<()>>();
+                                tokio::select! {
+                                    biased;
+                                    _ = &mut cancellation => break Ok(GenerationExit::Stop),
+                                    request = requests.recv() => break Ok(match request {
+                                        Some((id, servers)) => GenerationExit::Switch(id, servers),
+                                        None => GenerationExit::Stop,
+                                    }),
+                                    changed = &mut network_change => {
+                                        #[cfg(windows)]
+                                        { break Ok(GenerationExit::Network(changed)); }
+                                        #[cfg(not(windows))]
+                                        { let _ = changed; break Ok(GenerationExit::Stop); }
+                                    },
+                                    request = reset => {
+                                        if request.is_none() {
+                                            break Ok(GenerationExit::Stop);
+                                        }
+                                        #[cfg(windows)]
+                                        {
+                                            let cleared = reset_router.as_ref().is_some_and(|router| router.reset_learning());
+                                            if sender.send(Event::LearningReset(cleared)).is_err() {
+                                                break Ok(GenerationExit::Stop);
+                                            }
+                                        }
+                                    },
+                                    result = &mut server_run => break match result {
+                                        Ok(()) => Err("The local proxy stopped unexpectedly.".to_owned()),
+                                        Err(_) => Err("The local proxy failed while running.".to_owned()),
+                                    },
+                                }
                             }
                         });
 
@@ -231,6 +261,8 @@ impl Worker {
             learning,
             #[cfg(windows)]
             routes,
+            #[cfg(windows)]
+            resets,
         })
     }
 
@@ -242,6 +274,16 @@ impl Worker {
     #[cfg(windows)]
     pub fn route_summary(&self) -> Option<String> {
         self.routes.as_ref().map(|stats| stats.summary())
+    }
+
+    #[cfg(windows)]
+    pub fn reset_learning(&self) -> Result<(), String> {
+        if self.learning.is_none() {
+            return Err("Learner is inactive.".into());
+        }
+        self.resets
+            .try_send(())
+            .map_err(|_| "Learning reset is unavailable or already queued.".into())
     }
 
     pub fn switch(&self, id: u64, config: Config) -> Result<(), String> {
@@ -305,7 +347,7 @@ mod tests {
         let previous_flow = match ready {
             Event::Ready(flow) => flow,
             Event::Finished(result) => panic!("Worker exited before readiness: {result:?}"),
-            Event::Switched(..) | Event::Reconnected(_) => {
+            Event::Switched(..) | Event::Reconnected(_) | Event::LearningReset(_) => {
                 panic!("Unexpected reconnect event before readiness")
             }
         };
@@ -322,6 +364,37 @@ mod tests {
         worker.stop();
         let finished = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(matches!(finished, Event::Finished(Ok(()))));
+    }
+
+    #[test]
+    fn manual_learning_reset_keeps_worker_generation() {
+        let policy = crate::routing::Policy {
+            enabled: true,
+            adaptive: crate::adaptive::Settings {
+                enabled: true,
+                allow_direct_unknown: false,
+            },
+            ..crate::routing::Policy::default()
+        };
+        let mut worker = Worker::start(profile(8388), policy, None).unwrap();
+        let Event::Ready(flow) = worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
+        else {
+            panic!("Expected initial generation");
+        };
+        let previous = Arc::downgrade(&flow);
+        drop(flow);
+        worker.reset_learning().unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Event::LearningReset(true)
+        ));
+        assert!(previous.upgrade().is_some());
+        worker.stop();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Event::Finished(Ok(()))
+        ));
+        assert!(previous.upgrade().is_none());
     }
 
     #[test]

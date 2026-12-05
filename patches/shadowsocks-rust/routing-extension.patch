@@ -2,7 +2,7 @@ diff --git a/crates/shadowsocks-service/src/local/adaptive.rs b/crates/shadowsoc
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/adaptive.rs
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,387 @@
 +//! Optional, instance-scoped routing extension for v1 local services.
 +//!
 +//! Implementations must be nonblocking. Only bounded TLS handshake metadata is exposed.
@@ -105,6 +105,12 @@ new file mode 100644
 +    /// Observe one rejected candidate selection, independently of learning.
 +    fn observe_candidate_rejection(&self) {}
 +
++    /// Current feedback generation. Consumers may discard older observations.
++    fn learning_epoch(&self) -> u64 { 0 }
++
++    /// Clear local learning on the owning runtime, without changing routing rules.
++    fn reset_learning(&self) -> bool { false }
++
 +    /// Observe a completed tunnel. Byte counts are transport evidence, not TLS validation.
 +    fn observe_tunnel(&self, _address: &Address, _direct: bool, _sni: Option<&str>, _up: u64, _down: u64) {}
 +
@@ -125,13 +131,15 @@ new file mode 100644
 +    target: Address,
 +    direct: bool,
 +    sniffer: ClientHelloSniffer,
++    epoch: u64,
 +    up: u64,
 +    down: u64,
 +}
 +
 +impl<T> ObservedStream<T> {
 +    pub(crate) fn new(inner: T, router: Arc<dyn AdaptiveRouter>, target: Address, direct: bool) -> Self {
-+        Self { inner, router, target, direct, sniffer: ClientHelloSniffer::default(), up: 0, down: 0 }
++        let epoch = router.learning_epoch();
++        Self { inner, router, target, direct, sniffer: ClientHelloSniffer::default(), epoch, up: 0, down: 0 }
 +    }
 +}
 +
@@ -166,7 +174,9 @@ new file mode 100644
 +
 +impl<T> Drop for ObservedStream<T> {
 +    fn drop(&mut self) {
-+        self.router.observe_tunnel(&self.target, self.direct, self.sniffer.sni.as_deref(), self.up, self.down);
++        if self.epoch == self.router.learning_epoch() {
++            self.router.observe_tunnel(&self.target, self.direct, self.sniffer.sni.as_deref(), self.up, self.down);
++        }
 +    }
 +}
 +
@@ -308,6 +318,50 @@ new file mode 100644
 +        bytes.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
 +        bytes.extend_from_slice(handshake);
 +        bytes
++    }
++
++    #[derive(Default)]
++    struct ResetObserver {
++        epoch: std::sync::atomic::AtomicU64,
++        feedback: std::sync::atomic::AtomicU64,
++    }
++
++    impl AdaptiveRouter for ResetObserver {
++        fn bypass(&self, _: &Address) -> Option<bool> { Some(false) }
++        fn learning_epoch(&self) -> u64 {
++            self.epoch.load(std::sync::atomic::Ordering::Relaxed)
++        }
++        fn reset_learning(&self) -> bool {
++            self.epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++            true
++        }
++        fn observe_tunnel(&self, _: &Address, _: bool, _: Option<&str>, _: u64, _: u64) {
++            self.feedback.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        }
++    }
++
++    #[tokio::test]
++    async fn reset_discards_old_feedback_without_interrupting_stream() {
++        use tokio::io::{AsyncReadExt, AsyncWriteExt};
++        use std::sync::atomic::Ordering;
++        let observer = Arc::new(ResetObserver::default());
++        let target = Address::DomainNameAddress("example.invalid".into(), 443);
++        let (stream, mut peer) = tokio::io::duplex(64);
++        let mut observed = ObservedStream::new(stream, observer.clone(), target.clone(), false);
++        peer.write_all(b"before").await.unwrap();
++        let mut bytes = [0; 6];
++        observed.read_exact(&mut bytes).await.unwrap();
++        assert_eq!(&bytes, b"before");
++        assert!(observer.reset_learning());
++        observed.write_all(b"after").await.unwrap();
++        let mut bytes = [0; 5];
++        peer.read_exact(&mut bytes).await.unwrap();
++        assert_eq!(&bytes, b"after");
++        drop(observed);
++        assert_eq!(observer.feedback.load(Ordering::Relaxed), 0);
++        let (stream, _) = tokio::io::duplex(64);
++        drop(ObservedStream::new(stream, observer.clone(), target, false));
++        assert_eq!(observer.feedback.load(Ordering::Relaxed), 1);
 +    }
 +
 +    #[test]
@@ -1261,7 +1315,7 @@ diff --git a/crates/shadowsocks-service/src/local/context/extension.rs b/crates/
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/context/extension.rs
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,432 @@
 +//! Instance-scoped routing extension. No state is allocated for the default path.
 +use std::{io, sync::Arc};
 +use shadowsocks::relay::socks5::Address;
@@ -1392,10 +1446,17 @@ new file mode 100644
 +        }));
 +    }
 +
++    pub(crate) fn learning_epoch(&self) -> u64 {
++        self.extension.as_ref().and_then(|extension| extension.router.as_ref())
++            .map_or(0, |router| router.learning_epoch())
++    }
++
 +    /// Observe a direct TCP dial. This is transport evidence, not application success.
 +    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn observe_direct_dial(&self, addr: &Address, result: &io::Result<net::AutoProxyClientStream>, elapsed: std::time::Duration) {
-+        if let Some(router) = self.extension.as_ref().and_then(|extension| extension.router.as_ref()) {
++    pub(crate) fn observe_direct_dial(&self, addr: &Address, result: &io::Result<net::AutoProxyClientStream>, elapsed: std::time::Duration, epoch: u64) {
++        if let Some(router) = self.extension.as_ref().and_then(|extension| extension.router.as_ref())
++            && router.learning_epoch() == epoch
++        {
 +            router.observe_direct_dial(addr, result.is_ok(), elapsed);
 +        }
 +    }
@@ -1474,8 +1535,10 @@ new file mode 100644
 +
 +    /// Report inability to obtain an eligible candidate, not a failed TCP dial.
 +    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn observe_dns_failure(&self, address: &Address, failure: adaptive::DnsFailure) {
-+        if let Some(router) = self.extension.as_ref().and_then(|extension| extension.router.as_ref()) {
++    pub(crate) fn observe_dns_failure(&self, address: &Address, failure: adaptive::DnsFailure, epoch: u64) {
++        if let Some(router) = self.extension.as_ref().and_then(|extension| extension.router.as_ref())
++            && router.learning_epoch() == epoch
++        {
 +            router.observe_dns_failure(address, failure);
 +        }
 +    }
@@ -1980,7 +2043,7 @@ diff --git a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream/exte
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream/extension.rs
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,106 @@
 +//! Opt-in TCP routing; the upstream connector remains the default.
 +use super::*;
 +
@@ -2014,6 +2077,7 @@ new file mode 100644
 +            }).await.unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "Direct dial budget exhausted")));
 +        }
 +        use crate::local::adaptive::{DecisionReason, RouteDecision};
++        let epoch = context.learning_epoch();
 +        let decision = context.extension_decision(&addr, true).await;
 +        if decision.is_direct() {
 +            if context.adaptive_router().is_some() {
@@ -2032,7 +2096,7 @@ new file mode 100644
 +                        Ok(candidates) => candidates,
 +                        Err(failure) => {
 +                            context.observe_candidate_rejection();
-+                            context.observe_dns_failure(&addr, failure);
++                            context.observe_dns_failure(&addr, failure, epoch);
 +                            return Err(io::Error::other(format!("Direct DNS candidate: {failure:?}")));
 +                        }
 +                    };
@@ -2066,7 +2130,7 @@ new file mode 100644
 +                        }
 +                        Err(last_error)
 +                    }).await.unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "Direct dial budget exhausted")));
-+                    context.observe_direct_dial(&addr, &result, dial_started.elapsed());
++                    context.observe_direct_dial(&addr, &result, dial_started.elapsed(), epoch);
 +                    return result;
 +                }
 +                context.observe_route(decision);
@@ -2074,7 +2138,7 @@ new file mode 100644
 +                // The ordinary domain connector includes DNS resolution; a failure
 +                // cannot reliably be attributed to TCP. Only numeric dials are labeled.
 +                if matches!(&addr, Address::SocketAddress(..)) {
-+                    context.observe_direct_dial(&addr, &result, started.elapsed());
++                    context.observe_direct_dial(&addr, &result, started.elapsed(), epoch);
 +                }
 +                return result;
 +            }

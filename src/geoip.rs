@@ -181,6 +181,16 @@ impl AdaptiveRouter for Policy {
         self.stats.reject();
     }
 
+    fn learning_epoch(&self) -> u64 {
+        self.inner.as_ref().map_or(0, |inner| inner.learning_epoch())
+    }
+
+    fn reset_learning(&self) -> bool {
+        self.inner
+            .as_ref()
+            .is_some_and(|inner| inner.reset_learning())
+    }
+
     fn observe_tunnel(
         &self,
         address: &Address,

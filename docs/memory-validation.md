@@ -192,7 +192,13 @@ Compare decision P99 against 100 microseconds, and history cache touch P99
 against the 1 microsecond target. These are diagnostic benchmarks, not a
 hard timing gate on shared runners. The history cache measurement is not the
 DNS candidate cache, whole ACL path, contention, or end-to-end throughput.
-Actual numbers are pending CI.
+Two successful independent runs (47525977994 and 47527113751) measured P99
+respectively: clock floor 100/100 ns, exploration disabled 100/100 ns, cold
+model 200/100 ns, full-history known 900/500 ns, full-history miss 400/200 ns,
+history touch 400/300 ns. Both meet the local goals, not the whole-route
+or throughput target. The latter run used committed Cargo.lock and passed
+all five jobs and seven controlled memory phases (maximum 18,014,208 private
+bytes), with zero cross-source DNS queries.
 
 Commit d069668 passed complete CI (run 47524105167), including 52 client
 tests, 16 exclusive-source DNS cases and zero cross-source queries. The
@@ -221,3 +227,23 @@ generation changes. Only fixed-size atomic counters are retained; no new
 hostname/IP history, telemetry or persistent log. The local-only fixture
 checks exact expected route, CNAME/GeoIP, cache and rejection counts. Routing
 disabled retains the previous behavior without allocating these counters.
+
+## Manual learner reset
+
+The running client exposes Reset learning history only when adaptive is
+enabled and no node switch is pending. The GUI queues a bounded worker
+request, and the owning single-thread runtime clears the model, history,
+cooldowns and learner counters before acknowledging. The server and
+network watcher futures remain pinned; listeners, system proxy lease,
+DNS caches and route counters are not reset. Feedback epoch checks discard
+completed stream observations started before reset and pending dial/DNS
+feedback from an older epoch. Existing data transfer is unchanged; new
+observations may start training immediately. A stream observer created after
+reset can train even if its initial connection attempt began before reset.
+The runtime-local serialization is required for epoch checking; the trait
+defaults retain old behavior for other clients. A worker regression checks
+reset acknowledgment and retained flow ownership, a learner regression checks
+actual state release and lazy recreation, and a duplex stream regression
+checks payload continuity and stale observation suppression. Full-process
+memory reclamation during live traffic and repeated network transitions
+remain unmeasured. No Actions artifacts are created.
