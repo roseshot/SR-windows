@@ -53,6 +53,12 @@ pub enum Message {
     StartProxyOnLogin(bool),
     #[cfg(windows)]
     DefaultRoute(crate::routing::DefaultRoute),
+    #[cfg(windows)]
+    DirectRules(String),
+    #[cfg(windows)]
+    ProxyRules(String),
+    #[cfg(windows)]
+    ApplyRules,
     Start,
     Stop,
     Tick,
@@ -92,6 +98,10 @@ pub struct App {
     subscription_url: Secret,
     #[cfg(windows)]
     downloading: bool,
+    #[cfg(windows)]
+    direct_rules: String,
+    #[cfg(windows)]
+    proxy_rules: String,
     worker: Option<Worker>,
     traffic: crate::traffic::Traffic,
     #[cfg(windows)]
@@ -139,6 +149,11 @@ impl App {
     }
 
     fn sync_draft(&mut self) {
+        #[cfg(windows)]
+        {
+            self.direct_rules = self.proxies.routing.direct.join(", ");
+            self.proxy_rules = self.proxies.routing.proxy.join(", ");
+        }
         if let Some(proxy) = self.proxies.active() {
             self.name = proxy.name.clone();
             self.profile = proxy.profile.clone();
@@ -335,22 +350,11 @@ impl App {
             }
             Message::TestProxy(id) => {
                 if let Some(proxy) = self.proxies.get(id) {
-                    let address = proxy.profile.address.clone();
+                    let profile = proxy.profile.clone();
                     self.latency.insert(id, "Testing".into());
-                    return Task::perform(
-                        async move {
-                            let started = std::time::Instant::now();
-                            tokio::time::timeout(
-                                Duration::from_secs(5),
-                                tokio::net::TcpStream::connect(address),
-                            )
-                            .await
-                            .ok()
-                            .and_then(Result::ok)
-                            .map(|_| started.elapsed().as_millis())
-                        },
-                        move |result| Message::LatencyResult(id, result),
-                    );
+                    return Task::perform(crate::probe::latency(profile), move |result| {
+                        Message::LatencyResult(id, result)
+                    });
                 }
             }
             Message::LatencyResult(id, result) => {
@@ -387,9 +391,9 @@ impl App {
             #[cfg(windows)]
             Message::SubscriptionResult(source, result) => {
                 self.downloading = false;
-                self.notice = match result.and_then(|urls| {
-                    self.proxies.sync_subscription(&source.0, &urls.0)
-                }) {
+                self.notice = match result
+                    .and_then(|urls| self.proxies.sync_subscription(&source.0, &urls.0))
+                {
                     Ok(count) => {
                         self.subscription_url.0.clear();
                         self.sync_draft();
@@ -447,6 +451,23 @@ impl App {
             Message::RoutingEnabled(enabled) if self.worker.is_none() => {
                 self.proxies.routing.enabled = enabled;
                 self.changed("Routing setting updated.");
+            }
+            #[cfg(windows)]
+            Message::DirectRules(value) if self.worker.is_none() => self.direct_rules = value,
+            #[cfg(windows)]
+            Message::ProxyRules(value) if self.worker.is_none() => self.proxy_rules = value,
+            #[cfg(windows)]
+            Message::ApplyRules if self.worker.is_none() && !self.downloading => {
+                let mut policy = self.proxies.routing.clone();
+                policy.direct = crate::routing::parse_selectors(&self.direct_rules);
+                policy.proxy = crate::routing::parse_selectors(&self.proxy_rules);
+                match policy.validate() {
+                    Ok(()) => {
+                        self.proxies.routing = policy;
+                        self.changed("Routing categories updated.");
+                    }
+                    Err(error) => self.notice = error,
+                }
             }
             #[cfg(windows)]
             Message::DefaultRoute(route) if self.worker.is_none() => {
@@ -675,8 +696,8 @@ impl App {
         #[cfg(not(windows))]
         let profile_actions = row![];
 
-        let selectable = editable
-            || (self.status == Status::Running && self.pending_switch.is_none());
+        let selectable =
+            editable || (self.status == Status::Running && self.pending_switch.is_none());
         let mut proxy_rows = column![].spacing(6);
         for proxy in &self.proxies.proxies {
             let selected = Some(proxy.id) == self.proxies.selected;
@@ -689,7 +710,7 @@ impl App {
                     column![text(&proxy.name), text(&proxy.profile.address).size(13)].width(Fill),
                     text(proxy.profile.method).size(12),
                     text(self.latency.get(&proxy.id).map_or("—", String::as_str)).size(12),
-                    button("TCP test").on_press_maybe(
+                    button("Tunnel test").on_press_maybe(
                         (self.latency.get(&proxy.id).map(String::as_str) != Some("Testing"))
                             .then_some(Message::TestProxy(proxy.id))
                     ),
@@ -722,6 +743,13 @@ impl App {
                 Some(self.proxies.routing.default),
                 Message::DefaultRoute,
             ),
+            text("Direct categories"),
+            text_input("geoip:private, geosite:cn", &self.direct_rules)
+                .on_input_maybe(editable.then_some(Message::DirectRules)),
+            text("Proxy categories"),
+            text_input("geosite:geolocation-!cn", &self.proxy_rules)
+                .on_input_maybe(editable.then_some(Message::ProxyRules)),
+            button("Apply categories").on_press_maybe(editable.then_some(Message::ApplyRules)),
             row![
                 text_input("HTTPS subscription URL", &self.subscription_url.0)
                     .secure(true)
@@ -729,15 +757,19 @@ impl App {
                 button("Import subscription")
                     .on_press_maybe(editable.then_some(Message::FetchSubscription)),
                 button("Refresh selected").on_press_maybe(
-                    (editable && self.proxies.active().is_some_and(|p| p.subscription.is_some()))
-                        .then_some(Message::RefreshSubscription)
+                    (editable
+                        && self
+                            .proxies
+                            .active()
+                            .is_some_and(|p| p.subscription.is_some()))
+                    .then_some(Message::RefreshSubscription)
                 ),
             ]
             .spacing(8),
             text(if self.downloading {
                 "Downloading..."
             } else {
-                "Edit routing categories in config.toml, then reload."
+                "Apply categories before starting the proxy."
             })
             .size(13),
         ]

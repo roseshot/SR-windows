@@ -11,12 +11,12 @@ publish = false
 iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "tokio"] }
 shadowsocks = { version = "=1.25.0", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
 shadowsocks-service = { version = "=1.25.0", default-features = false, features = ["local", "local-http-rustls", "aead-cipher", "aead-cipher-2022"] }
-tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
 
 [target.'cfg(windows)'.dependencies]
 base64 = "0.22"
 prost = "0.14"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 sha2 = "0.10"
 regex = "1"
 serde = { version = "1", features = ["derive"] }

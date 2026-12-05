@@ -16,7 +16,7 @@ A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/sh
 - Opt-in Windows LAN proxy management with ownership checks and crash recovery.
 - Live proxy transport byte totals and transfer rates.
 - Opt-in Windows logon registration, tray startup, and automatic proxy startup.
-- TCP connection timing, share URL export, HTTPS subscription import, and verified routing database downloads.
+- Encrypted tunnel connectivity timing, share URL export, HTTPS subscription import, and verified routing database downloads.
 - Credentials and share URLs are excluded from application debug output.
 
 ## Build
@@ -94,9 +94,9 @@ IDs are unique within the list and selection is independent of order. All proxie
 
 ## GeoIP and GeoSite routing
 
-Download the upstream [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) databases into the resources directory beside the executable, as described in [resources/README.md](resources/README.md). Rule databases are not bundled. Select **Update rules** to download both databases over HTTPS and verify their upstream SHA-256 checksums before replacing installed files. The update is user initiated, not scheduled.
+Download the upstream [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) databases into the resources directory beside the executable, as described in [resources/README.md](resources/README.md). Rule databases are not bundled. Select **Update rules** to download both databases over HTTPS and verify their upstream SHA-256 checksums before replacing installed files. The update is user initiated, not scheduled. All downloads use one resolved upstream release tag; HTTPS downloads connect directly rather than using the Windows system proxy.
 
-The routing table in config.toml controls split routing. Only referenced databases are read. Categories are case-insensitive; positive GeoSite attribute selectors such as geosite:steam@cn are supported. Domain rules support substring, suffix, exact matching and compatible regular expressions. IP rules support IPv4 and IPv6 CIDR. Missing or invalid data prevents startup when routing is enabled. Disabled routing retains proxy-all behavior. Stop the service and reload the configuration before applying manual edits; restart the service to reload rule data.
+The routing table in config.toml controls split routing. Edit direct and proxy categories in the UI, then select **Apply categories** before starting. Only referenced databases are read. Categories are case-insensitive; positive GeoSite attribute selectors such as geosite:steam@cn are supported. Domain rules support substring, suffix, exact matching and compatible regular expressions. IP rules support IPv4 and IPv6 CIDR. Missing or invalid data prevents startup when routing is enabled. Disabled routing retains proxy-all behavior. Stop the service and reload the configuration before applying manual edits; restart the service to reload rule data.
 
 Routing uses the native shadowsocks ACL, not V2Ray's ordered router. Explicit proxy domains take precedence over direct domains; direct IP rules take precedence over proxy IP rules. Unmatched domains may be resolved locally for CIDR matching according to the upstream ACL strategy. Use disjoint categories where possible. Reject rules, inverse IP categories, negative attribute selectors, incompatible regexes and V2Ray's full routing configuration are not supported. This is split routing for the local listeners, not system-wide routing or DNS leak prevention.
 
@@ -113,7 +113,7 @@ The traffic display uses the upstream shared transport counters. It shows upload
 
 ## Node tools
 
-Use **TCP test** to measure the time to establish a direct TCP connection to a server, including DNS lookup. This does not authenticate the server or measure tunneled latency. **Copy URL** exports credentials to the clipboard. HTTPS subscription import accepts plain or Base64-encoded Shadowsocks URL lists; it synchronizes nodes belonging to the same HTTPS source without changing manually managed nodes. Select a managed node and use **Refresh selected** to fetch its source again. Unchanged nodes retain their IDs; removed nodes disappear. An invalid or empty response does not replace the list. Manually editing or duplicating a managed node makes it independent. The source URL may contain credentials and is saved in the same plaintext configuration. Stop the local service before importing subscriptions or updating resources.
+Use **Tunnel test** to measure the time for a Shadowsocks TCP connection and HTTP response from detectportal.firefox.com. It tests the selected node directly, without changing active listeners or using routing ACLs. The HTTP endpoint is not TLS-authenticated; this is a connectivity check, not a security guarantee. **Copy URL** exports credentials to the clipboard. HTTPS subscription import accepts plain or Base64-encoded Shadowsocks URL lists; it synchronizes nodes belonging to the same HTTPS source without changing manually managed nodes. Select a managed node and use **Refresh selected** to fetch its source again. Unchanged nodes retain their IDs; removed nodes disappear. An invalid or empty response does not replace the list. Manually editing or duplicating a managed node makes it independent. The source URL may contain credentials and is saved in the same plaintext configuration. Stop the local service before importing subscriptions or updating resources.
 
 ## Architecture
 
@@ -128,6 +128,7 @@ Use **TCP test** to measure the time to establish a direct TCP connection to a s
 - src/system_proxy.rs: recoverable WinINet LAN proxy lease.
 - src/startup.rs: opt-in Windows logon registration.
 - src/traffic.rs: shared upstream traffic counters and rate sampling.
+- src/probe.rs: bounded encrypted tunnel connectivity timing.
 
 The UI owns the active worker and allows edits only while it is stopped. A dedicated runtime isolates networking from the GUI, and shutdown disposes of the runtime before another worker can start. Local listeners are loopback-only by design.
 
@@ -146,7 +147,7 @@ Use English for source code, comments, documentation, and commit messages. Comme
 
 ## Scope
 
-This is the initial client implementation. It does not yet measure tunneled latency or support TUN. Those features require additional Windows integration and testing.
+This is the initial client implementation. It does not yet support TUN. Those features require additional Windows integration and testing.
 
 ## License
 

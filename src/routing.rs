@@ -118,6 +118,42 @@ pub fn validate_data(name: &str, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
+pub fn parse_selectors(value: &str) -> Vec<String> {
+    value
+        .split(|character: char| character == ',' || character.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+impl Policy {
+    pub fn validate(&self) -> Result<(), String> {
+        for selector in self.direct.iter().chain(&self.proxy) {
+            let valid = if let Some(code) = selector.strip_prefix("geoip:") {
+                valid_code(code)
+            } else if let Some(name) = selector.strip_prefix("geosite:") {
+                let (code, attribute) = name
+                    .split_once('@')
+                    .map_or((name, None), |(code, attribute)| (code, Some(attribute)));
+                valid_code(code) && attribute.is_none_or(valid_code)
+            } else {
+                false
+            };
+            if !valid {
+                return Err("Invalid routing category. Use geoip: or geosite: selectors.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn valid_code(code: &str) -> bool {
+    !code.is_empty()
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_!".contains(&byte))
+}
+
 fn read_limited(file: File, limit: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     file.take(limit + 1)
@@ -241,6 +277,7 @@ fn append_rules(
 }
 
 fn compile(directory: &Path, policy: &Policy) -> Result<NamedTempFile, String> {
+    policy.validate()?;
     let selectors = || policy.direct.iter().chain(&policy.proxy);
     let sites = if selectors().any(|rule| rule.starts_with("geosite:")) {
         let bytes = read_data(directory, "geosite.dat")?;
@@ -346,6 +383,21 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn validates_category_editor_input() {
+        let policy = Policy {
+            direct: parse_selectors("geoip:private, geosite:steam@cn"),
+            proxy: parse_selectors("geosite:geolocation-!cn"),
+            ..Policy::default()
+        };
+        assert!(policy.validate().is_ok());
+        let invalid = Policy {
+            direct: parse_selectors("geosite:cn@"),
+            ..Policy::default()
+        };
+        assert!(invalid.validate().is_err());
     }
 
     #[test]

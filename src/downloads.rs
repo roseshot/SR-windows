@@ -11,11 +11,13 @@ use tempfile::NamedTempFile;
 
 const MAX_DATABASE: u64 = 64 * 1024 * 1024;
 const MAX_SUBSCRIPTION: u64 = 1024 * 1024;
-const RULES: &str = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download";
+const RELEASE_API: &str = "https://api.github.com/repos/Loyalsoldier/v2ray-rules-dat/releases/latest";
+const RULES: &str = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download";
 
 fn client() -> Result<Client, String> {
     Client::builder()
         .https_only(true)
+        .no_proxy()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(120))
         .user_agent("SR-Windows")
@@ -62,10 +64,25 @@ pub fn update_rules() -> Result<(), String> {
         .join("resources");
     std::fs::create_dir_all(&directory).map_err(|_| "Unable to create resources directory.")?;
     let client = client()?;
+    #[derive(serde::Deserialize)]
+    struct Release {
+        tag_name: String,
+    }
+    // Resolve latest once, so all files and checksums refer to one release.
+    let release: Release = client
+        .get(RELEASE_API)
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .and_then(reqwest::blocking::Response::json)
+        .map_err(|_| "Unable to resolve routing database release.")?;
+    let tag = release.tag_name;
+    if tag.len() != 12 || !tag.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("Unexpected routing database release tag.".into());
+    }
     let mut staged = Vec::new();
     // Verify both downloads before replacing either installed database.
     for name in ["geoip.dat", "geosite.dat"] {
-        let url = format!("{RULES}/{name}");
+        let url = format!("{RULES}/{tag}/{name}");
         let bytes = get(&client, &url, MAX_DATABASE)?;
         let checksum = get(&client, &format!("{url}.sha256sum"), 4096)?;
         let checksum = std::str::from_utf8(&checksum).map_err(|_| "Invalid checksum file.")?;

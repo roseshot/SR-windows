@@ -1,8 +1,8 @@
 //! Manage saved proxy identities independently of the active local worker.
 
-use crate::config::{Profile, parse_port};
 #[cfg(windows)]
 use crate::config::Secret;
+use crate::config::{Profile, parse_port};
 
 #[derive(Clone)]
 pub struct Proxy {
@@ -71,6 +71,8 @@ impl ProxyList {
         if socks == http {
             return Err("SOCKS5 and HTTP ports must be different.".into());
         }
+        #[cfg(windows)]
+        self.routing.validate()?;
         let mut ids = std::collections::HashSet::new();
         for proxy in &self.proxies {
             if proxy.id == 0 || proxy.id > i64::MAX as u64 || !ids.insert(proxy.id) {
