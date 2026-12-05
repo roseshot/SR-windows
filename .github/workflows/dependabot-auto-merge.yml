@@ -1,0 +1,62 @@
+name: Dependabot Auto Merge
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    if: >-
+      github.repository == 'roseshot/SR-windows' &&
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # This privileged workflow never checks out or executes pull request code.
+      - name: Fetch verified Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@d7267f607e9d3fb96fc2fbe83e0af444713e90b7
+        with:
+          github-token: ${{ github.token }}
+      - name: Enable auto-merge for Cargo patch updates
+        if: >-
+          steps.metadata.outputs.package-ecosystem == 'cargo' &&
+          steps.metadata.outputs.update-type == 'version-update:semver-patch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Restrict privileged automation to dependency manifests and lockfiles.
+          changed_files=$(gh api --paginate "repos/$REPOSITORY/pulls/$PR_NUMBER/files" --jq '.[].filename')
+          if [[ -z "$changed_files" ]] || grep -qvE '^(Cargo\.toml|Cargo\.lock)$' <<< "$changed_files"; then
+            echo "Manual review required: unexpected changed files."
+            exit 0
+          fi
+
+          # Fail closed until the main branch requires a current Windows build.
+          rules=$(gh api --paginate --slurp "repos/$REPOSITORY/rules/branches/main")
+          if ! jq -e 'flatten | any(.type == "required_status_checks" and .parameters.strict_required_status_checks_policy == true and any(.parameters.required_status_checks[]?; .context == "build" and .integration_id == 15368))' <<< "$rules" >/dev/null; then
+            echo "::error::Configure an active ruleset requiring the build check from GitHub Actions and an up-to-date branch."
+            exit 1
+          fi
+
+          # A committed lockfile is necessary for reproducible dependency updates.
+          if ! gh api "repos/$REPOSITORY/contents/Cargo.lock?ref=$HEAD_SHA" >/dev/null; then
+            echo "::notice::Manual review required until Cargo.lock is committed."
+            exit 0
+          fi
+
+          gh pr merge "$PR_NUMBER" --repo "$REPOSITORY" --auto --squash --match-head-commit "$HEAD_SHA"

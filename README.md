@@ -61,6 +61,10 @@ Saving is opt-in. Select **Save profile** to store the current profile, **Load p
 
 The UI owns the active worker and allows edits only while it is stopped. A dedicated runtime isolates networking from the GUI, and shutdown disposes of the runtime before another worker can start. Local listeners are loopback-only by design.
 
+## Dependency maintenance
+
+Dependabot checks Cargo and GitHub Actions dependencies weekly. Eligible Cargo patch updates can be automatically squash-merged after Windows CI succeeds. See the [dependency maintenance policy](.github/dependency-policy.md) for required repository settings and rulesets.
+
 ## Development
 
     cargo fmt --all
