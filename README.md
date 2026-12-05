@@ -125,7 +125,7 @@ No GeoIP download is required.
 The routing table in config.toml controls split routing. Edit direct and proxy categories in the UI,
 then select **Apply categories** before starting. Categories are case-insensitive; positive GeoSite
 attribute selectors such as geosite:steam@cn are supported. Domain rules support substring, suffix,
-exact matching and compatible regular expressions. Missing or invalid referenced GeoSite data
+exact matching and compatible regular expressions. The compiler streams GeoSite categories, decodes domains only for selected categories, and retains only selected rules. The database limit is 64 MiB and individual encoded categories are limited to 8 MiB; oversized inputs fail explicitly. Download validation decodes one category at a time. Missing or invalid referenced GeoSite data
 prevents startup. Disabled routing retains proxy-all behavior. Explicit proxy domain rules take
 precedence over direct domain rules; unmatched domains use the default without a local DNS lookup
 for classification. Stop the service and reload the configuration before applying manual edits.

@@ -14,7 +14,7 @@ on:
         required: false
         type: string
       memory_baseline:
-        description: "Build release client and record an idle memory baseline (not full acceptance)"
+        description: "Build release client and record GUI/core idle memory baselines (not full acceptance)"
         type: boolean
         default: false
   schedule:
@@ -97,24 +97,15 @@ jobs:
       - name: Test memory sampler against the current PowerShell process
         run: |
           ./scripts/measure-memory.ps1 -ProcessId $PID -Phase sampler-smoke -WarmupSeconds 0 -Samples 2 -IntervalMilliseconds 100
-      - name: Build optimized client for optional idle baseline
-        if: ${{ inputs.memory_baseline == true }}
+      - name: Build optimized client for process baseline
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
         run: cargo build --release --target x86_64-pc-windows-msvc
-      - name: Sample fresh release client at idle
-        if: ${{ inputs.memory_baseline == true }}
+      - name: Sample release client at idle and with the local core
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
         run: |
-          $folder = Join-Path $env:RUNNER_TEMP "sr-memory-baseline"
-          New-Item -ItemType Directory -Path $folder -Force | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/sr-windows.exe "$folder/sr-windows.exe"
-          $client = Start-Process "$folder/sr-windows.exe" -WorkingDirectory $folder -PassThru
-          try {
-            ./scripts/measure-memory.ps1 -ProcessId $client.Id -Phase release-idle -WarmupSeconds 15 -Samples 30
-          } finally {
-            if (-not $client.HasExited) {
-              Stop-Process -Id $client.Id -Force
-            }
-            $client.Dispose()
-          }
+          ./scripts/measure-client-baseline.ps1 -Executable target/x86_64-pc-windows-msvc/release/sr-windows.exe
+          Copy-Item core-input/UPSTREAM.json memory-results/UPSTREAM.json
+          Set-Content -Path memory-results/BUILD.txt -Value "${{ github.sha }}"
       - name: Upload memory samples
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

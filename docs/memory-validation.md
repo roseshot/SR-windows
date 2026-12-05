@@ -43,10 +43,14 @@ phases to detect sustained growth. Use a controlled server and an externally
 driven workload; this sampler does not generate network traffic.
 
 The Windows Validation workflow tests sampler mechanics against PowerShell.
-Its optional memory_baseline dispatch input also builds a release client and
-samples a fresh, unconfigured instance at idle on the CI runner. This is a
-baseline only; CI desktop behavior, rules and real traffic differ from local
-acceptance. The idle baseline is intentionally not a release gate. Report failed
-or unavailable samples rather than claiming a pass.
+On main pushes (or with the optional memory_baseline dispatch input), it builds
+an optimized release client and samples two isolated processes: unconfigured GUI
+idle and configured core idle with adaptive learning enabled and exploration off.
+The test confirms the configured TCP listeners belong to the sampled process.
+No system proxy setting is changed; the synthetic profile targets loopback. The
+results and build receipt are uploaded as windows-memory-samples. These are
+baselines only: CI desktop behavior, representative rules and real traffic differ
+from local acceptance. A sample above budget is reported, not a release gate.
+Failure to start or sample the process fails the baseline step.
 
 No representative workload measurements have yet been recorded.
