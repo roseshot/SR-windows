@@ -305,6 +305,20 @@ method = "aes-256-gcm"
     }
 
     #[test]
+    fn invalid_save_preserves_the_previous_document() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(CONFIG_FILE);
+        let mut list = decode(EXAMPLE).unwrap();
+        save_to(&path, &list).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        list.dns.port = 1080;
+        assert!(save_to(&path, &list).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(load_from(&path).unwrap().unwrap().dns.port, 1053);
+    }
+
+    #[test]
     fn oversized_config_is_rejected() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(CONFIG_FILE);

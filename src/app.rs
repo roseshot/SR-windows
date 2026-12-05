@@ -28,7 +28,7 @@ pub enum Message {
     Import,
     Export,
     TestProxy(u64),
-    LatencyResult(u64, Option<u128>),
+    LatencyResult(u64, u64, Option<u128>),
     #[cfg(windows)]
     SubscriptionUrl(Secret),
     #[cfg(windows)]
@@ -96,6 +96,7 @@ pub struct App {
     auto_save: bool,
     share_url: Secret,
     latency: std::collections::HashMap<u64, String>,
+    probe_generation: u64,
     #[cfg(windows)]
     subscription_url: Secret,
     #[cfg(windows)]
@@ -167,13 +168,19 @@ impl App {
 
     fn changed(&mut self, notice: &str) {
         self.notice = notice.into();
-        self.latency.clear();
+        self.invalidate_probes();
         #[cfg(windows)]
         if self.auto_save
             && let Err(error) = crate::storage::save(&self.proxies)
         {
             self.notice = format!("{notice} Auto-save failed: {error}");
         }
+    }
+
+    fn invalidate_probes(&mut self) {
+        // A deleted node ID can be reused; discard results from earlier list snapshots.
+        self.probe_generation = self.probe_generation.wrapping_add(1);
+        self.latency.clear();
     }
 
     fn start_selected(&mut self) {
@@ -326,6 +333,7 @@ impl App {
             Message::LoadProfile if self.worker.is_none() => {
                 self.notice = match crate::storage::load() {
                     Ok(Some(list)) => {
+                        self.invalidate_probes();
                         self.proxies = list;
                         self.auto_save = true;
                         self.sync_draft();
@@ -359,14 +367,18 @@ impl App {
             Message::TestProxy(id) => {
                 if let Some(proxy) = self.proxies.get(id) {
                     let profile = proxy.profile.clone();
+                    let generation = self.probe_generation;
                     self.latency.insert(id, "Testing".into());
                     return Task::perform(crate::probe::latency(profile), move |result| {
-                        Message::LatencyResult(id, result)
+                        Message::LatencyResult(id, generation, result)
                     });
                 }
             }
-            Message::LatencyResult(id, result) => {
-                if self.proxies.get(id).is_some() && self.latency.contains_key(&id) {
+            Message::LatencyResult(id, generation, result) => {
+                if generation == self.probe_generation
+                    && self.proxies.get(id).is_some()
+                    && self.latency.contains_key(&id)
+                {
                     self.latency.insert(
                         id,
                         result.map_or_else(|| "Unavailable".into(), |ms| format!("{ms} ms")),

@@ -27,9 +27,11 @@ pub fn active(root: &Path) -> Result<PathBuf, String> {
     file.take(129)
         .read_to_string(&mut name)
         .map_err(|_| "Invalid routing resource set marker.")?;
+    if name.len() > 128 {
+        return Err("Routing resource set marker exceeds its size limit.".into());
+    }
     let name = name.trim();
-    if name.len() > 128
-        || !name.starts_with("set-")
+    if !name.starts_with("set-")
         || !name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
@@ -37,8 +39,8 @@ pub fn active(root: &Path) -> Result<PathBuf, String> {
         return Err("Invalid routing resource set marker.".into());
     }
     let directory = root.join(name);
-    if !directory.is_dir() {
-        return Err("Active routing resource set is missing.".into());
+    if !complete(&directory) {
+        return Err("Active routing resource set is incomplete.".into());
     }
     Ok(directory)
 }
@@ -56,14 +58,18 @@ pub fn write(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
         .map_err(|_| "Unable to create routing resource file.")?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
-        .map_err(|_| "Unable to write routing resource file.")
+        .map_err(|_| "Unable to write routing resource file.".to_owned())
+}
+
+fn complete(directory: &Path) -> bool {
+    ["geoip.dat", "geosite.dat"]
+        .iter()
+        .all(|name| directory.join(name).is_file())
 }
 
 pub fn activate(root: &Path, staged: TempDir) -> Result<(), String> {
-    for name in ["geoip.dat", "geosite.dat"] {
-        if !staged.path().join(name).is_file() {
-            return Err("Incomplete routing resource set.".into());
-        }
+    if !complete(staged.path()) {
+        return Err("Incomplete routing resource set.".into());
     }
     let name = staged
         .path()
@@ -105,6 +111,44 @@ mod tests {
         assert!(activate(root, partial).is_err());
         assert_eq!(active(root).unwrap(), previous);
         assert_eq!(fs::read(previous.join("geoip.dat")).unwrap(), b"ip");
+    }
+
+    #[test]
+    fn successful_update_replaces_the_whole_generation() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let first = stage(root).unwrap();
+        write(first.path(), "geoip.dat", b"old ip").unwrap();
+        write(first.path(), "geosite.dat", b"old site").unwrap();
+        activate(root, first).unwrap();
+        let old = active(root).unwrap();
+
+        let second = stage(root).unwrap();
+        write(second.path(), "geoip.dat", b"new ip").unwrap();
+        write(second.path(), "geosite.dat", b"new site").unwrap();
+        activate(root, second).unwrap();
+        let current = active(root).unwrap();
+
+        assert_ne!(old, current);
+        assert_eq!(fs::read(current.join("geoip.dat")).unwrap(), b"new ip");
+        assert_eq!(fs::read(current.join("geosite.dat")).unwrap(), b"new site");
+        assert_eq!(fs::read(old.join("geoip.dat")).unwrap(), b"old ip");
+        fs::remove_file(current.join("geosite.dat")).unwrap();
+        assert!(active(root).is_err());
+    }
+
+    #[test]
+    fn oversized_marker_is_rejected_before_trimming() {
+        let root = tempfile::tempdir().unwrap();
+        let staged = stage(root.path()).unwrap();
+        write(staged.path(), "geoip.dat", b"ip").unwrap();
+        write(staged.path(), "geosite.dat", b"site").unwrap();
+        activate(root.path(), staged).unwrap();
+        let marker = root.path().join(CURRENT);
+        let mut name = fs::read_to_string(&marker).unwrap();
+        name.push_str(&" ".repeat(129));
+        fs::write(&marker, name).unwrap();
+        assert!(active(root.path()).is_err());
     }
 
     #[test]

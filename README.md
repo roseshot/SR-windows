@@ -33,7 +33,7 @@ The MSVC C runtime is configured for static linking. Tokio and the GUI renderer 
 
 CI and release builds explicitly update and select the latest stable Rust toolchain. The manifest records the current minimum supported compiler version.
 
-The [Windows Validation workflow](.github/workflows/windows-validation.yml) checks formatting, runs Clippy and tests, and verifies standalone executable linking in the debug profile. All Cargo compilation steps target x86_64-pc-windows-msvc to reuse debug dependencies within the same job. Optimized release compilation is reserved for version tags. No GitHub Actions artifacts are uploaded. Cargo.lock must be generated and committed before a versioned release.
+The [Windows Validation workflow](.github/workflows/windows-validation.yml) checks formatting, runs Clippy and tests, and verifies standalone executable linking in the debug profile. All Cargo compilation steps target x86_64-pc-windows-msvc to reuse debug dependencies within the same job. Optimized release compilation is reserved for version tags. No GitHub Actions artifacts are uploaded. The tests exercise configuration replacement, resource generation activation, and the worker lifecycle with ephemeral loopback listeners. The worker test does not modify Windows proxy or DNS settings or require a remote Shadowsocks server. Cargo.lock must be generated and committed before a versioned release.
 
 ## Releases
 

@@ -153,3 +153,39 @@ impl Drop for Worker {
         self.stop();
     }
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::config::{Profile, Secret};
+
+    fn profile(port: u16) -> Config {
+        let profile = Profile {
+            address: format!("127.0.0.1:{port}"),
+            password: Secret("test-only".into()),
+            ..Profile::default()
+        };
+        let mut config = profile.build().unwrap();
+        // Request ephemeral listeners to avoid racing unrelated services on CI.
+        for local in &mut config.local {
+            local.config.addr = Some("127.0.0.1:0".parse().unwrap());
+        }
+        config
+    }
+
+    #[test]
+    fn worker_starts_switches_and_stops_without_system_proxy() {
+        let mut worker =
+            Worker::start(profile(8388), crate::routing::Policy::default(), None).unwrap();
+        let ready = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(ready, Event::Ready(_)));
+
+        worker.switch(2, profile(8389)).unwrap();
+        let switched = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(switched, Event::Switched(2, Ok(()))));
+
+        worker.stop();
+        let finished = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(finished, Event::Finished(Ok(()))));
+    }
+}
