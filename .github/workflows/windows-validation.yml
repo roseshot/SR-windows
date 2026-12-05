@@ -166,9 +166,9 @@ jobs:
       - name: Check patched server and services
         working-directory: .upstream/shadowsocks-rust
         run: cargo check --locked --no-default-features --features service,logging,hickory-dns,dns-over-tls,dns-over-https,local-http-rustls,local-dns,multi-threaded,aead-cipher,aead-cipher-2022 --bin ssserver --bin ssservice
-      - name: Test patched AEAD transport
+      - name: Test upstream AEAD transport
         working-directory: .upstream/shadowsocks-rust
         run: cargo test --locked -p shadowsocks --no-default-features --features aead-cipher,aead-cipher-2022 --lib
-      - name: Test patched TCP integration
+      - name: Test upstream TCP integration
         working-directory: .upstream/shadowsocks-rust
         run: cargo test --locked -p shadowsocks --no-default-features --features aead-cipher,aead-cipher-2022 --test tcp

@@ -3,7 +3,7 @@
 The source patches are independent of the upstream release selector. The ordered
 `series` file lists patches by concern. Do not add version-specific filenames,
 lockfile diffs, a permanent expected result tree, or a separate fork dependency.
-The series is limited to functional Rust source fixes and regression tests. Do not patch dependency versions, Cargo.lock, Dockerfile, documentation, systemd units or unrelated TUN features. The sole manifest exception is the two-line opt-in local-routing-extension feature declaration, required to compile and isolate the routing hooks. The preparation script checks this scope before applying patches.
+The series is limited to additive routing extension modules, narrow opt-in hooks, and regression tests. Do not modify upstream transport, crypto, service launchers, ACL storage or public API signatures. Independent bug fixes belong upstream, not in this patch series. Do not patch dependency versions, Cargo.lock, Dockerfile, documentation, systemd units or unrelated TUN features. The sole manifest exception is the two-line opt-in local-routing-extension feature declaration, required to compile and isolate the routing hooks. The preparation script checks this scope before applying patches.
 
 ## Build the selected version
 

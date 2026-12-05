@@ -1,341 +1,3 @@
-diff --git a/crates/shadowsocks-service/src/acl/mod.rs b/crates/shadowsocks-service/src/acl/mod.rs
-index 2847fbcf6d691e05df948af211c21f1837dfaf94..5a0ccb00a9a8543e34ade866805ce75dc9dde70c 100644
---- a/crates/shadowsocks-service/src/acl/mod.rs
-+++ b/crates/shadowsocks-service/src/acl/mod.rs
-@@ -11,12 +11,13 @@ use std::{
-     net::{IpAddr, SocketAddr},
-     path::{Path, PathBuf},
-     str,
--    sync::LazyLock,
-+    sync::{Arc, LazyLock},
- };
- 
-+use arc_swap::ArcSwap;
- use ipnet::{IpNet, Ipv4Net, Ipv6Net};
- use iprange::IpRange;
--use log::{trace, warn};
-+use log::{error, info, trace, warn};
- use regex::bytes::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
- 
- use shadowsocks::{context::Context, relay::socks5::Address};
-@@ -346,15 +347,29 @@ pub struct AccessControl {
-     file_path: PathBuf,
- }
- 
-+/// Resolve `path` into an absolute path, based on the process's current working directory
-+///
-+/// Absolute paths are returned unchanged. Paths are deliberately NOT canonicalized:
-+/// symlinks must be kept intact, so that deployments switching files by re-pointing
-+/// a symlink (e.g. `current -> acl-v2`) keep working after a reload.
-+pub(crate) fn absolutize(path: &Path) -> PathBuf {
-+    match std::env::current_dir() {
-+        // `join` returns `path` itself if it is already absolute
-+        Ok(cwd) => cwd.join(path),
-+        Err(..) => path.to_path_buf(),
-+    }
-+}
-+
- impl AccessControl {
-     /// Load ACL rules from a file
-     pub fn load_from_file<P: AsRef<Path>>(p: P) -> io::Result<Self> {
-         trace!("ACL loading from {:?}", p.as_ref());
- 
--        let file_path_ref = p.as_ref();
--        let file_path = file_path_ref.to_path_buf();
-+        // Store an absolute path so that reloading keeps working even if the process
-+        // changed its working directory afterwards (e.g. daemonized with `chdir("/")`)
-+        let file_path = absolutize(p.as_ref());
- 
--        let fp = File::open(file_path_ref)?;
-+        let fp = File::open(p.as_ref())?;
-         let r = BufReader::new(fp);
- 
-         let mut mode = Mode::BlackList;
-@@ -515,6 +530,18 @@ impl AccessControl {
-         self.black_list.is_host_empty() && self.white_list.is_host_empty()
-     }
- 
-+    /// Match explicit IP rules without applying the default route.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub fn check_ip_explicit(&self, ip: &IpAddr) -> Option<bool> {
-+        if self.black_list.check_ip_matched(ip) {
-+            Some(false)
-+        } else if self.white_list.check_ip_matched(ip) {
-+            Some(true)
-+        } else {
-+            None
-+        }
-+    }
-+
-     /// Check if `IpAddr` should be proxied
-     pub fn check_ip_in_proxy_list(&self, ip: &IpAddr) -> bool {
-         if self.black_list.check_ip_matched(ip) {
-@@ -666,3 +693,139 @@ impl AccessControl {
-         }
-     }
- }
-+
-+/// A shareable handle to an [`AccessControl`] with atomically replaceable rules
-+///
-+/// [`AccessControl`] itself is immutable after loading. [`AccessControlHandle`] wraps it in an
-+/// `ArcSwap`, so the active rules can be swapped at runtime without interrupting the
-+/// service, for example after the ACL file changed on disk. Readers take a cheap
-+/// snapshot (`Arc<AccessControl>`), which stays valid even after the rules were
-+/// replaced.
-+///
-+/// This is what makes hot-reloading possible: contexts and in-flight connections keep
-+/// their snapshot of the old rules, while every new check sees the new ones.
-+#[derive(Debug)]
-+pub struct AccessControlHandle {
-+    acl: ArcSwap<AccessControl>,
-+}
-+
-+impl AccessControlHandle {
-+    /// Create a handle with the given rules
-+    pub fn new(acl: AccessControl) -> Self {
-+        Self {
-+            acl: ArcSwap::from_pointee(acl),
-+        }
-+    }
-+
-+    /// Get a snapshot of the currently active rules
-+    pub fn acl(&self) -> Arc<AccessControl> {
-+        self.acl.load_full()
-+    }
-+
-+    /// Get the file path that the currently active rules were loaded from
-+    pub fn file_path(&self) -> PathBuf {
-+        self.acl.load().file_path().to_path_buf()
-+    }
-+
-+    /// Reload the rules from the ACL file
-+    ///
-+    /// The file is parsed completely before the new rules are swapped in. If parsing
-+    /// fails, the previous rules stay active and the error is returned.
-+    pub fn reload(&self) -> io::Result<()> {
-+        let file_path = self.file_path();
-+        match AccessControl::load_from_file(&file_path) {
-+            Ok(acl) => {
-+                self.acl.store(Arc::new(acl));
-+                info!("ACL reloaded from {:?}", file_path);
-+                Ok(())
-+            }
-+            Err(err) => {
-+                error!(
-+                    "ACL reload failed for {:?}, keeping the previous rules, error: {}",
-+                    file_path, err
-+                );
-+                Err(err)
-+            }
-+        }
-+    }
-+}
-+
-+impl From<Arc<AccessControl>> for AccessControlHandle {
-+    fn from(acl: Arc<AccessControl>) -> Self {
-+        Self { acl: ArcSwap::new(acl) }
-+    }
-+}
-+
-+#[cfg(test)]
-+mod test {
-+    use std::net::IpAddr;
-+
-+    use super::*;
-+
-+    fn test_acl_file_path(name: &str) -> PathBuf {
-+        std::env::temp_dir().join(format!("shadowsocks-acl-test-{}-{name}", std::process::id()))
-+    }
-+
-+    #[test]
-+    fn absolutize_resolves_relative_paths_against_cwd() {
-+        let cwd = std::env::current_dir().unwrap();
-+
-+        assert_eq!(absolutize(Path::new("acl.list")), cwd.join("acl.list"));
-+        assert_eq!(absolutize(&cwd.join("acl.list")), cwd.join("acl.list"));
-+    }
-+
-+    #[test]
-+    fn access_control_handle_reload_swaps_rules() {
-+        let file_path = test_acl_file_path("swap");
-+
-+        std::fs::write(&file_path, "[bypass_all]\n[white_list]\n127.0.0.1\n").unwrap();
-+        let handle = AccessControlHandle::new(AccessControl::load_from_file(&file_path).unwrap());
-+
-+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
-+        let anycast: IpAddr = "8.8.8.8".parse().unwrap();
-+
-+        assert!(handle.acl().check_ip_in_proxy_list(&loopback));
-+        assert!(!handle.acl().check_ip_in_proxy_list(&anycast));
-+
-+        std::fs::write(&file_path, "[bypass_all]\n[white_list]\n8.8.8.8\n").unwrap();
-+        handle.reload().unwrap();
-+
-+        assert!(!handle.acl().check_ip_in_proxy_list(&loopback));
-+        assert!(handle.acl().check_ip_in_proxy_list(&anycast));
-+
-+        let _ = std::fs::remove_file(&file_path);
-+    }
-+
-+    #[test]
-+    fn access_control_handle_reload_failure_keeps_old_rules() {
-+        let file_path = test_acl_file_path("failure");
-+
-+        std::fs::write(&file_path, "[bypass_all]\n[white_list]\n127.0.0.1\n").unwrap();
-+        let handle = AccessControlHandle::new(AccessControl::load_from_file(&file_path).unwrap());
-+
-+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
-+
-+        // `[` is not a valid regular expression, so parsing the file must fail
-+        std::fs::write(&file_path, "[\n").unwrap();
-+        handle.reload().unwrap_err();
-+
-+        assert!(handle.acl().check_ip_in_proxy_list(&loopback));
-+
-+        let _ = std::fs::remove_file(&file_path);
-+    }
-+
-+    #[test]
-+    fn access_control_handle_reload_missing_file_keeps_old_rules() {
-+        let file_path = test_acl_file_path("missing");
-+
-+        std::fs::write(&file_path, "[bypass_all]\n[white_list]\n127.0.0.1\n").unwrap();
-+        let handle = AccessControlHandle::new(AccessControl::load_from_file(&file_path).unwrap());
-+
-+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
-+
-+        std::fs::remove_file(&file_path).unwrap();
-+        handle.reload().unwrap_err();
-+
-+        assert!(handle.acl().check_ip_in_proxy_list(&loopback));
-+    }
-+}
-diff --git a/crates/shadowsocks-service/src/config.rs b/crates/shadowsocks-service/src/config.rs
-index 1c8bc02311fea06836359026c74f6cf0032bcb74..7a97860e499bb5b20610a64d8d8c72c8685a1749 100644
---- a/crates/shadowsocks-service/src/config.rs
-+++ b/crates/shadowsocks-service/src/config.rs
-@@ -77,7 +77,7 @@ use shadowsocks::{
- };
- use url::Url;
- 
--use crate::acl::AccessControl;
-+use crate::acl::{AccessControl, absolutize};
- #[cfg(feature = "local-dns")]
- use crate::local::dns::NameServerAddr;
- 
-@@ -1338,30 +1338,24 @@ impl LocalConfig {
- 
-         match self.protocol {
-             #[cfg(feature = "local-dns")]
--            ProtocolType::Dns => {
--                if self.local_dns_addr.is_none() || self.remote_dns_addr.is_none() {
--                    let err = Error::new(
--                        ErrorKind::MissingField,
--                        "missing `local_dns_addr` or `remote_dns_addr` in configuration",
--                        None,
--                    );
--                    return Err(err);
--                }
-+            ProtocolType::Dns if self.local_dns_addr.is_none() || self.remote_dns_addr.is_none() => {
-+                let err = Error::new(
-+                    ErrorKind::MissingField,
-+                    "missing `local_dns_addr` or `remote_dns_addr` in configuration",
-+                    None,
-+                );
-+                return Err(err);
-             }
-             #[cfg(feature = "local-tunnel")]
--            ProtocolType::Tunnel => {
--                if self.forward_addr.is_none() {
--                    let err = Error::new(ErrorKind::MissingField, "missing `forward_addr` in configuration", None);
--                    return Err(err);
--                }
-+            ProtocolType::Tunnel if self.forward_addr.is_none() => {
-+                let err = Error::new(ErrorKind::MissingField, "missing `forward_addr` in configuration", None);
-+                return Err(err);
-             }
- 
-             #[cfg(feature = "local-http")]
--            ProtocolType::Http => {
--                if !self.mode.enable_tcp() {
--                    let err = Error::new(ErrorKind::Invalid, "TCP mode have to be enabled for http", None);
--                    return Err(err);
--                }
-+            ProtocolType::Http if !self.mode.enable_tcp() => {
-+                let err = Error::new(ErrorKind::Invalid, "TCP mode have to be enabled for http", None);
-+                return Err(err);
-             }
- 
-             _ => {}
-@@ -2828,8 +2822,10 @@ impl Config {
- 
-         let mut config = Self::load_from_str(&content[..], config_type)?;
- 
--        // Record the path of the configuration for auto-reloading
--        config.config_path = Some(filename.to_owned());
-+        // Record the path of the configuration for auto-reloading.
-+        // Store an absolute path so that reloading keeps working even if the process
-+        // changed its working directory afterwards (e.g. daemonized with `chdir("/")`)
-+        config.config_path = Some(absolutize(filename));
- 
-         Ok(config)
-     }
-diff --git a/crates/shadowsocks-service/src/dns/mod.rs b/crates/shadowsocks-service/src/dns/mod.rs
-index aef20b609e4ee8b60db962ded08c78e83f19caca..1c6fd0826c05a9fdf76c0c25edbbc8bf6d09b51a 100644
---- a/crates/shadowsocks-service/src/dns/mod.rs
-+++ b/crates/shadowsocks-service/src/dns/mod.rs
-@@ -13,6 +13,28 @@ pub async fn build_dns_resolver(
-     ipv6_first: bool,
-     dns_cache_size: Option<usize>,
-     connect_opts: &ConnectOpts,
-+) -> Option<DnsResolver> {
-+    build_dns_resolver_inner(dns, ipv6_first, dns_cache_size, connect_opts, false).await
-+}
-+
-+/// Build the explicitly selected extension resolver without altering the default builder.
-+#[cfg(feature = "local-routing-extension")]
-+pub(crate) async fn build_extension_dns_resolver(
-+    dns: DnsConfig,
-+    ipv6_first: bool,
-+    dns_cache_size: Option<usize>,
-+    connect_opts: &ConnectOpts,
-+) -> Option<DnsResolver> {
-+    build_dns_resolver_inner(dns, ipv6_first, dns_cache_size, connect_opts, true).await
-+}
-+
-+#[allow(unused_variables)]
-+async fn build_dns_resolver_inner(
-+    dns: DnsConfig,
-+    ipv6_first: bool,
-+    dns_cache_size: Option<usize>,
-+    connect_opts: &ConnectOpts,
-+    extension: bool,
- ) -> Option<DnsResolver> {
-     match dns {
-         DnsConfig::System => {
-@@ -87,6 +109,10 @@ pub async fn build_dns_resolver(
-             resolver.set_mode(Mode::TcpAndUdp);
-             resolver.set_ipv6_first(ipv6_first);
-             resolver.set_connect_opts(connect_opts.clone());
-+            #[cfg(feature = "local-routing-extension")]
-+            if extension {
-+                resolver.set_merge_families();
-+            }
- 
-             Some(DnsResolver::custom_resolver(resolver))
-         }
-diff --git a/crates/shadowsocks-service/src/lib.rs b/crates/shadowsocks-service/src/lib.rs
-index 8514b82f6834aacd633be18ef780b1783ac1edb2..102a44bdb38955b4e86912e430ce8227102b6376 100644
---- a/crates/shadowsocks-service/src/lib.rs
-+++ b/crates/shadowsocks-service/src/lib.rs
-@@ -70,6 +70,7 @@ pub mod net;
- #[cfg(feature = "server")]
- pub mod server;
- mod sys;
-+#[cfg(any(feature = "local", feature = "server"))]
- mod utils;
- 
- /// Default UDP association's expire duration
 diff --git a/crates/shadowsocks-service/src/local/adaptive.rs b/crates/shadowsocks-service/src/local/adaptive.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..336396ea51cdda7503ecbfd022fa326dae3bc010
@@ -639,349 +301,6 @@ index 0000000000000000000000000000000000000000..336396ea51cdda7503ecbfd022fa326d
 +        }
 +    }
 +}
-diff --git a/crates/shadowsocks-service/src/local/context.rs b/crates/shadowsocks-service/src/local/context.rs
-index b5f88649c4ca7ea49427d89a31ceec644acc2c68..616b30a69358c8617db3d86eac4c1741d47e8514 100644
---- a/crates/shadowsocks-service/src/local/context.rs
-+++ b/crates/shadowsocks-service/src/local/context.rs
-@@ -1,5 +1,6 @@
- //! Shadowsocks Local Server Context
- 
-+use std::io;
- use std::sync::Arc;
- #[cfg(feature = "local-dns")]
- use std::{net::IpAddr, time::Duration};
-@@ -19,7 +20,7 @@ use tokio::sync::Mutex;
- use tokio::sync::RwLock;
- 
- use crate::{
--    acl::AccessControl,
-+    acl::{AccessControl, AccessControlHandle},
-     config::{OutboundProxy, SecurityConfig},
-     net::{FlowStat, OutboundProxyClient},
- };
-@@ -34,8 +35,18 @@ pub struct ServiceContext {
-     connect_opts: ConnectOpts,
-     accept_opts: AcceptOpts,
- 
--    // Access Control
--    acl: Option<Arc<AccessControl>>,
-+    // Access Control. Wrapped in `AccessControlHandle` so the active rules can be hot-reloaded
-+    // without interrupting the service. Cloned contexts share the same handle.
-+    acl: Option<Arc<AccessControlHandle>>,
-+
-+    #[cfg(feature = "local-routing-extension")]
-+    single_source_dns: bool,
-+    #[cfg(feature = "local-routing-extension")]
-+    adaptive_router: Option<Arc<dyn super::adaptive::AdaptiveRouter>>,
-+    #[cfg(feature = "local-routing-extension")]
-+    adaptive_dns: Option<Arc<super::dns::adaptive_candidates::CandidateCache>>,
-+    #[cfg(feature = "local-routing-extension")]
-+    dns_provenance: Option<Arc<Mutex<super::dns::provenance::Provenance>>>,
- 
-     // Flow statistic report
-     flow_stat: Arc<FlowStat>,
-@@ -65,6 +76,14 @@ impl ServiceContext {
-             connect_opts: ConnectOpts::default(),
-             accept_opts: AcceptOpts::default(),
-             acl: None,
-+            #[cfg(feature = "local-routing-extension")]
-+            single_source_dns: false,
-+            #[cfg(feature = "local-routing-extension")]
-+            adaptive_router: None,
-+            #[cfg(feature = "local-routing-extension")]
-+            adaptive_dns: None,
-+            #[cfg(feature = "local-routing-extension")]
-+            dns_provenance: None,
-             flow_stat: Arc::new(FlowStat::new()),
-             outbound_client: None,
-             #[cfg(feature = "local-dns")]
-@@ -108,13 +127,48 @@ impl ServiceContext {
-     }
- 
-     /// Set Access Control List
-+    ///
-+    /// This creates a new [`AccessControlHandle`]. Contexts cloned before this call keep sharing
-+    /// the previous handle, which is how a private ACL overrides the global one.
-     pub fn set_acl(&mut self, acl: Arc<AccessControl>) {
--        self.acl = Some(acl);
-+        self.acl = Some(Arc::new(AccessControlHandle::from(acl)));
-+    }
-+
-+    /// Get a snapshot of the Access Control List
-+    ///
-+    /// Returns `None` if no ACL is configured. The returned `Arc` stays valid even if
-+    /// the rules are hot-reloaded afterwards.
-+    pub fn acl(&self) -> Option<Arc<AccessControl>> {
-+        self.acl.as_ref().map(|handle| handle.acl())
-     }
- 
--    /// Get Access Control List reference
--    pub fn acl(&self) -> Option<&AccessControl> {
--        self.acl.as_deref()
-+    /// Hot-reload the ACL file
-+    ///
-+    /// Re-reads the file that the active rules were loaded from and swaps in the new
-+    /// rules atomically. Established connections are not affected; only new
-+    /// connections will be checked against the new rules.
-+    ///
-+    /// If the file cannot be read or parsed, the previous rules stay active and the
-+    /// error is returned. Does nothing if no ACL is configured.
-+    pub async fn reload_acl(&self) -> io::Result<()> {
-+        use log::warn;
-+
-+        let Some(handle) = self.acl.as_ref() else {
-+            warn!("ACL reload requested, but no ACL is configured");
-+            return Ok(());
-+        };
-+
-+        handle.reload()?;
-+
-+        // Decisions derived from the old rules must not outlive them
-+        #[cfg(feature = "local-dns")]
-+        self.reverse_lookup_cache.lock().await.clear();
-+        #[cfg(feature = "local-routing-extension")]
-+        if let Some(provenance) = &self.dns_provenance {
-+            provenance.lock().await.clear();
-+        }
-+
-+        Ok(())
-     }
- 
-     /// Set outbound proxy chain (connection to SS server routes through these proxies)
-@@ -152,11 +206,116 @@ impl ServiceContext {
-         self.context.dns_resolver()
-     }
- 
--    /// Check if target should be bypassed
-+    /// Whether this instance opted into exclusive DNS source selection.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn single_source_dns(&self) -> bool {
-+        self.single_source_dns
-+    }
-+
-+    /// Match explicit domain or IP ACL entries without DNS or the default policy.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn explicit_proxy_rule(&self, address: &Address) -> Option<bool> {
-+        let acl = self.acl()?;
-+        match address {
-+            Address::SocketAddress(addr) => acl.check_ip_explicit(&addr.ip()),
-+            Address::DomainNameAddress(host, _) => acl.check_host_in_proxy_list(host),
-+        }
-+    }
-+
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn adaptive_dns(&self) -> Option<&super::dns::adaptive_candidates::CandidateCache> {
-+        self.adaptive_dns.as_deref()
-+    }
-+
-+    /// Obtain the optional instance-scoped routing observer.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn adaptive_router(&self) -> Option<Arc<dyn super::adaptive::AdaptiveRouter>> {
-+        self.adaptive_router.clone()
-+    }
-+
-+    /// Opt into exclusive DNS source selection and optional adaptive routing.
-+    /// Call before cloning this context. None retains rule-based routing in this mode.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub fn set_adaptive_router(&mut self, router: Option<Arc<dyn super::adaptive::AdaptiveRouter>>) {
-+        self.single_source_dns = true;
-+        self.dns_provenance = Some(Arc::new(Mutex::new(super::dns::provenance::Provenance::default())));
-+        self.adaptive_dns = router.as_ref().map(|_| Arc::new(super::dns::adaptive_candidates::CandidateCache::default()));
-+        self.adaptive_router = router;
-+    }
-+
-+    /// Observe a direct TCP dial. This is transport evidence, not application success.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn observe_direct_dial(&self, addr: &Address, result: &io::Result<super::net::AutoProxyClientStream>, elapsed: std::time::Duration) {
-+        if let Some(router) = &self.adaptive_router {
-+            router.observe_direct_dial(addr, result.is_ok(), elapsed);
-+        }
-+    }
-+
-+    /// Rule-based default shared by DNS and transport. Unknown adaptive destinations
-+    /// remain proxied unless a TCP decision explicitly authorizes direct access.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn extension_default(&self) -> super::adaptive::RouteDecision {
-+        use super::adaptive::{DecisionReason, RouteDecision};
-+        RouteDecision::from_proxy(
-+            self.adaptive_router.is_some()
-+                || self.acl().is_none_or(|acl| acl.is_default_in_proxy_list()),
-+            DecisionReason::Default,
-+        )
-+    }
-+
-+    /// Select the extension egress once. No DNS query is performed here.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) async fn extension_decision(
-+        &self,
-+        addr: &Address,
-+        tcp: bool,
-+    ) -> super::adaptive::RouteDecision {
-+        use super::adaptive::{DecisionReason, RouteDecision};
-+        if let Some(proxy) = self.explicit_proxy_rule(addr) {
-+            return RouteDecision::from_proxy(proxy, DecisionReason::ExplicitRule);
-+        }
-+
-+        // DNS provenance may tighten policy, never authorize direct or infer a name.
-+        if let Address::SocketAddress(socket) = addr
-+            && let Some(provenance) = &self.dns_provenance
-+            && provenance.lock().await.requires_proxy(socket.ip(), std::time::Instant::now())
-+        {
-+            return RouteDecision::from_proxy(true, DecisionReason::DnsHistory);
-+        }
-+
-+        if let Some(router) = &self.adaptive_router {
-+            if tcp && let Some(direct) = router.bypass(addr) {
-+                return RouteDecision::from_proxy(!direct, DecisionReason::Adaptive);
-+            }
-+            return self.extension_default();
-+        }
-+
-+        self.extension_default()
-+    }
-+
-+    /// Check a TCP target, allowing an opt-in adaptive decision.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub async fn check_tcp_target_bypassed(&self, addr: &Address) -> bool {
-+        self.check_target_bypassed_inner(addr, true).await
-+    }
-+
-+    /// Check if target should be bypassed. Non-TCP callers retain a stable rule-based decision.
-     pub async fn check_target_bypassed(&self, addr: &Address) -> bool {
--        match self.acl {
-+        self.check_target_bypassed_inner(addr, false).await
-+    }
-+
-+    async fn check_target_bypassed_inner(
-+        &self,
-+        addr: &Address,
-+        #[cfg_attr(not(feature = "local-routing-extension"), allow(unused_variables))] tcp: bool,
-+    ) -> bool {
-+        #[cfg(feature = "local-routing-extension")]
-+        if self.single_source_dns {
-+            return self.extension_decision(addr, tcp).await.is_direct();
-+        }
-+        match self.acl() {
-             None => false,
--            Some(ref acl) => {
-+            Some(acl) => {
-                 #[cfg(feature = "local-dns")]
-                 {
-                     if let Address::SocketAddress(saddr) = addr {
-@@ -174,14 +333,43 @@ impl ServiceContext {
-         }
-     }
- 
-+    /// Record DNS answer provenance without converting an IP into a trusted domain identity.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) async fn record_dns_provenance(
-+        &self,
-+        query: &hickory_resolver::proto::op::Query,
-+        response: &hickory_resolver::proto::op::Message,
-+        forward: bool,
-+    ) {
-+        let Some(provenance) = &self.dns_provenance else { return; };
-+        // The transport owns response-ID correlation. This layer validates the
-+        // question and reachable answer records, not DNS authenticity.
-+        let Some(addresses) = super::dns::adaptive_candidates::answer_addresses(
-+            response, query, response.metadata.id,
-+        ) else { return; };
-+        let mut provenance = provenance.lock().await;
-+        let now = std::time::Instant::now();
-+        for (ip, ttl) in addresses {
-+            provenance.observe(ip, query.name(), forward, ttl, now);
-+        }
-+    }
-+
-+    /// Report inability to obtain an eligible candidate, not a failed TCP dial.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn observe_dns_failure(&self, address: &Address, failure: super::adaptive::DnsFailure) {
-+        if let Some(router) = &self.adaptive_router {
-+            router.observe_dns_failure(address, failure);
-+        }
-+    }
-+
-     /// Add a record to the reverse lookup cache
-     #[cfg(feature = "local-dns")]
-     pub async fn add_to_reverse_lookup_cache(&self, addr: IpAddr, forward: bool) {
-         let is_exception = forward
--            != match self.acl {
-+            != match self.acl() {
-                 // Proxy everything by default
-                 None => true,
--                Some(ref a) => a.check_ip_in_proxy_list(&addr),
-+                Some(acl) => acl.check_ip_in_proxy_list(&addr),
-             };
-         let mut reverse_lookup_cache = self.reverse_lookup_cache.lock().await;
-         match reverse_lookup_cache.get_mut(&addr) {
-@@ -240,3 +428,67 @@ impl ServiceContext {
-         None
-     }
- }
-+
-+#[cfg(test)]
-+mod routing_extension_tests {
-+    use super::*;
-+    use std::{
-+        net::SocketAddr,
-+        sync::atomic::{AtomicUsize, Ordering},
-+    };
-+    use shadowsocks::dns_resolver::DnsResolve;
-+
-+    struct CountingResolver(Arc<AtomicUsize>);
-+
-+    impl DnsResolve for CountingResolver {
-+        async fn resolve(&self, _addr: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-+            self.0.fetch_add(1, Ordering::Relaxed);
-+            Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
-+        }
-+    }
-+
-+    #[tokio::test]
-+    async fn default_acl_still_resolves_domains_for_ip_rules() {
-+        let path = std::env::temp_dir().join(format!("ss-routing-default-{}", std::process::id()));
-+        std::fs::write(&path, "[proxy_all]\n[bypass_list]\n127.0.0.0/8\n").unwrap();
-+        let acl = Arc::new(AccessControl::load_from_file(&path).unwrap());
-+        std::fs::remove_file(path).unwrap();
-+
-+        let calls = Arc::new(AtomicUsize::new(0));
-+        let mut context = ServiceContext::new();
-+        context.set_acl(acl);
-+        context.set_dns_resolver(Arc::new(DnsResolver::custom_resolver(CountingResolver(calls.clone()))));
-+        let target = Address::DomainNameAddress("example.invalid".into(), 443);
-+
-+        assert!(context.check_target_bypassed(&target).await);
-+        assert_eq!(calls.load(Ordering::Relaxed), 1);
-+
-+        #[cfg(feature = "local-routing-extension")]
-+        {
-+            assert!(!context.single_source_dns());
-+            assert!(context.adaptive_dns().is_none());
-+            assert!(context.check_tcp_target_bypassed(&target).await);
-+            assert_eq!(calls.load(Ordering::Relaxed), 2);
-+
-+            // Opt in without enabling a learner: no implicit local classification.
-+            let mut strict = context.clone();
-+            strict.set_adaptive_router(None);
-+            assert!(strict.single_source_dns());
-+            assert!(!strict.check_tcp_target_bypassed(&target).await);
-+            assert!(!strict.check_target_bypassed(&target).await);
-+            assert_eq!(
-+                strict.extension_decision(&target, true).await,
-+                super::super::adaptive::RouteDecision {
-+                    route: super::super::adaptive::Route::Proxy,
-+                    reason: super::super::adaptive::DecisionReason::Default,
-+                }
-+            );
-+            assert_eq!(calls.load(Ordering::Relaxed), 2);
-+            assert!(!context.single_source_dns());
-+
-+            // Explicit IP rules still work for numerical targets.
-+            let address = Address::SocketAddress(SocketAddr::from(([127, 0, 0, 1], 443)));
-+            assert!(strict.check_tcp_target_bypassed(&address).await);
-+        }
-+    }
-+}
 diff --git a/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..c09f1cb49a497a06fbb1a521c5962632a843486b
@@ -1259,133 +578,6 @@ index 0000000000000000000000000000000000000000..c09f1cb49a497a06fbb1a521c5962632
 +        assert!(public_candidate("2606:4700::1111".parse().unwrap()));
 +    }
 +}
-diff --git a/crates/shadowsocks-service/src/local/dns/dns_resolver.rs b/crates/shadowsocks-service/src/local/dns/dns_resolver.rs
-index 20d12750c399df7948579a73e1121afdcdba35e8..ffdff4196f17d31f7ae06c86f14c260cc2e19d97 100644
---- a/crates/shadowsocks-service/src/local/dns/dns_resolver.rs
-+++ b/crates/shadowsocks-service/src/local/dns/dns_resolver.rs
-@@ -23,6 +23,8 @@ pub struct DnsResolver {
-     ipv6_first: bool,
-     connect_opts: ConnectOpts,
-     attempts: usize,
-+    #[cfg(feature = "local-routing-extension")]
-+    merge_families: bool,
- }
- 
- impl DnsResolver {
-@@ -34,6 +36,8 @@ impl DnsResolver {
-             ipv6_first: false,
-             connect_opts: ConnectOpts::default(),
-             attempts: 2,
-+            #[cfg(feature = "local-routing-extension")]
-+            merge_families: false,
-         }
-     }
- 
-@@ -49,6 +53,23 @@ impl DnsResolver {
-         self.connect_opts = connect_opts;
-     }
- 
-+    /// Preserve both A and AAAA candidates in extension mode.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn set_merge_families(&mut self) {
-+        self.merge_families = true;
-+    }
-+
-+    fn collect_response(&self, addresses: &mut Vec<SocketAddr>, response: Message, port: u16) {
-+        let resolved = store_dns(response, port);
-+        #[cfg(feature = "local-routing-extension")]
-+        if self.merge_families {
-+            addresses.extend(resolved);
-+            return;
-+        }
-+        // Preserve the original resolver behavior for non-extension callers.
-+        *addresses = resolved;
-+    }
-+
-     async fn lookup(&self, msg: Message) -> io::Result<Message> {
-         let mut last_err = io::Error::new(ErrorKind::InvalidData, "resolve empty");
- 
-@@ -76,7 +97,7 @@ impl DnsResolver {
-                     {
-                         Ok(msg) => return Ok(msg),
-                         Err(err) => {
--                            last_err = io::Error::new(io::ErrorKind::Other, err);
-+                            last_err = io::Error::other(err);
-                         }
-                     }
-                 }
-@@ -85,7 +106,7 @@ impl DnsResolver {
-                     match self.client_cache.lookup_local(ns, msg, &self.connect_opts, false).await {
-                         Ok(msg) => return Ok(msg),
-                         Err(err) => {
--                            last_err = io::Error::new(io::ErrorKind::Other, err);
-+                            last_err = io::Error::other(err);
-                         }
-                     }
-                 }
-@@ -98,7 +119,7 @@ impl DnsResolver {
-                 .client_cache
-                 .lookup_unix_stream(path, msg)
-                 .await
--                .map_err(|err| io::Error::new(io::ErrorKind::Other, err)),
-+                .map_err(io::Error::other),
-         }
-     }
- }
-@@ -141,22 +162,22 @@ impl DnsResolve for DnsResolver {
- 
-                 if self.ipv6_first {
-                     match res_v6 {
--                        Ok(res) => vaddr = store_dns(res, port),
-+                        Ok(res) => self.collect_response(&mut vaddr, res, port),
-                         Err(err) => debug!("failed to resolve AAAA records, error: {}", err),
-                     }
- 
-                     match res_v4 {
--                        Ok(res) => vaddr = store_dns(res, port),
-+                        Ok(res) => self.collect_response(&mut vaddr, res, port),
-                         Err(err) => debug!("failed to resolve A records, error: {}", err),
-                     }
-                 } else {
-                     match res_v4 {
--                        Ok(res) => vaddr = store_dns(res, port),
-+                        Ok(res) => self.collect_response(&mut vaddr, res, port),
-                         Err(err) => debug!("failed to resolve A records, error: {}", err),
-                     }
- 
-                     match res_v6 {
--                        Ok(res) => vaddr = store_dns(res, port),
-+                        Ok(res) => self.collect_response(&mut vaddr, res, port),
-                         Err(err) => debug!("failed to resolve AAAA records, error: {}", err),
-                     }
-                 }
-@@ -185,3 +206,26 @@ fn store_dns(res: Message, port: u16) -> Vec<SocketAddr> {
-     }
-     vaddr
- }
-+
-+#[cfg(all(test, feature = "local-routing-extension"))]
-+mod tests {
-+    use super::*;
-+
-+    #[test]
-+    fn extension_keeps_first_family_when_second_answer_is_empty() {
-+        let mut resolver = DnsResolver::new(NameServerAddr::SocketAddr(
-+            "127.0.0.1:53".parse().unwrap(),
-+        ));
-+        resolver.set_merge_families();
-+        let expected = "192.0.2.1:443".parse().unwrap();
-+        let mut addresses = vec![expected];
-+        resolver.collect_response(&mut addresses, Message::query(), 443);
-+        assert_eq!(addresses, vec![expected]);
-+
-+        let resolver = DnsResolver::new(NameServerAddr::SocketAddr(
-+            "127.0.0.1:53".parse().unwrap(),
-+        ));
-+        resolver.collect_response(&mut addresses, Message::query(), 443);
-+        assert!(addresses.is_empty());
-+    }
-+}
 diff --git a/crates/shadowsocks-service/src/local/dns/mod.rs b/crates/shadowsocks-service/src/local/dns/mod.rs
 index a39719e872b936ddeab38bfd104f3c48723be4df..de01a57724d2bc1b9deb813a182806a3b61b48f8 100644
 --- a/crates/shadowsocks-service/src/local/dns/mod.rs
@@ -1509,146 +701,6 @@ index 0000000000000000000000000000000000000000..89dce09cdd667a02c1f4ce3c273f1b52
 +        assert_eq!(cache.entries.len(), CAPACITY);
 +    }
 +}
-diff --git a/crates/shadowsocks-service/src/local/dns/server.rs b/crates/shadowsocks-service/src/local/dns/server.rs
-index 797a1f4c0fd665d08f7b593517b56acc5967308a..fb227d28e2831de057f4c825c5c7b4f7965ddf91 100644
---- a/crates/shadowsocks-service/src/local/dns/server.rs
-+++ b/crates/shadowsocks-service/src/local/dns/server.rs
-@@ -321,21 +321,21 @@ impl DnsTcpServer {
-                 Ok(m) => m,
-                 Err(err) => {
-                     error!("dns tcp {} parse message failed, error: {}", peer_addr, err);
--                    return Err(io::Error::new(io::ErrorKind::Other, err));
-+                    return Err(io::Error::other(err));
-                 }
-             };
- 
-             let respond_message = match client.resolve(message, &local_addr, &remote_addr).await {
-                 Ok(m) => m,
-                 Err(err) => {
-                     error!("dns tcp {} lookup error: {}", peer_addr, err);
--                    return Err(io::Error::new(io::ErrorKind::Other, err));
-+                    return Err(io::Error::other(err));
-                 }
-             };
- 
-             let mut buf = match respond_message.to_vec() {
-                 Ok(buf) => buf,
--                Err(err) => return Err(io::Error::new(io::ErrorKind::Other, err)),
-+                Err(err) => return Err(io::Error::other(err)),
-             };
-             let length = buf.len();
-             buf.resize(length + 2, 0);
-@@ -485,7 +485,7 @@ impl DnsUdpServer {
- 
-         let buf = match respond_message.to_vec() {
-             Ok(buf) => buf,
--            Err(err) => return Err(io::Error::new(io::ErrorKind::Other, err)),
-+            Err(err) => return Err(io::Error::other(err)),
-         };
-         listener.send_to(&buf, peer_addr).await?;
- 
-@@ -617,7 +617,8 @@ fn should_forward_by_query(context: &ServiceContext, balancer: &PingBalancer, qu
-         }
-     }
- 
--    if let Some(acl) = context.acl() {
-+    let acl_snapshot = context.acl();
-+    if let Some(acl) = acl_snapshot.as_deref() {
-         if query.query_class() != DNSClass::IN {
-             // unconditionally use default for all non-IN queries
-             Some(acl.is_default_in_proxy_list())
-@@ -760,6 +761,13 @@ impl DnsClient {
- 
-             let (r, forward) = self.acl_lookup(&request.queries[0], local_addr, remote_addr).await;
-             if let Ok(result) = r {
-+                #[cfg(feature = "local-routing-extension")]
-+                if self.context.single_source_dns() {
-+                    self.context.record_dns_provenance(&request.queries[0], &result, forward).await;
-+                    message = result;
-+                    message.metadata.id = request.id;
-+                    return Ok(message);
-+                }
-                 for rec in result.answers.iter() {
-                     trace!("dns answer: {:?}", rec);
-                     match rec.data {
-@@ -808,9 +816,20 @@ impl DnsClient {
-             None => (),
-         }
- 
-+        #[cfg(feature = "local-routing-extension")]
-+        if self.context.single_source_dns() {
-+            // Decide before issuing any query, regardless of whether ML is enabled.
-+            let forward = !self.context.extension_default().is_direct();
-+            return if forward {
-+                (self.lookup_remote(query, remote_addr).await, true)
-+            } else {
-+                (self.lookup_local(query, local_addr).await, false)
-+            };
-+        }
-+
-         let decider = async {
-             let local_response = self.lookup_local(query, local_addr).await;
--            if should_forward_by_response(self.context.acl(), &local_response, query) {
-+            if should_forward_by_response(self.context.acl().as_deref(), &local_response, query) {
-                 None
-             } else {
-                 Some(local_response)
-@@ -876,14 +895,14 @@ impl DnsClient {
-                 self.client_cache
-                     .lookup_remote(&self.context, server.server_config(), remote_addr, message, false)
-                     .await
--                    .map_err(|err| io::Error::new(io::ErrorKind::Other, err))
-+                    .map_err(io::Error::other)
-             }
-             Mode::UdpOnly => {
-                 let server = self.balancer.best_udp_server();
-                 self.client_cache
-                     .lookup_remote(&self.context, server.server_config(), remote_addr, message, true)
-                     .await
--                    .map_err(|err| io::Error::new(io::ErrorKind::Other, err))
-+                    .map_err(io::Error::other)
-             }
-             Mode::TcpAndUdp => {
-                 // Query TCP & UDP simultaneously
-@@ -915,11 +934,11 @@ impl DnsClient {
-                 match future::select(tcp_fut, udp_fut).await {
-                     Either::Left((res, next)) => match res {
-                         Ok(o) => Ok(o),
--                        Err(..) => next.await.map_err(|err| io::Error::new(io::ErrorKind::Other, err)),
-+                        Err(..) => next.await.map_err(io::Error::other),
-                     },
-                     Either::Right((res, next)) => match res {
-                         Ok(o) => Ok(o),
--                        Err(..) => next.await.map_err(|err| io::Error::new(io::ErrorKind::Other, err)),
-+                        Err(..) => next.await.map_err(io::Error::other),
-                     },
-                 }
-             }
-@@ -967,21 +986,17 @@ impl DnsClient {
- 
-                 match future::select(udp_query, tcp_query).await {
-                     Either::Left((Ok(m), ..)) => Ok(m),
--                    Either::Left((Err(..), next)) => {
--                        next.await.map_err(|err| io::Error::new(io::ErrorKind::Other, err))
--                    }
-+                    Either::Left((Err(..), next)) => next.await.map_err(io::Error::other),
-                     Either::Right((Ok(m), ..)) => Ok(m),
--                    Either::Right((Err(..), next)) => {
--                        next.await.map_err(|err| io::Error::new(io::ErrorKind::Other, err))
--                    }
-+                    Either::Right((Err(..), next)) => next.await.map_err(io::Error::other),
-                 }
-             }
-             #[cfg(unix)]
-             NameServerAddr::UnixSocketAddr(ref path) => self
-                 .client_cache
-                 .lookup_unix_stream(path, message)
-                 .await
--                .map_err(|err| io::Error::new(io::ErrorKind::Other, err)),
-+                .map_err(io::Error::other),
-         }
-     }
- }
 diff --git a/crates/shadowsocks-service/src/local/http/http_service.rs b/crates/shadowsocks-service/src/local/http/http_service.rs
 index 5901dfffc64f22502623c07ad09edb027a07afac..508e475c94d5025ff274072eda274be55c6624c8 100644
 --- a/crates/shadowsocks-service/src/local/http/http_service.rs
@@ -1684,221 +736,6 @@ index 5901dfffc64f22502623c07ad09edb027a07afac..508e475c94d5025ff274072eda274be5
                          let mut upgraded_io = TokioIo::new(upgraded);
  
                          let _ = match server_opt {
-diff --git a/crates/shadowsocks-service/src/local/mod.rs b/crates/shadowsocks-service/src/local/mod.rs
-index 6e0d10e89c3863a2822450a9d5172ed9400349ac..bc23d5c7018fe3c074c4a34017ccb2f808e62c21 100644
---- a/crates/shadowsocks-service/src/local/mod.rs
-+++ b/crates/shadowsocks-service/src/local/mod.rs
-@@ -38,6 +38,8 @@ use self::tun::{Tun, TunBuilder};
- #[cfg(feature = "local-tunnel")]
- use self::tunnel::{Tunnel, TunnelBuilder};
- 
-+#[cfg(feature = "local-routing-extension")]
-+pub mod adaptive;
- pub mod context;
- #[cfg(feature = "local-dns")]
- pub mod dns;
-@@ -85,11 +87,39 @@ pub struct Server {
-     flow_stat: Arc<FlowStat>,
-     #[cfg(feature = "local-online-config")]
-     online_config: Option<OnlineConfigService>,
-+    /// Shared global `ServiceContext`, for runtime operations on the whole service
-+    /// (e.g. hot-reloading the global ACL file)
-+    context: Arc<ServiceContext>,
- }
- 
- impl Server {
-     /// Create a shadowsocks local server
-     pub async fn new(config: Config) -> io::Result<Self> {
-+        #[cfg(feature = "local-routing-extension")]
-+        {
-+            Self::new_inner(config, false, None).await
-+        }
-+        #[cfg(not(feature = "local-routing-extension"))]
-+        {
-+            Self::new_inner(config).await
-+        }
-+    }
-+
-+    /// Opt into single-source DNS routing, optionally installing adaptive feedback.
-+    /// The original constructor retains the default ACL and DNS semantics.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub async fn new_with_adaptive_router(
-+        config: Config,
-+        router: Option<Arc<dyn adaptive::AdaptiveRouter>>,
-+    ) -> io::Result<Self> {
-+        Self::new_inner(config, true, router).await
-+    }
-+
-+    async fn new_inner(
-+        config: Config,
-+        #[cfg(feature = "local-routing-extension")] strict: bool,
-+        #[cfg(feature = "local-routing-extension")] router: Option<Arc<dyn adaptive::AdaptiveRouter>>,
-+    ) -> io::Result<Self> {
-         assert!(config.config_type == ConfigType::Local && !config.local.is_empty());
- 
-         trace!("{:?}", config);
-@@ -121,6 +151,10 @@ impl Server {
-         // Global ServiceContext template
-         // Each Local instance will hold a copy of its fields
-         let mut context = ServiceContext::new();
-+        #[cfg(feature = "local-routing-extension")]
-+        if strict {
-+            context.set_adaptive_router(router);
-+        }
- 
-         let mut connect_opts = ConnectOpts {
-             #[cfg(any(target_os = "linux", target_os = "android"))]
-@@ -160,14 +194,34 @@ impl Server {
-         accept_opts.udp.allow_fragmentation = config.inbound_udp_allow_fragmentation;
-         context.set_accept_opts(accept_opts);
- 
--        if let Some(resolver) = build_dns_resolver(
-+        #[cfg(feature = "local-routing-extension")]
-+        let resolver = if strict {
-+            crate::dns::build_extension_dns_resolver(
-+                config.dns,
-+                config.ipv6_first,
-+                config.dns_cache_size,
-+                context.connect_opts_ref(),
-+            )
-+            .await
-+        } else {
-+            build_dns_resolver(
-+                config.dns,
-+                config.ipv6_first,
-+                config.dns_cache_size,
-+                context.connect_opts_ref(),
-+            )
-+            .await
-+        };
-+        #[cfg(not(feature = "local-routing-extension"))]
-+        let resolver = build_dns_resolver(
-             config.dns,
-             config.ipv6_first,
-             config.dns_cache_size,
-             context.connect_opts_ref(),
-         )
--        .await
--        {
-+        .await;
-+
-+        if let Some(resolver) = resolver {
-             context.set_dns_resolver(Arc::new(resolver));
-         }
- 
-@@ -233,6 +287,10 @@ impl Server {
-             balancer_builder.build().await?
-         };
- 
-+        // Keep a shared copy of the global context, for runtime operations that need
-+        // a handle to the whole service (e.g. hot-reloading the global ACL)
-+        let global_context = Arc::new(context.clone());
-+
-         let mut local_server = Self {
-             balancer: balancer.clone(),
-             socks_servers: Vec::new(),
-@@ -267,6 +325,7 @@ impl Server {
-                     Some(builder.build().await?)
-                 }
-             },
-+            context: global_context,
-         };
- 
-         for local_instance in config.local {
-@@ -603,6 +662,16 @@ impl Server {
-         &self.balancer
-     }
- 
-+    /// Get a shareable handle to the global [`ServiceContext`]
-+    ///
-+    /// The returned context is shared with every listener. It can be used for runtime
-+    /// operations on the whole service, e.g. hot-reloading the global ACL file with
-+    /// [`ServiceContext::reload_acl`], typically triggered by a signal. Contexts with
-+    /// their own private ACL (`local.acl` in the configuration file) are not affected.
-+    pub fn context(&self) -> Arc<ServiceContext> {
-+        self.context.clone()
-+    }
-+
-     /// Get SOCKS server instances
-     pub fn socks_servers(&self) -> &[Socks] {
-         &self.socks_servers
-diff --git a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs
-index 6afc07a3ad4d8b5501ae36d0cf7805ade976a166..eaa0d80f9edb09e7f6c4b57f16312e684caf5e1a 100644
---- a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs
-+++ b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs
-@@ -152,8 +152,71 @@ impl AutoProxyClientStream {
-         if let Some(mapped_addr) = context.try_map_fake_address(&addr).await {
-             addr = mapped_addr;
-         }
--        if context.check_target_bypassed(&addr).await {
-+        #[cfg(feature = "local-routing-extension")]
-+        let decision = if context.single_source_dns() {
-+            Some(context.extension_decision(&addr, true).await)
-+        } else {
-+            None
-+        };
-+        #[cfg(feature = "local-routing-extension")]
-+        let bypass = match decision {
-+            Some(decision) => decision.is_direct(),
-+            None => context.check_target_bypassed(&addr).await,
-+        };
-+        #[cfg(not(feature = "local-routing-extension"))]
-+        let bypass = context.check_target_bypassed(&addr).await;
-+        if bypass {
-             trace!("Bypassing target address {addr}");
-+            #[cfg(feature = "local-routing-extension")]
-+            if context.adaptive_router().is_some() {
-+                let started = std::time::Instant::now();
-+                // Lock the DNS source to the selected route. Never resolve the same
-+                // connection through the other egress, even after failure.
-+                if decision.is_some_and(|decision| decision.reason == crate::local::adaptive::DecisionReason::Adaptive)
-+                    && matches!(&addr, Address::DomainNameAddress(..))
-+                {
-+                    use crate::local::adaptive::DnsFailure;
-+                    let candidates = match context.adaptive_dns() {
-+                        Some(cache) => cache.select(&context, &addr, opts).await,
-+                        None => Err(DnsFailure::Unavailable),
-+                    };
-+                    let candidates = match candidates {
-+                        Ok(candidates) => candidates,
-+                        Err(failure) => {
-+                            context.observe_dns_failure(&addr, failure);
-+                            return Err(io::Error::other(format!("Direct DNS candidate: {failure:?}")));
-+                        }
-+                    };
-+                    // All attempts use numerical candidates from the same DNS source.
-+                    // Bound total time, and never send application data during retries.
-+                    let dial_started = std::time::Instant::now();
-+                    let result = tokio::time::timeout(std::time::Duration::from_secs(4), async {
-+                        let mut last_error = io::Error::other("No direct candidate connected");
-+                        for candidate in candidates {
-+                            match tokio::time::timeout(
-+                                std::time::Duration::from_secs(1),
-+                                Self::connect_bypassed_with_opts_inner(
-+                                    context.clone(), Address::SocketAddress(candidate), opts,
-+                                ),
-+                            ).await {
-+                                Ok(Ok(stream)) => return Ok(stream),
-+                                Ok(Err(error)) => last_error = error,
-+                                Err(_) => last_error = io::Error::new(io::ErrorKind::TimedOut, "Direct candidate timed out"),
-+                            }
-+                        }
-+                        Err(last_error)
-+                    }).await.unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "Direct dial budget exhausted")));
-+                    context.observe_direct_dial(&addr, &result, dial_started.elapsed());
-+                    return result;
-+                }
-+                let result = Self::connect_bypassed_with_opts_inner(context.clone(), addr.clone(), opts).await;
-+                // The ordinary domain connector includes DNS resolution; a failure
-+                // cannot reliably be attributed to TCP. Only numeric dials are labeled.
-+                if matches!(&addr, Address::SocketAddress(..)) {
-+                    context.observe_direct_dial(&addr, &result, started.elapsed());
-+                }
-+                return result;
-+            }
-             Self::connect_bypassed_with_opts_inner(context, addr, opts).await
-         } else {
-             trace!("Proxying target address {addr}");
 diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crates/shadowsocks-service/src/local/net/udp/association.rs
 index c070145c2a461aac65220af6d022b736d3c69e4b..bc0ea885e6694147d265c862708eb481e62daebb 100644
 --- a/crates/shadowsocks-service/src/local/net/udp/association.rs
@@ -1991,3 +828,644 @@ index 61a18751636f5731285025328cda58b3dccd97f0..48d1341125fb6c17af9682b11e156019
          match server_opt {
              Some(server) => {
                  let svr_cfg = server.server_config();
+diff --git a/crates/shadowsocks-service/src/acl/mod.rs b/crates/shadowsocks-service/src/acl/mod.rs
+--- a/crates/shadowsocks-service/src/acl/mod.rs
++++ b/crates/shadowsocks-service/src/acl/mod.rs
+@@ -515,6 +515,18 @@
+         self.black_list.is_host_empty() && self.white_list.is_host_empty()
+     }
+ 
++    /// Match explicit IP rules without applying the default route.
++    #[cfg(feature = "local-routing-extension")]
++    pub fn check_ip_explicit(&self, ip: &IpAddr) -> Option<bool> {
++        if self.black_list.check_ip_matched(ip) {
++            Some(false)
++        } else if self.white_list.check_ip_matched(ip) {
++            Some(true)
++        } else {
++            None
++        }
++    }
++
+     /// Check if `IpAddr` should be proxied
+     pub fn check_ip_in_proxy_list(&self, ip: &IpAddr) -> bool {
+         if self.black_list.check_ip_matched(ip) {
+diff --git a/crates/shadowsocks-service/src/local/context.rs b/crates/shadowsocks-service/src/local/context.rs
+--- a/crates/shadowsocks-service/src/local/context.rs
++++ b/crates/shadowsocks-service/src/local/context.rs
+@@ -1,5 +1,8 @@
+ //! Shadowsocks Local Server Context
+ 
++#[cfg(feature = "local-routing-extension")]
++mod extension;
++
+ use std::sync::Arc;
+ #[cfg(feature = "local-dns")]
+ use std::{net::IpAddr, time::Duration};
+@@ -37,6 +40,9 @@
+     // Access Control
+     acl: Option<Arc<AccessControl>>,
+ 
++    #[cfg(feature = "local-routing-extension")]
++    extension: Option<Arc<extension::RoutingExtension>>,
++
+     // Flow statistic report
+     flow_stat: Arc<FlowStat>,
+ 
+@@ -65,6 +71,8 @@
+             connect_opts: ConnectOpts::default(),
+             accept_opts: AcceptOpts::default(),
+             acl: None,
++            #[cfg(feature = "local-routing-extension")]
++            extension: None,
+             flow_stat: Arc::new(FlowStat::new()),
+             outbound_client: None,
+             #[cfg(feature = "local-dns")]
+@@ -154,6 +162,10 @@
+ 
+     /// Check if target should be bypassed
+     pub async fn check_target_bypassed(&self, addr: &Address) -> bool {
++        #[cfg(feature = "local-routing-extension")]
++        if self.single_source_dns() {
++            return self.extension_decision(addr, false).await.is_direct();
++        }
+         match self.acl {
+             None => false,
+             Some(ref acl) => {
+@@ -240,3 +252,69 @@
+         None
+     }
+ }
++
++#[cfg(test)]
++mod routing_extension_tests {
++    use super::*;
++    use std::io;
++    use std::{
++        net::SocketAddr,
++        sync::atomic::{AtomicUsize, Ordering},
++    };
++    use shadowsocks::dns_resolver::DnsResolve;
++
++    struct CountingResolver(Arc<AtomicUsize>);
++
++    impl DnsResolve for CountingResolver {
++        async fn resolve(&self, _addr: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
++            self.0.fetch_add(1, Ordering::Relaxed);
++            Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
++        }
++    }
++
++    #[tokio::test]
++    async fn default_acl_still_resolves_domains_for_ip_rules() {
++        let path = std::env::temp_dir().join(format!("ss-routing-default-{}", std::process::id()));
++        std::fs::write(&path, "[proxy_all]\n[bypass_list]\n127.0.0.0/8\n").unwrap();
++        let acl = Arc::new(AccessControl::load_from_file(&path).unwrap());
++        std::fs::remove_file(path).unwrap();
++
++        let calls = Arc::new(AtomicUsize::new(0));
++        let mut context = ServiceContext::new();
++        context.set_acl(acl);
++        let _: Option<&AccessControl> = context.acl();
++        context.set_dns_resolver(Arc::new(DnsResolver::custom_resolver(CountingResolver(calls.clone()))));
++        let target = Address::DomainNameAddress("example.invalid".into(), 443);
++
++        assert!(context.check_target_bypassed(&target).await);
++        assert_eq!(calls.load(Ordering::Relaxed), 1);
++
++        #[cfg(feature = "local-routing-extension")]
++        {
++            assert!(!context.single_source_dns());
++            assert!(context.adaptive_dns().is_none());
++            assert!(context.check_tcp_target_bypassed(&target).await);
++            assert_eq!(calls.load(Ordering::Relaxed), 2);
++
++            // Opt in without enabling a learner: no implicit local classification.
++            let mut strict = context.clone();
++            strict.set_adaptive_router(None);
++            assert!(strict.single_source_dns());
++            assert!(!strict.check_tcp_target_bypassed(&target).await);
++            assert!(!strict.check_target_bypassed(&target).await);
++            assert_eq!(
++                strict.extension_decision(&target, true).await,
++                super::super::adaptive::RouteDecision {
++                    route: super::super::adaptive::Route::Proxy,
++                    reason: super::super::adaptive::DecisionReason::Default,
++                }
++            );
++            assert_eq!(calls.load(Ordering::Relaxed), 2);
++            assert!(!context.single_source_dns());
++
++            // Explicit IP rules still work for numerical targets.
++            let address = Address::SocketAddress(SocketAddr::from(([127, 0, 0, 1], 443)));
++            assert!(strict.check_tcp_target_bypassed(&address).await);
++        }
++    }
++}
+diff --git a/crates/shadowsocks-service/src/local/context/extension.rs b/crates/shadowsocks-service/src/local/context/extension.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/shadowsocks-service/src/local/context/extension.rs
+@@ -0,0 +1,141 @@
++//! Instance-scoped routing extension. No state is allocated for the default path.
++use std::{io, sync::Arc};
++use shadowsocks::relay::socks5::Address;
++use tokio::sync::Mutex;
++
++use super::ServiceContext;
++use crate::local::{adaptive, dns, net};
++
++pub(super) struct RoutingExtension {
++    router: Option<Arc<dyn adaptive::AdaptiveRouter>>,
++    candidate_cache: Option<dns::adaptive_candidates::CandidateCache>,
++    provenance: Mutex<dns::provenance::Provenance>,
++}
++
++impl ServiceContext {
++    /// Whether this instance opted into exclusive DNS source selection.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn single_source_dns(&self) -> bool {
++        self.extension.is_some()
++    }
++
++    /// Match explicit domain or IP ACL entries without DNS or the default policy.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn explicit_proxy_rule(&self, address: &Address) -> Option<bool> {
++        let acl = self.acl()?;
++        match address {
++            Address::SocketAddress(addr) => acl.check_ip_explicit(&addr.ip()),
++            Address::DomainNameAddress(host, _) => acl.check_host_in_proxy_list(host),
++        }
++    }
++
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn adaptive_dns(&self) -> Option<&dns::adaptive_candidates::CandidateCache> {
++        self.extension.as_ref()?.candidate_cache.as_ref()
++    }
++
++    /// Obtain the optional instance-scoped routing observer.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn adaptive_router(&self) -> Option<Arc<dyn adaptive::AdaptiveRouter>> {
++        self.extension.as_ref()?.router.clone()
++    }
++
++    /// Opt into exclusive DNS source selection and optional adaptive routing.
++    /// Call before cloning this context. None retains rule-based routing in this mode.
++    #[cfg(feature = "local-routing-extension")]
++    pub fn set_adaptive_router(&mut self, router: Option<Arc<dyn adaptive::AdaptiveRouter>>) {
++        self.extension = Some(Arc::new(RoutingExtension {
++            candidate_cache: router.as_ref().map(|_| dns::adaptive_candidates::CandidateCache::default()),
++            router,
++            provenance: Mutex::new(dns::provenance::Provenance::default()),
++        }));
++    }
++
++    /// Observe a direct TCP dial. This is transport evidence, not application success.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn observe_direct_dial(&self, addr: &Address, result: &io::Result<net::AutoProxyClientStream>, elapsed: std::time::Duration) {
++        if let Some(router) = self.extension.as_ref().and_then(|extension| extension.router.as_ref()) {
++            router.observe_direct_dial(addr, result.is_ok(), elapsed);
++        }
++    }
++
++    /// Rule-based default shared by DNS and transport. Unknown adaptive destinations
++    /// remain proxied unless a TCP decision explicitly authorizes direct access.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn extension_default(&self) -> adaptive::RouteDecision {
++        use adaptive::{DecisionReason, RouteDecision};
++        RouteDecision::from_proxy(
++            self.adaptive_router().is_some()
++                || self.acl().is_none_or(|acl| acl.is_default_in_proxy_list()),
++            DecisionReason::Default,
++        )
++    }
++
++    /// Select the extension egress once. No DNS query is performed here.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) async fn extension_decision(
++        &self,
++        addr: &Address,
++        tcp: bool,
++    ) -> adaptive::RouteDecision {
++        use adaptive::{DecisionReason, RouteDecision};
++        if let Some(proxy) = self.explicit_proxy_rule(addr) {
++            return RouteDecision::from_proxy(proxy, DecisionReason::ExplicitRule);
++        }
++
++        // DNS provenance may tighten policy, never authorize direct or infer a name.
++        if let Address::SocketAddress(socket) = addr
++            && let Some(extension) = &self.extension
++            && extension.provenance.lock().await.requires_proxy(socket.ip(), std::time::Instant::now())
++        {
++            return RouteDecision::from_proxy(true, DecisionReason::DnsHistory);
++        }
++
++        if let Some(router) = self.extension.as_ref().and_then(|extension| extension.router.as_ref()) {
++            if tcp && let Some(direct) = router.bypass(addr) {
++                return RouteDecision::from_proxy(!direct, DecisionReason::Adaptive);
++            }
++            return self.extension_default();
++        }
++
++        self.extension_default()
++    }
++
++    /// Check a TCP target, allowing an opt-in adaptive decision.
++    pub async fn check_tcp_target_bypassed(&self, addr: &Address) -> bool {
++        if self.single_source_dns() {
++            return self.extension_decision(addr, true).await.is_direct();
++        }
++        self.check_target_bypassed(addr).await
++    }
++
++    /// Record DNS answer provenance without converting an IP into a trusted domain identity.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) async fn record_dns_provenance(
++        &self,
++        query: &hickory_resolver::proto::op::Query,
++        response: &hickory_resolver::proto::op::Message,
++        forward: bool,
++    ) {
++        let Some(extension) = &self.extension else { return; };
++        // The transport owns response-ID correlation. This layer validates the
++        // question and reachable answer records, not DNS authenticity.
++        let Some(addresses) = dns::adaptive_candidates::answer_addresses(
++            response, query, response.metadata.id,
++        ) else { return; };
++        let mut provenance = extension.provenance.lock().await;
++        let now = std::time::Instant::now();
++        for (ip, ttl) in addresses {
++            provenance.observe(ip, query.name(), forward, ttl, now);
++        }
++    }
++
++    /// Report inability to obtain an eligible candidate, not a failed TCP dial.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn observe_dns_failure(&self, address: &Address, failure: adaptive::DnsFailure) {
++        if let Some(router) = self.extension.as_ref().and_then(|extension| extension.router.as_ref()) {
++            router.observe_dns_failure(address, failure);
++        }
++    }
++
++}
+diff --git a/crates/shadowsocks-service/src/local/mod.rs b/crates/shadowsocks-service/src/local/mod.rs
+--- a/crates/shadowsocks-service/src/local/mod.rs
++++ b/crates/shadowsocks-service/src/local/mod.rs
+@@ -38,6 +38,8 @@
+ #[cfg(feature = "local-tunnel")]
+ use self::tunnel::{Tunnel, TunnelBuilder};
+ 
++#[cfg(feature = "local-routing-extension")]
++pub mod adaptive;
+ pub mod context;
+ #[cfg(feature = "local-dns")]
+ pub mod dns;
+@@ -90,6 +92,31 @@
+ impl Server {
+     /// Create a shadowsocks local server
+     pub async fn new(config: Config) -> io::Result<Self> {
++        #[cfg(feature = "local-routing-extension")]
++        {
++            Self::new_inner(config, false, None).await
++        }
++        #[cfg(not(feature = "local-routing-extension"))]
++        {
++            Self::new_inner(config).await
++        }
++    }
++
++    /// Opt into single-source DNS routing, optionally installing adaptive feedback.
++    /// The original constructor retains the default ACL and DNS semantics.
++    #[cfg(feature = "local-routing-extension")]
++    pub async fn new_with_adaptive_router(
++        config: Config,
++        router: Option<Arc<dyn adaptive::AdaptiveRouter>>,
++    ) -> io::Result<Self> {
++        Self::new_inner(config, true, router).await
++    }
++
++    async fn new_inner(
++        config: Config,
++        #[cfg(feature = "local-routing-extension")] strict: bool,
++        #[cfg(feature = "local-routing-extension")] router: Option<Arc<dyn adaptive::AdaptiveRouter>>,
++    ) -> io::Result<Self> {
+         assert!(config.config_type == ConfigType::Local && !config.local.is_empty());
+ 
+         trace!("{:?}", config);
+@@ -121,6 +148,10 @@
+         // Global ServiceContext template
+         // Each Local instance will hold a copy of its fields
+         let mut context = ServiceContext::new();
++        #[cfg(feature = "local-routing-extension")]
++        if strict {
++            context.set_adaptive_router(router);
++        }
+ 
+         let mut connect_opts = ConnectOpts {
+             #[cfg(any(target_os = "linux", target_os = "android"))]
+@@ -160,14 +191,34 @@
+         accept_opts.udp.allow_fragmentation = config.inbound_udp_allow_fragmentation;
+         context.set_accept_opts(accept_opts);
+ 
+-        if let Some(resolver) = build_dns_resolver(
++        #[cfg(feature = "local-routing-extension")]
++        let resolver = if strict {
++            crate::dns::build_extension_dns_resolver(
++                config.dns,
++                config.ipv6_first,
++                config.dns_cache_size,
++                context.connect_opts_ref(),
++            )
++            .await
++        } else {
++            build_dns_resolver(
++                config.dns,
++                config.ipv6_first,
++                config.dns_cache_size,
++                context.connect_opts_ref(),
++            )
++            .await
++        };
++        #[cfg(not(feature = "local-routing-extension"))]
++        let resolver = build_dns_resolver(
+             config.dns,
+             config.ipv6_first,
+             config.dns_cache_size,
+             context.connect_opts_ref(),
+         )
+-        .await
+-        {
++        .await;
++
++        if let Some(resolver) = resolver {
+             context.set_dns_resolver(Arc::new(resolver));
+         }
+ 
+diff --git a/crates/shadowsocks-service/src/dns/mod.rs b/crates/shadowsocks-service/src/dns/mod.rs
+--- a/crates/shadowsocks-service/src/dns/mod.rs
++++ b/crates/shadowsocks-service/src/dns/mod.rs
+@@ -92,3 +92,27 @@
+         }
+     }
+ }
++
++/// Use the extension resolver only for the explicitly selected local DNS source.
++/// All other resolver configurations retain the original builder.
++#[cfg(feature = "local-routing-extension")]
++pub(crate) async fn build_extension_dns_resolver(
++    dns: DnsConfig,
++    ipv6_first: bool,
++    dns_cache_size: Option<usize>,
++    connect_opts: &ConnectOpts,
++) -> Option<DnsResolver> {
++    use crate::local::dns::dns_resolver::{DnsResolver as LocalDnsResolver, extension::ExtensionDnsResolver};
++    use shadowsocks::config::Mode;
++
++    match dns {
++        DnsConfig::LocalDns(ns) => {
++            let mut resolver = LocalDnsResolver::new(ns);
++            resolver.set_mode(Mode::TcpAndUdp);
++            resolver.set_ipv6_first(ipv6_first);
++            resolver.set_connect_opts(connect_opts.clone());
++            Some(DnsResolver::custom_resolver(ExtensionDnsResolver(resolver)))
++        }
++        other => build_dns_resolver(other, ipv6_first, dns_cache_size, connect_opts).await,
++    }
++}
+diff --git a/crates/shadowsocks-service/src/local/dns/dns_resolver.rs b/crates/shadowsocks-service/src/local/dns/dns_resolver.rs
+--- a/crates/shadowsocks-service/src/local/dns/dns_resolver.rs
++++ b/crates/shadowsocks-service/src/local/dns/dns_resolver.rs
+@@ -1,5 +1,8 @@
+ //! Replacement of service's DNS resolver
+ 
++#[cfg(feature = "local-routing-extension")]
++pub(crate) mod extension;
++
+ use std::{
+     io::{self, ErrorKind},
+     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+diff --git a/crates/shadowsocks-service/src/local/dns/dns_resolver/extension.rs b/crates/shadowsocks-service/src/local/dns/dns_resolver/extension.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/shadowsocks-service/src/local/dns/dns_resolver/extension.rs
+@@ -0,0 +1,90 @@
++//! Same-source dual-stack resolver for the opt-in extension.
++use super::*;
++
++pub(crate) struct ExtensionDnsResolver(pub(crate) DnsResolver);
++
++impl DnsResolve for ExtensionDnsResolver {
++    async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
++        let mut name = match Name::from_utf8(host) {
++            Ok(name) => name,
++            Err(err) => return Err(io::Error::new(ErrorKind::InvalidInput, err)),
++        };
++        name.set_fqdn(true);
++
++        let mut queryv4 = Query::new();
++        queryv4.set_query_class(DNSClass::IN);
++        queryv4.set_name(name);
++
++        let mut queryv6 = queryv4.clone();
++        queryv4.set_query_type(RecordType::A);
++        queryv6.set_query_type(RecordType::AAAA);
++
++        let mut msgv4 = Message::query();
++        msgv4.metadata.recursion_desired = true;
++        msgv4.add_query(queryv4);
++
++        let mut msgv6 = Message::query();
++        msgv6.metadata.recursion_desired = true;
++        msgv6.add_query(queryv6);
++
++        match future::join(self.0.lookup(msgv4), self.0.lookup(msgv6)).await {
++            (Err(res_v4), Err(res_v6)) => {
++                if self.0.ipv6_first {
++                    Err(res_v6)
++                } else {
++                    Err(res_v4)
++                }
++            }
++
++            (res_v4, res_v6) => {
++                let mut vaddr: Vec<SocketAddr> = vec![];
++
++                if self.0.ipv6_first {
++                    match res_v6 {
++                        Ok(res) => append_answer(&mut vaddr, res, port),
++                        Err(err) => debug!("failed to resolve AAAA records, error: {}", err),
++                    }
++
++                    match res_v4 {
++                        Ok(res) => append_answer(&mut vaddr, res, port),
++                        Err(err) => debug!("failed to resolve A records, error: {}", err),
++                    }
++                } else {
++                    match res_v4 {
++                        Ok(res) => append_answer(&mut vaddr, res, port),
++                        Err(err) => debug!("failed to resolve A records, error: {}", err),
++                    }
++
++                    match res_v6 {
++                        Ok(res) => append_answer(&mut vaddr, res, port),
++                        Err(err) => debug!("failed to resolve AAAA records, error: {}", err),
++                    }
++                }
++
++                if vaddr.is_empty() {
++                    let err = io::Error::new(ErrorKind::InvalidData, "resolve empty");
++                    return Err(err);
++                }
++
++                Ok(vaddr)
++            }
++        }
++    }
++}
++
++fn append_answer(addresses: &mut Vec<SocketAddr>, response: Message, port: u16) {
++    addresses.extend(store_dns(response, port));
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn extension_keeps_first_family_when_second_answer_is_empty() {
++        let expected = "192.0.2.1:443".parse().unwrap();
++        let mut addresses = vec![expected];
++        append_answer(&mut addresses, Message::query(), 443);
++        assert_eq!(addresses, vec![expected]);
++    }
++}
+diff --git a/crates/shadowsocks-service/src/local/dns/server.rs b/crates/shadowsocks-service/src/local/dns/server.rs
+--- a/crates/shadowsocks-service/src/local/dns/server.rs
++++ b/crates/shadowsocks-service/src/local/dns/server.rs
+@@ -760,6 +760,13 @@
+ 
+             let (r, forward) = self.acl_lookup(&request.queries[0], local_addr, remote_addr).await;
+             if let Ok(result) = r {
++                #[cfg(feature = "local-routing-extension")]
++                if self.context.single_source_dns() {
++                    self.context.record_dns_provenance(&request.queries[0], &result, forward).await;
++                    message = result;
++                    message.metadata.id = request.id;
++                    return Ok(message);
++                }
+                 for rec in result.answers.iter() {
+                     trace!("dns answer: {:?}", rec);
+                     match rec.data {
+@@ -808,6 +815,17 @@
+             None => (),
+         }
+ 
++        #[cfg(feature = "local-routing-extension")]
++        if self.context.single_source_dns() {
++            // Decide before issuing any query, regardless of whether ML is enabled.
++            let forward = !self.context.extension_default().is_direct();
++            return if forward {
++                (self.lookup_remote(query, remote_addr).await, true)
++            } else {
++                (self.lookup_local(query, local_addr).await, false)
++            };
++        }
++
+         let decider = async {
+             let local_response = self.lookup_local(query, local_addr).await;
+             if should_forward_by_response(self.context.acl(), &local_response, query) {
+diff --git a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs
+--- a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs
++++ b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs
+@@ -1,5 +1,8 @@
+ //! A `ProxyStream` that bypasses or proxies data through proxy server automatically
+ 
++#[cfg(feature = "local-routing-extension")]
++mod extension;
++
+ use std::{
+     io::{self, IoSlice},
+     net::SocketAddr,
+@@ -152,6 +155,10 @@
+         if let Some(mapped_addr) = context.try_map_fake_address(&addr).await {
+             addr = mapped_addr;
+         }
++        #[cfg(feature = "local-routing-extension")]
++        if context.single_source_dns() {
++            return Self::connect_extension(context, server, addr, opts).await;
++        }
+         if context.check_target_bypassed(&addr).await {
+             trace!("Bypassing target address {addr}");
+             Self::connect_bypassed_with_opts_inner(context, addr, opts).await
+diff --git a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream/extension.rs b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream/extension.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream/extension.rs
+@@ -0,0 +1,67 @@
++//! Opt-in TCP routing; the upstream connector remains the default.
++use super::*;
++
++impl AutoProxyClientStream {
++    pub(super) async fn connect_extension(
++        context: Arc<ServiceContext>,
++        server: &ServerIdent,
++        addr: Address,
++        opts: &ConnectOpts,
++    ) -> io::Result<Self> {
++        let decision = context.extension_decision(&addr, true).await;
++        if decision.is_direct() {
++            if context.adaptive_router().is_some() {
++                let started = std::time::Instant::now();
++                // Lock the DNS source to the selected route. Never resolve the same
++                // connection through the other egress, even after failure.
++                if decision.reason == crate::local::adaptive::DecisionReason::Adaptive
++                    && matches!(&addr, Address::DomainNameAddress(..))
++                {
++                    use crate::local::adaptive::DnsFailure;
++                    let candidates = match context.adaptive_dns() {
++                        Some(cache) => cache.select(&context, &addr, opts).await,
++                        None => Err(DnsFailure::Unavailable),
++                    };
++                    let candidates = match candidates {
++                        Ok(candidates) => candidates,
++                        Err(failure) => {
++                            context.observe_dns_failure(&addr, failure);
++                            return Err(io::Error::other(format!("Direct DNS candidate: {failure:?}")));
++                        }
++                    };
++                    // All attempts use numerical candidates from the same DNS source.
++                    // Bound total time, and never send application data during retries.
++                    let dial_started = std::time::Instant::now();
++                    let result = tokio::time::timeout(std::time::Duration::from_secs(4), async {
++                        let mut last_error = io::Error::other("No direct candidate connected");
++                        for candidate in candidates {
++                            match tokio::time::timeout(
++                                std::time::Duration::from_secs(1),
++                                Self::connect_bypassed_with_opts_inner(
++                                    context.clone(), Address::SocketAddress(candidate), opts,
++                                ),
++                            ).await {
++                                Ok(Ok(stream)) => return Ok(stream),
++                                Ok(Err(error)) => last_error = error,
++                                Err(_) => last_error = io::Error::new(io::ErrorKind::TimedOut, "Direct candidate timed out"),
++                            }
++                        }
++                        Err(last_error)
++                    }).await.unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "Direct dial budget exhausted")));
++                    context.observe_direct_dial(&addr, &result, dial_started.elapsed());
++                    return result;
++                }
++                let result = Self::connect_bypassed_with_opts_inner(context.clone(), addr.clone(), opts).await;
++                // The ordinary domain connector includes DNS resolution; a failure
++                // cannot reliably be attributed to TCP. Only numeric dials are labeled.
++                if matches!(&addr, Address::SocketAddress(..)) {
++                    context.observe_direct_dial(&addr, &result, started.elapsed());
++                }
++                return result;
++            }
++            Self::connect_bypassed_with_opts_inner(context, addr, opts).await
++        } else {
++            Self::connect_proxied_with_opts_inner(context, server, addr, opts).await
++        }
++    }
++}
