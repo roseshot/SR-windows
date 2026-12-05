@@ -43,6 +43,7 @@ struct ProxyRef<'a> {
 struct ListRef<'a> {
     proxy: Selection,
     routing: &'a crate::routing::Policy,
+    dns: &'a crate::dns::Settings,
     proxies: Vec<ProxyRef<'a>>,
 }
 
@@ -52,6 +53,8 @@ struct StoredList {
     proxy: Selection,
     #[serde(default)]
     routing: crate::routing::Policy,
+    #[serde(default)]
+    dns: crate::dns::Settings,
     #[serde(default)]
     proxies: Vec<StoredProxy>,
 }
@@ -84,6 +87,7 @@ fn decode(contents: &str) -> Result<ProxyList, String> {
         socks_port: stored.proxy.socks_port.to_string(),
         http_port: stored.proxy.http_port.to_string(),
         routing: stored.routing,
+        dns: stored.dns,
         system_proxy: stored.proxy.system_proxy,
         start_minimized: stored.proxy.start_minimized,
         start_proxy_on_login: stored.proxy.start_proxy_on_login,
@@ -142,6 +146,7 @@ fn save_to(path: &Path, list: &ProxyList) -> Result<(), String> {
                 start_proxy_on_login: list.start_proxy_on_login,
             },
             routing: &list.routing,
+            dns: &list.dns,
             proxies: list
                 .proxies
                 .iter()
@@ -226,6 +231,12 @@ system_proxy = true
 start_minimized = true
 start_proxy_on_login = true
 
+[dns]
+enabled = true
+port = 1053
+direct = "223.5.5.5:53"
+remote = "1.1.1.1:53"
+
 [routing]
 enabled = true
 default = "proxy"
@@ -256,6 +267,8 @@ method = "aes-256-gcm"
         assert!(loaded.system_proxy);
         assert!(loaded.start_minimized);
         assert!(loaded.start_proxy_on_login);
+        assert!(loaded.dns.enabled);
+        assert_eq!(loaded.dns.port, 1053);
         assert_eq!(loaded.routing.direct, list.routing.direct);
         list.remove_selected();
         save_to(&path, &list).unwrap();

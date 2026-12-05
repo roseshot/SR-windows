@@ -8,7 +8,7 @@ A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/sh
 - Iced with the tiny-skia software renderer; no WebView2, .NET, or Electron.
 - Standard Shadowsocks AEAD and AEAD-2022 encryption methods.
 - Manual server configuration and SIP002 share URL import (no external plugins).
-- Loopback SOCKS5 (TCP/UDP) and HTTP (TCP) listeners.
+- Loopback SOCKS5 (TCP/UDP), HTTP (TCP), and opt-in DNS (TCP/UDP) listeners.
 - Windows system tray with show and quit actions.
 - Explicit start, stop, and shutdown states.
 - Multiple named proxies with stable IDs, editing, selection, duplication, removal, ordering, and batch SIP002 import.
@@ -82,6 +82,12 @@ default = "proxy"
 direct = ["geoip:private", "geoip:cn", "geosite:cn"]
 proxy = []
 
+[dns]
+enabled = false
+port = 1053
+direct = "223.5.5.5:53"
+remote = "1.1.1.1:53"
+
 [[proxies]]
 id = 1
 name = "Example"
@@ -94,12 +100,18 @@ IDs are unique within the list and selection is independent of order. All proxie
 
 ## GeoIP and GeoSite routing
 
-Download the upstream [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) databases into the resources directory beside the executable, as described in [resources/README.md](resources/README.md). Rule databases are not bundled. Select **Update rules** to download both databases over HTTPS and verify their upstream SHA-256 checksums before replacing installed files. The update is user initiated, not scheduled. All downloads use one resolved upstream release tag; HTTPS downloads connect directly rather than using the Windows system proxy.
+Download the upstream [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) databases into the resources directory beside the executable, as described in [resources/README.md](resources/README.md). Rule databases are not bundled. Select **Update rules** to download both databases over HTTPS and verify their upstream SHA-256 checksums before activating a complete resource generation. The update is user initiated, not scheduled. Both databases and checksums are staged in a new resources/set-* directory and activated through one atomic resources/current marker. Previous sets are retained for manual recovery and may be removed when the application is stopped. A failed update leaves the previous marker unchanged. A manually installed pair in resources/ is used only when no marker is present. All downloads use one resolved upstream release tag; HTTPS downloads connect directly rather than using the Windows system proxy.
 
 The routing table in config.toml controls split routing. Edit direct and proxy categories in the UI, then select **Apply categories** before starting. Only referenced databases are read. Categories are case-insensitive; positive GeoSite attribute selectors such as geosite:steam@cn are supported. Domain rules support substring, suffix, exact matching and compatible regular expressions. IP rules support IPv4 and IPv6 CIDR. Missing or invalid data prevents startup when routing is enabled. Disabled routing retains proxy-all behavior. Stop the service and reload the configuration before applying manual edits; restart the service to reload rule data.
 
 Routing uses the native shadowsocks ACL, not V2Ray's ordered router. Explicit proxy domains take precedence over direct domains; direct IP rules take precedence over proxy IP rules. Unmatched domains may be resolved locally for CIDR matching according to the upstream ACL strategy. Use disjoint categories where possible. Reject rules, inverse IP categories, negative attribute selectors, incompatible regexes and V2Ray's full routing configuration are not supported. This is split routing for the local listeners, not system-wide routing or DNS leak prevention.
 
+
+## DNS relay
+
+Enable DNS relay before starting the service. The optional loopback listener uses the upstream shadowsocks-rust DNS relay and shares the configured ACL and active server balancer. Queries may use the direct resolver, the proxied remote resolver, or the upstream ACL's response-based decision logic. Without an ACL, queries use the proxied resolver except for upstream server bootstrap lookups. The example endpoints are explicit, configurable IP:port values; use resolvers appropriate to your network and trust preferences.
+
+The default listener is 127.0.0.1:1053 (TCP and UDP). Point a DNS-capable application at this listener explicitly. Windows adapter DNS settings are not changed, and ordinary application DNS requests may still use system DNS. This is not system-wide interception or DNS leak prevention. REJECT routing is not implemented.
 
 ## Windows system proxy
 
@@ -134,6 +146,8 @@ Only one SR Windows instance may run per interactive Windows session. A second l
 - src/instance.rs: session-scoped application instance guard.
 - src/traffic.rs: shared upstream traffic counters and rate sampling.
 - src/probe.rs: bounded encrypted tunnel connectivity timing.
+- src/dns.rs: optional upstream DNS relay configuration.
+- src/resources.rs: atomic geodata generation activation.
 
 The UI owns the active worker and allows edits only while it is stopped. A dedicated runtime isolates networking from the GUI, and shutdown disposes of the runtime before another worker can start. Local listeners are loopback-only by design.
 

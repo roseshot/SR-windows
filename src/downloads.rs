@@ -1,13 +1,11 @@
 //! Fetch explicitly requested subscriptions and verified routing resources.
 
-use std::io::{Read, Write};
-use std::path::Path;
+use std::io::Read;
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose};
 use reqwest::blocking::Client;
 use sha2::{Digest, Sha256};
-use tempfile::NamedTempFile;
 
 const MAX_DATABASE: u64 = 64 * 1024 * 1024;
 const MAX_SUBSCRIPTION: u64 = 1024 * 1024;
@@ -48,22 +46,9 @@ fn checksum_matches(bytes: &[u8], checksum: &str) -> bool {
     expected.len() == 64 && format!("{:x}", Sha256::digest(bytes)).eq_ignore_ascii_case(expected)
 }
 
-fn stage(directory: &Path, bytes: &[u8]) -> Result<NamedTempFile, String> {
-    let mut file =
-        NamedTempFile::new_in(directory).map_err(|_| "Unable to create resource file.")?;
-    file.write_all(bytes)
-        .and_then(|()| file.as_file().sync_all())
-        .map_err(|_| "Unable to write resource file.")?;
-    Ok(file)
-}
-
 pub fn update_rules() -> Result<(), String> {
-    let executable = std::env::current_exe().map_err(|_| "Unable to locate executable.")?;
-    let directory = executable
-        .parent()
-        .ok_or("Unable to locate executable directory.")?
-        .join("resources");
-    std::fs::create_dir_all(&directory).map_err(|_| "Unable to create resources directory.")?;
+    let directory = crate::resources::root()?;
+    let staged = crate::resources::stage(&directory)?;
     let client = client()?;
     #[derive(serde::Deserialize)]
     struct Release {
@@ -76,8 +61,7 @@ pub fn update_rules() -> Result<(), String> {
     if tag.len() != 12 || !tag.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err("Unexpected routing database release tag.".into());
     }
-    let mut staged = Vec::new();
-    // Verify both downloads before replacing either installed database.
+    // Verify both databases before publishing a single activation marker.
     for name in ["geoip.dat", "geosite.dat"] {
         let url = format!("{RULES}/{tag}/{name}");
         let bytes = get(&client, &url, MAX_DATABASE)?;
@@ -87,13 +71,14 @@ pub fn update_rules() -> Result<(), String> {
             return Err("Routing database checksum mismatch.".into());
         }
         crate::routing::validate_data(name, &bytes)?;
-        staged.push((name, stage(&directory, &bytes)?));
+        crate::resources::write(staged.path(), name, &bytes)?;
+        crate::resources::write(
+            staged.path(),
+            &format!("{name}.sha256sum"),
+            checksum.as_bytes(),
+        )?;
     }
-    for (name, file) in staged {
-        file.persist(directory.join(name))
-            .map_err(|_| "Unable to replace routing database.")?;
-    }
-    Ok(())
+    crate::resources::activate(&directory, staged)
 }
 
 #[derive(serde::Deserialize)]
@@ -127,7 +112,8 @@ impl Drop for Sip008Server {
 fn sip008_urls(text: &str) -> Result<String, String> {
     use shadowsocks::config::{ServerAddr, ServerConfig};
 
-    let document: Sip008 = serde_json::from_str(text).map_err(|_| "Invalid SIP008 subscription.")?;
+    let document: Sip008 =
+        serde_json::from_str(text).map_err(|_| "Invalid SIP008 subscription.")?;
     if document.version != 1 || document.servers.is_empty() {
         return Err("Unsupported or empty SIP008 subscription.".into());
     }

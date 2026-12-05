@@ -30,3 +30,5 @@ config.toml.tmp-*
 # Downloaded routing resources
 resources/*.dat
 resources/*.sha256sum
+resources/current
+resources/set-*/

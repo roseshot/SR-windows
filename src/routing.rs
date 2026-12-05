@@ -312,11 +312,7 @@ pub fn configure(
     if !policy.enabled {
         return Ok((config, None));
     }
-    let executable = std::env::current_exe().map_err(|_| "Unable to locate executable.")?;
-    let directory = executable
-        .parent()
-        .ok_or("Unable to locate executable directory.")?
-        .join("resources");
+    let directory = crate::resources::active(&crate::resources::root()?)?;
     // Invalid or missing geodata must not silently change the traffic route.
     let acl = compile(&directory, policy)?;
     config.acl = Some(

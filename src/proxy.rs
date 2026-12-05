@@ -22,6 +22,8 @@ pub struct ProxyList {
     #[cfg(windows)]
     pub routing: crate::routing::Policy,
     #[cfg(windows)]
+    pub dns: crate::dns::Settings,
+    #[cfg(windows)]
     pub system_proxy: bool,
     #[cfg(windows)]
     pub start_minimized: bool,
@@ -38,6 +40,8 @@ impl Default for ProxyList {
             http_port: "1081".into(),
             #[cfg(windows)]
             routing: crate::routing::Policy::default(),
+            #[cfg(windows)]
+            dns: crate::dns::Settings::default(),
             #[cfg(windows)]
             system_proxy: false,
             #[cfg(windows)]
@@ -72,7 +76,10 @@ impl ProxyList {
             return Err("SOCKS5 and HTTP ports must be different.".into());
         }
         #[cfg(windows)]
-        self.routing.validate()?;
+        {
+            self.routing.validate()?;
+            self.dns.validate(socks, http)?;
+        }
         let mut ids = std::collections::HashSet::new();
         for proxy in &self.proxies {
             if proxy.id == 0 || proxy.id > i64::MAX as u64 || !ids.insert(proxy.id) {

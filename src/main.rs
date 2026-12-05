@@ -3,11 +3,15 @@
 mod app;
 mod config;
 #[cfg(windows)]
+mod dns;
+#[cfg(windows)]
 mod downloads;
 #[cfg(windows)]
 mod instance;
 mod probe;
 mod proxy;
+#[cfg(windows)]
+mod resources;
 #[cfg(windows)]
 mod routing;
 mod service;

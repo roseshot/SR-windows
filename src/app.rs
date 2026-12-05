@@ -59,6 +59,8 @@ pub enum Message {
     ProxyRules(String),
     #[cfg(windows)]
     ApplyRules,
+    #[cfg(windows)]
+    DnsEnabled(bool),
     Start,
     Stop,
     Tick,
@@ -188,6 +190,12 @@ impl App {
                     } else {
                         None
                     };
+                    let mut config = config;
+                    self.proxies.dns.apply(
+                        &mut config,
+                        crate::config::parse_port(&self.proxies.socks_port, "SOCKS5")?,
+                        crate::config::parse_port(&self.proxies.http_port, "HTTP")?,
+                    )?;
                     Worker::start(config, self.proxies.routing.clone(), port)
                 }
                 #[cfg(not(windows))]
@@ -451,6 +459,18 @@ impl App {
             Message::RoutingEnabled(enabled) if self.worker.is_none() => {
                 self.proxies.routing.enabled = enabled;
                 self.changed("Routing setting updated.");
+            }
+            #[cfg(windows)]
+            Message::DnsEnabled(enabled) if self.worker.is_none() => {
+                let mut staged = self.proxies.clone();
+                staged.dns.enabled = enabled;
+                match staged.validate() {
+                    Ok(()) => {
+                        self.proxies = staged;
+                        self.changed("DNS relay setting updated.");
+                    }
+                    Err(error) => self.notice = error,
+                }
             }
             #[cfg(windows)]
             Message::DirectRules(value) if self.worker.is_none() => self.direct_rules = value,
@@ -817,6 +837,23 @@ impl App {
         #[cfg(not(windows))]
         let startup_controls = column![];
 
+        #[cfg(windows)]
+        let dns_controls = column![
+            text("DNS relay").size(22),
+            button(if self.proxies.dns.enabled {
+                "Disable DNS relay"
+            } else {
+                "Enable DNS relay"
+            })
+            .on_press_maybe(editable.then_some(Message::DnsEnabled(!self.proxies.dns.enabled))),
+            text(format!("Loopback port: {}", self.proxies.dns.port)),
+            text("Configure upstream DNS endpoints in config.toml. Windows DNS is not modified.")
+                .size(13),
+        ]
+        .spacing(8);
+        #[cfg(not(windows))]
+        let dns_controls = column![];
+
         let content = column![
             text("SR Windows").size(32),
             text(status).size(20),
@@ -856,6 +893,7 @@ impl App {
             ]
             .spacing(12),
             text("Listeners bind to 127.0.0.1 only."),
+            dns_controls,
             startup_controls,
             system_proxy,
             button("Open Windows proxy settings").on_press(Message::ProxySettings),
