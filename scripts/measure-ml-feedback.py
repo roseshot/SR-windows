@@ -135,6 +135,7 @@ allow_direct_unknown = true
 
 [dns]
 enabled = false
+port = 1053
 direct = "127.0.0.1:{direct_port}"
 remote = "127.0.0.1:{remote_port}"
 
