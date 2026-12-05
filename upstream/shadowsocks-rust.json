@@ -1,0 +1,5 @@
+{
+  "repository": "https://github.com/shadowsocks/shadowsocks-rust.git",
+  "tag": "v1.25.0",
+  "commit": "ab388c7466d21f979430e33cc9ef10e22fb05955"
+}

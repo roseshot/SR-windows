@@ -22,7 +22,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare pinned upstream core
-        run: python scripts/prepare-core.py
+        run: python scripts/prepare-core.py --output core-input
       - name: Install latest stable Rust
         run: |
           rustup update stable
@@ -59,8 +59,9 @@ jobs:
             Copy-Item "$core/$binary.exe" core-package/
           }
           Copy-Item .upstream/shadowsocks-rust/LICENSE core-package/LICENSE.txt
-          Copy-Item patches/shadowsocks-rust/manifest.json core-package/UPSTREAM.json
+          Copy-Item core-input/UPSTREAM.json core-package/UPSTREAM.json
           Compress-Archive -Path core-package/* -DestinationPath dist/shadowsocks-rust-patched-windows-x64.zip
+          Copy-Item core-input/UPSTREAM.json dist/windows-core.json
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
@@ -85,7 +86,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare pinned upstream core
-        run: python3 scripts/prepare-core.py
+        run: python3 scripts/prepare-core.py --output core-input
       - name: Install stable Rust
         run: |
           rustup update stable
@@ -103,8 +104,9 @@ jobs:
           cp target/patched-core/release/ssserver target/patched-core/release/ssservice core-package/
           cp .upstream/shadowsocks-rust/LICENSE core-package/LICENSE.txt
           cp .upstream/shadowsocks-rust/debian/shadowsocks-rust*.service core-package/systemd/
-          cp patches/shadowsocks-rust/manifest.json core-package/UPSTREAM.json
+          cp core-input/UPSTREAM.json core-package/UPSTREAM.json
           tar -C core-package -czf "dist/shadowsocks-rust-patched-linux-$ARCH.tar.gz" .
+          cp core-input/UPSTREAM.json "dist/linux-$ARCH-core.json"
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux-${{ matrix.arch }}
@@ -130,11 +132,15 @@ jobs:
       - name: Materialize exact corresponding core source
         run: |
           set -euo pipefail
-          python3 scripts/prepare-core.py
+          python3 scripts/prepare-core.py --output core-input
           core=.upstream/shadowsocks-rust
           tree=$(git -C "$core" write-tree)
           git -C "$core" archive --format=tar.gz --prefix=shadowsocks-rust-patched/ "$tree" > dist/shadowsocks-rust-patched-source.tar.gz
-          cp patches/shadowsocks-rust/manifest.json dist/UPSTREAM.json
+          cp core-input/UPSTREAM.json dist/UPSTREAM.json
+          for receipt in windows-core.json linux-x64-core.json linux-arm64-core.json; do
+            cmp dist/UPSTREAM.json "dist/$receipt"
+            rm "dist/$receipt"
+          done
       - name: Verify complete asset set and create checksums
         run: |
           set -euo pipefail

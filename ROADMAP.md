@@ -1,6 +1,6 @@
 # Development roadmap
 
-SR Windows is pre-release. Milestones are implementation/verification order, not staged releases. Keep the original upstream version and wire protocol. Commit and push coherent work packages directly to SR Windows. The core is sourced from an official upstream tag and a repository-owned, tree-verified patch set. Do not maintain a separate fork dependency. Validate the pinned core before considering a package complete. Do not add legacy SR Windows configuration migration or dead configuration fields.
+SR Windows is pre-release. Milestones are implementation/verification order, not staged releases. Keep the original upstream version and wire protocol. Commit and push coherent work packages directly to SR Windows. The core is sourced from an independently selected official upstream tag and a repository-owned patch series. Validate candidate releases using the unchanged series and record the resulting build tree; promote only tested selections. Do not maintain a separate fork dependency. Validate the pinned core before considering a package complete. Do not add legacy SR Windows configuration migration or dead configuration fields.
 
 ## Invariants
 

@@ -1,0 +1,337 @@
+diff --git a/Dockerfile b/Dockerfile
+index 31ae18082775b07b97d85d0bf115f88cac092749..ec91981e63695e98d9ec98b58769c8bb0cd5f912 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -1,4 +1,4 @@
+-FROM --platform=$BUILDPLATFORM rust:1.98.0-alpine3.23 AS builder
++FROM --platform=$BUILDPLATFORM rust:1.99.0-alpine3.23 AS builder
+ 
+ ARG TARGETARCH
+ ARG BUILDARCH
+diff --git a/README.md b/README.md
+index 91b43ba2d1b991d3a3ccd5a9773e83fe825361ec..9a1c6e629dc15f5a5ae77f622900a39f48fa346e 100644
+--- a/README.md
++++ b/README.md
+@@ -1172,6 +1172,22 @@ These Ciphers require `"password"` to be a Base64 string of key that have **exac
+ 8.8.8.8
+ ```
+ 
++### Runtime reload (Unix only)
++
++`sslocal` reloads files at runtime when it receives signals:
++
++- `SIGUSR1` - Reload the server list from the configuration file. Listeners and established connections are not affected. Requires that `sslocal` was started with a configuration file.
++- `SIGUSR2` - Reload the ACL file. The file is parsed completely before the new rules are swapped in; if parsing fails, the previous rules stay active. Established connections keep their routing decisions, and only new connections are checked against the new rules.
++
++The configuration file and the ACL file are recorded as absolute paths at startup, so reloads keep working even if the process changes its working directory afterwards (e.g. when daemonized).
++
++Both signals are no-ops on Windows. Example:
++
++```bash
++# After editing the ACL file, make sslocal apply it without a restart
++kill -USR2 $(pidof sslocal)
++```
++
+ ## Useful Tools
+ 
+ 1. `ssurl` is for encoding and decoding ShadowSocks URLs (SIP002). Example:
+diff --git a/crates/shadowsocks-service/src/net/outbound/stream.rs b/crates/shadowsocks-service/src/net/outbound/stream.rs
+index 20d25a6577b936e1c4f774bcea154242f5d4731d..57099e55bb43a69c608b03c85fbd53d53ff240f4 100644
+--- a/crates/shadowsocks-service/src/net/outbound/stream.rs
++++ b/crates/shadowsocks-service/src/net/outbound/stream.rs
+@@ -91,10 +91,10 @@ impl OutboundProxyStream {
+     pub fn try_into_tcp(self) -> Result<TcpStream, Self> {
+         match self.inner {
+             OutboundProxyStreamInner::Bypassed(s) => Ok(s),
+-            other => Err(Self {
+-                local_addr: self.local_addr,
+-                inner: other,
+-            }),
++            #[cfg(any(feature = "local-http-native-tls", feature = "local-http-rustls"))]
++            OutboundProxyStreamInner::Https(_) => Err(self),
++            #[cfg(feature = "local-http")]
++            OutboundProxyStreamInner::Http(_) => Err(self),
+         }
+     }
+ 
+diff --git a/crates/shadowsocks-service/src/server/tcprelay.rs b/crates/shadowsocks-service/src/server/tcprelay.rs
+index ee542530bc1beca9d60ad8aa91412900e4c305ac..fbb29fbeb6422547c2bc9e7463bb288e69d99f0f 100644
+--- a/crates/shadowsocks-service/src/server/tcprelay.rs
++++ b/crates/shadowsocks-service/src/server/tcprelay.rs
+@@ -40,6 +40,8 @@ impl<'a> TcpDialer for ServerTcpDialer<'a> {
+ }
+ 
+ /// Unified outbound stream: either direct or through the outbound proxy chain.
++// Not boxed: one instance per connection, boxing would add an allocation on the hot path
++#[allow(clippy::large_enum_variant)]
+ enum RemoteStream {
+     Direct(OutboundTcpStream),
+     Proxied(OutboundProxyStream),
+diff --git a/debian/shadowsocks-rust-local@.service b/debian/shadowsocks-rust-local@.service
+index ec609b92aeb3e8a37f99849d8f69dcbfb7664421..602d8ca2592eeda1406225b9168fa41eb8d37552 100644
+--- a/debian/shadowsocks-rust-local@.service
++++ b/debian/shadowsocks-rust-local@.service
+@@ -10,12 +10,12 @@ Documentation=https://github.com/shadowsocks/shadowsocks-rust
+ After=network.target
+ 
+ [Service]
+-Type=simple
+-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+-AmbientCapabilities=CAP_NET_BIND_SERVICE
++Type=exec
++CapabilityBoundingSet=CAP_NET_ADMIN
++AmbientCapabilities=CAP_NET_ADMIN
++NoNewPrivileges=yes
+ DynamicUser=yes
+ ExecStart=/usr/bin/ssservice local --log-without-time -c /etc/shadowsocks-rust/%i.json
+ 
+ [Install]
+ WantedBy=multi-user.target
+-
+diff --git a/debian/shadowsocks-rust-server@.service b/debian/shadowsocks-rust-server@.service
+index 73f59d561de2121c124ec75553b072f44cded001..9ac953b40638ed94eeaa6ac6daaf51203b036647 100644
+--- a/debian/shadowsocks-rust-server@.service
++++ b/debian/shadowsocks-rust-server@.service
+@@ -7,15 +7,16 @@
+ [Unit]
+ Description=Shadowsocks-rust Custom Server Service for %I
+ Documentation=https://github.com/shadowsocks/shadowsocks-rust
+-After=network.target
++After=network-online.target
++Wants=network-online.target
+ 
+ [Service]
+-Type=simple
++Type=exec
+ CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ AmbientCapabilities=CAP_NET_BIND_SERVICE
++NoNewPrivileges=yes
+ DynamicUser=yes
+ ExecStart=/usr/bin/ssservice server --log-without-time -c /etc/shadowsocks-rust/%i.json
+ 
+ [Install]
+ WantedBy=multi-user.target
+-
+diff --git a/debian/shadowsocks-rust.service b/debian/shadowsocks-rust.service
+index f4b807d43eb53a211abe83c52e6a8f06dd3c9d8d..d76bb85f75ee2ac20f12e29019ca92eb45415a72 100644
+--- a/debian/shadowsocks-rust.service
++++ b/debian/shadowsocks-rust.service
+@@ -6,15 +6,15 @@
+ [Unit]
+ Description=Shadowsocks-rust Default Server Service
+ Documentation=https://github.com/shadowsocks/shadowsocks-rust
+-After=network.target
++After=network-online.target
++Wants=network-online.target
+ 
+ [Service]
+-Type=simple
++Type=exec
+ EnvironmentFile=/etc/default/shadowsocks-rust
+ DynamicUser=yes
+ LimitNOFILE=32768
+ ExecStart=/usr/bin/ssservice server -c ${CONFFILE} ${DAEMON_ARGS}
+ 
+ [Install]
+ WantedBy=multi-user.target
+-
+diff --git a/src/service/local.rs b/src/service/local.rs
+index 507d9e9136811875271fea1b645a93511a0a53d1..9fc3508084f4512a6e2006e3a053c36b8c6b078f 100644
+--- a/src/service/local.rs
++++ b/src/service/local.rs
+@@ -1,6 +1,5 @@
+ //! Local server launchers
+ 
+-#[cfg(unix)]
+ use std::sync::Arc;
+ use std::{
+     future::Future,
+@@ -28,7 +27,7 @@ use shadowsocks_service::{
+         Config, ConfigType, LocalConfig, LocalInstanceConfig, ProtocolType, ServerInstanceConfig,
+         read_variable_field_value,
+     },
+-    local::{Server, loadbalancing::PingBalancer},
++    local::{Server, context::ServiceContext, loadbalancing::PingBalancer},
+     shadowsocks::{
+         config::{Mode, ServerAddr, ServerConfig, ServerSource},
+         crypto::{CipherKind, available_ciphers},
+@@ -1013,14 +1012,19 @@ pub fn create(matches: &ArgMatches) -> ShadowsocksResult<(Runtime, impl Future<O
+             None => future::pending().boxed(),
+         };
+ 
++        // Hot-reload the ACL file on SIGUSR2 (Unix only, pending forever elsewhere)
++        let acl_reload_task = launch_acl_reload_task(instance.context()).boxed();
++
+         let abort_signal = monitor::create_signal_monitor();
+         let server = instance.run();
+ 
+         let reload_task = reload_task.fuse();
++        let acl_reload_task = acl_reload_task.fuse();
+         let abort_signal = abort_signal.fuse();
+         let server = server.fuse();
+ 
+         tokio::pin!(reload_task);
++        tokio::pin!(acl_reload_task);
+         tokio::pin!(abort_signal);
+         tokio::pin!(server);
+ 
+@@ -1046,6 +1050,10 @@ pub fn create(matches: &ArgMatches) -> ShadowsocksResult<(Runtime, impl Future<O
+                     // continue.
+                     trace!("server-loader task task exited");
+                 }
++                _ = acl_reload_task => {
++                    // continue.
++                    trace!("acl-reload task exited");
++                }
+             }
+         }
+     };
+@@ -1141,6 +1149,30 @@ impl ServerReloader {
+     }
+ }
+ 
++/// Task listening for `SIGUSR2` and hot-reloading the ACL file for each signal
++///
++/// Reload failures keep the previous rules active, see `ServiceContext::reload_acl`.
++#[cfg(unix)]
++async fn launch_acl_reload_task(context: Arc<ServiceContext>) {
++    use log::debug;
++    use tokio::signal::unix::{SignalKind, signal};
++
++    let mut sigusr2 = signal(SignalKind::user_defined2()).expect("signal");
++
++    debug!("acl-reload task is now listening USR2");
++
++    while sigusr2.recv().await.is_some() {
++        let _ = context.reload_acl().await;
++    }
++}
++
++/// Signal-based ACL reload is only supported on Unix platforms. The task completes
++/// immediately; the main loop tolerates it, same as the `SIGUSR1` reload task.
++#[cfg(not(unix))]
++async fn launch_acl_reload_task(context: Arc<ServiceContext>) {
++    let _ = context;
++}
++
+ #[cfg(test)]
+ mod test {
+     use clap::Command;
+diff --git a/tests/acl_reload.rs b/tests/acl_reload.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2ec86f52f61cd160d84b8efa6345cb46bbaa7ea0
+--- /dev/null
++++ b/tests/acl_reload.rs
+@@ -0,0 +1,112 @@
++//! Integration tests for hot-reloading the ACL file at runtime
++//!
++//! The ACL is only consulted when a connection is established, so swapping it must
++//! change the routing of new connections without affecting the running server.
++
++#![cfg(all(feature = "local", feature = "server"))]
++
++use std::{net::SocketAddr, path::PathBuf, time::Duration};
++
++use tokio::{io::AsyncWriteExt, net::TcpListener, time};
++
++use shadowsocks_service::{
++    acl::AccessControl,
++    config::{Config, ConfigType, LocalConfig, LocalInstanceConfig, ProtocolType, ServerInstanceConfig},
++    local::{Server, socks::client::socks5::Socks5TcpClient},
++    shadowsocks::{
++        config::{ServerAddr, ServerConfig},
++        crypto::CipherKind,
++        relay::socks5::Address,
++    },
++};
++
++const LOCAL_ADDR: &str = "127.0.0.1:8420";
++// A closed port. Connections routed through the shadowsocks server will fail.
++const DEAD_SERVER_ADDR: &str = "127.0.0.1:1";
++
++const ACL_BYPASS_LOOPBACK: &str = "[bypass_all]\n[white_list]\n8.8.8.8\n";
++const ACL_PROXY_LOOPBACK: &str = "[bypass_all]\n[white_list]\n127.0.0.1\n";
++
++async fn spawn_echo_server() -> SocketAddr {
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let addr = listener.local_addr().unwrap();
++
++    tokio::spawn(async move {
++        loop {
++            let (mut sock, _) = match listener.accept().await {
++                Ok(accepted) => accepted,
++                Err(..) => return,
++            };
++            let _ = sock.write_all(b"OK\n").await;
++        }
++    });
++
++    addr
++}
++
++fn local_config_with_acl(acl_path: &std::path::Path, local_addr: SocketAddr) -> Config {
++    let mut cfg = Config::new(ConfigType::Local);
++    cfg.acl = Some(AccessControl::load_from_file(acl_path).unwrap());
++    cfg.local = vec![LocalInstanceConfig::with_local_config(LocalConfig::new_with_addr(
++        ServerAddr::from(local_addr),
++        ProtocolType::Socks,
++    ))];
++    cfg.server = vec![ServerInstanceConfig::with_server_config(
++        ServerConfig::new(
++            DEAD_SERVER_ADDR.parse::<ServerAddr>().unwrap(),
++            "test-password".to_owned(),
++            CipherKind::AES_256_GCM,
++        )
++        .unwrap(),
++    )];
++    cfg
++}
++
++#[tokio::test]
++async fn acl_hot_reload_changes_new_connection_routing() {
++    let _ = env_logger::try_init();
++
++    let target_addr = spawn_echo_server().await;
++    let local_addr: SocketAddr = LOCAL_ADDR.parse().unwrap();
++
++    let acl_path: PathBuf = std::env::temp_dir().join(format!("shadowsocks-acl-reload-it-{}", std::process::id()));
++    std::fs::write(&acl_path, ACL_BYPASS_LOOPBACK).unwrap();
++
++    let config = local_config_with_acl(&acl_path, local_addr);
++    let server = Server::new(config).await.unwrap();
++    let context = server.context();
++    tokio::spawn(server.run());
++
++    // No shadowsocks server is running at all: proxied connections fail because they
++    // cannot reach the configured server address, while bypassed connections connect
++    // to the local echo server directly.
++
++    time::sleep(Duration::from_secs(1)).await;
++
++    // The loopback target is not in white_list, so it is bypassed and reaches the echo server
++    let mut c = Socks5TcpClient::connect(Address::SocketAddress(target_addr), &local_addr)
++        .await
++        .expect("bypassed connection should reach the target");
++    c.shutdown().await.unwrap();
++
++    // Loopback moves into white_list: the target is now proxied, and the proxy is unreachable
++    std::fs::write(&acl_path, ACL_PROXY_LOOPBACK).unwrap();
++    context.reload_acl().await.unwrap();
++
++    let result = Socks5TcpClient::connect(Address::SocketAddress(target_addr), &local_addr).await;
++    assert!(
++        result.is_err(),
++        "proxied connection through the dead server should fail"
++    );
++
++    // Reload back: new connections are bypassed again
++    std::fs::write(&acl_path, ACL_BYPASS_LOOPBACK).unwrap();
++    context.reload_acl().await.unwrap();
++
++    let mut c = Socks5TcpClient::connect(Address::SocketAddress(target_addr), &local_addr)
++        .await
++        .expect("connection should be bypassed again after reloading");
++    c.shutdown().await.unwrap();
++
++    let _ = std::fs::remove_file(&acl_path);
++}

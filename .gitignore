@@ -37,3 +37,5 @@ resources/set-*/
 /.upstream/
 /dist/
 /core-package/
+
+/core-input/

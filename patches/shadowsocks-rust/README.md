@@ -1,33 +1,52 @@
-# Shadowsocks upstream patch maintenance
+# Shadowsocks upstream patch series
 
-The official source is pinned by tag and commit in manifest.json. The patch set is a
-complete textual diff from that tag to the previously validated core snapshot; it
-retains transport fixes, ACL reload, service changes and the opt-in routing extension.
-It is not a separate Git fork dependency.
+The source patches are independent of the upstream release selector. The ordered
+`series` file lists patches by concern. Do not add version-specific filenames,
+lockfile diffs, a permanent expected result tree, or a separate fork dependency.
+The series keeps existing transport fixes, service changes and opt-in routing hooks.
+
+## Build the selected version
 
 Run `python scripts/prepare-core.py` from the repository root before Cargo commands.
-The script fetches only the official tag, verifies HEAD, applies every patch to the
-index, and verifies the complete resulting Git tree. A moved tag, rejected patch,
-modified checkout or unexpected tree fails the build. The generated .upstream/
-directory is ignored and must not be committed.
+The selected official tag and commit are in `upstream/shadowsocks-rust.json`.
+The selected core Cargo.lock is in `upstream/shadowsocks-rust.Cargo.lock`, separate
+from the patches. The application has its own Cargo.lock. Each build verifies the
+official tag, checks and applies every patch in order, and records the resulting
+tree, patch SHA-256 values, upstream commit and core lock hash in a generated receipt.
+The tree is a build result, not a fixed source requirement. A conflicting patch or
+dirty/stale generated checkout fails closed.
 
-For an intentional patch change, edit the generated checkout, stage the desired
-changes, then regenerate the combined patch from the pinned upstream HEAD:
+## Validate a new release without editing the patches
+
+From a fresh checkout with stable Rust installed:
 
 ```sh
-git -C .upstream/shadowsocks-rust add -- <changed-files>
-git -C .upstream/shadowsocks-rust diff --cached --binary --full-index > patches/shadowsocks-rust/v1.25.0.patch
-git -C .upstream/shadowsocks-rust write-tree
+python scripts/prepare-core.py --tag vX.Y.Z --output core-input
 ```
 
-Update manifest.json patched_tree to the resulting tree hash. Save patch files with
-UTF-8 and LF line endings (on Windows use Git Bash or another byte-preserving shell
-for redirection). On upstream upgrades, create a fresh checkout of the new tag,
-review/reapply the changes, and update the tag, commit, patch filenames, expected
-tree and Cargo version requirements together. Recreate the generated checkout after
-saving changes when switching versions. Never silently discard local changes.
+Replace vX.Y.Z with the actual stable upstream tag. Candidate preparation uses
+the upstream lockfile and resolves required workspace dependency changes, rather
+than reapplying an old lockfile diff. Windows Validation accepts an upstream_tag
+input and checks the latest official stable release weekly. It distributes the
+same candidate receipt and lockfile to Windows client, core compatibility and
+Linux x64/ARM64 service validation. No release or automatic promotion occurs.
 
-Run the Windows validation and core compatibility jobs before tagging a release.
-The patch does not change the core version; standalone service packages are built
-from the same verified source tree as the client. The core retains its upstream MIT
-license. SR Windows remains AGPL-3.0-only; preserve upstream and third-party notices.
+After all candidate checks pass, update only the tag and commit in the selector
+using the receipt and copy the validated core-input/Cargo.lock to
+upstream/shadowsocks-rust.Cargo.lock. Regenerate/review the application Cargo.lock
+against the selected source. Commit these selection changes together; the
+unchanged patch series is reused. The normal validation workflow tests the new
+selection again. If a patch conflicts or an upstream fix supersedes it, review
+that specific patch and update or remove it deliberately; never silently skip it.
+
+For patch development, work in a fresh upstream checkout, keep changes grouped
+by concern, and regenerate only the relevant patch with git diff --binary
+--full-index. Exclude Cargo.lock from source patches. Update the series if files
+are added or removed. The generated .upstream/ checkout must not be committed.
+Move or remove it explicitly after saving local changes when inputs change.
+
+The tagged SR Windows release verifies and compares independently generated
+build receipts from every platform before creating one draft with client,
+patched service binaries, corresponding source, licenses and checksums.
+The upstream package version and wire protocol are not rewritten by patches.
+The core retains upstream MIT licensing; SR Windows is AGPL-3.0-only.
