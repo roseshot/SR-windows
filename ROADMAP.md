@@ -32,7 +32,9 @@ TCP learns only on explicitly enabled policy; UDP uses rules/default with an ass
 ## Engineering budgets (targets, not measurements)
 
 - Local decision P99 <= 100 microseconds, cache hit <= 1 microsecond.
-- Extra adaptive engine memory <= 16 MiB, weight/optimizer state <= 64 KiB.
+- Windows client process memory budget: 128 MB (128,000,000 bytes) of private committed memory in representative steady-state operation, including GUI, embedded core, routing resources, models, caches and connection buffers. Report working set and peak private bytes separately. This is a performance acceptance target, not a hard OS allocation limit.
+- The current 64 KiB model/optimizer footprint and bounded adaptive caches are retained as the baseline, not permanent size ceilings. Future model capacity, network-scoped history, DNS cache and passive metadata buffers may grow when measurements demonstrate a benefit within the total process budget. Do not allocate unused capacity merely to reach the budget.
+- M5/M7/M8 must measure memory at idle, after rules load, during representative concurrent TCP/UDP traffic, after network/node switches, and after repeated start/stop cycles. Record workload, duration, steady-state and peak values; investigate sustained growth and bound per-connection/per-network retained state. TUN requires separate workload measurements when implemented. Standalone server/service programs are outside the client budget.
 - Steady-state forwarding throughput loss <= 1%.
 - Zero cross-source DNS lookups per resolution, zero non-TUN GeoIP loading, zero MITM/replay.
 - CI: formatting, Clippy, tests, Windows x64 link and opt-in/default core isolation.
