@@ -27,6 +27,7 @@ impl fmt::Debug for Secret {
     }
 }
 
+#[derive(Clone)]
 pub struct Profile {
     pub address: String,
     pub password: Secret,
@@ -123,7 +124,7 @@ impl Profile {
     }
 }
 
-fn parse_port(value: &str, label: &str) -> Result<u16, String> {
+pub(crate) fn parse_port(value: &str, label: &str) -> Result<u16, String> {
     value
         .trim()
         .parse::<u16>()

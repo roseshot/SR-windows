@@ -2,6 +2,7 @@
 
 mod app;
 mod config;
+mod proxy;
 mod service;
 
 #[cfg(windows)]
@@ -11,10 +12,10 @@ mod tray;
 mod storage;
 
 fn main() -> iced::Result {
-    iced::application(app::App::default, app::App::update, app::App::view)
+    iced::application(app::App::new, app::App::update, app::App::view)
         .title("SR Windows")
         .subscription(app::App::subscription)
-        .window_size((620.0, 690.0))
+        .window_size((760.0, 820.0))
         .exit_on_close_request(false)
         .centered()
         .run()

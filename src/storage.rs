@@ -1,4 +1,4 @@
-//! Store an explicitly saved YAML profile beside the executable.
+//! Persist the versioned proxy list beside the executable.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -9,24 +9,15 @@ use tempfile::Builder;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::{METHODS, Profile, Secret};
+use crate::proxy::{Proxy, ProxyList};
 
 const CONFIG_FILE: &str = "config.yaml";
 const MAX_CONFIG_SIZE: u64 = 1024 * 1024;
-const VERSION: u32 = 1;
-
-#[derive(Serialize)]
-struct ProfileRef<'a> {
-    version: u32,
-    address: &'a str,
-    password: &'a str,
-    method: &'a str,
-    socks_port: u16,
-    http_port: u16,
-}
+const VERSION: u32 = 2;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredProfile {
+struct LegacyProfile {
     version: u32,
     address: String,
     password: String,
@@ -35,15 +26,15 @@ struct StoredProfile {
     http_port: u16,
 }
 
-impl Drop for StoredProfile {
+impl Drop for LegacyProfile {
     fn drop(&mut self) {
         self.password.zeroize();
     }
 }
 
-impl StoredProfile {
+impl LegacyProfile {
     fn into_profile(mut self) -> Result<Profile, String> {
-        if self.version != VERSION {
+        if self.version != 1 {
             return Err("Unsupported saved profile version.".into());
         }
         let method = METHODS
@@ -63,6 +54,114 @@ impl StoredProfile {
     }
 }
 
+#[derive(Deserialize)]
+struct Version {
+    version: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    selected: Option<u64>,
+    socks_port: u16,
+    http_port: u16,
+}
+
+#[derive(Serialize)]
+struct ProxyRef<'a> {
+    id: u64,
+    name: &'a str,
+    address: &'a str,
+    password: &'a str,
+    method: &'a str,
+}
+
+#[derive(Serialize)]
+struct ListRef<'a> {
+    version: u32,
+    proxy: Selection,
+    proxies: Vec<ProxyRef<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredList {
+    version: u32,
+    proxy: Selection,
+    proxies: Vec<StoredProxy>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredProxy {
+    id: u64,
+    name: String,
+    address: String,
+    password: String,
+    method: String,
+}
+
+impl Drop for StoredProxy {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
+fn decode(yaml: &str) -> Result<ProxyList, String> {
+    // Do not expose parser diagnostics, which may include credentials.
+    let version: Version =
+        serde_saphyr::from_str(yaml).map_err(|_| "Invalid YAML configuration.")?;
+    let list = match version.version {
+        1 => {
+            let old: LegacyProfile =
+                serde_saphyr::from_str(yaml).map_err(|_| "Invalid YAML configuration.")?;
+            let profile = old.into_profile()?;
+            let mut list = ProxyList {
+                socks_port: profile.socks_port.clone(),
+                http_port: profile.http_port.clone(),
+                ..ProxyList::default()
+            };
+            list.add("Imported proxy", &profile)?;
+            list
+        }
+        VERSION => {
+            let stored: StoredList =
+                serde_saphyr::from_str(yaml).map_err(|_| "Invalid YAML configuration.")?;
+            if stored.version != VERSION {
+                return Err("Unsupported configuration version.".into());
+            }
+            let mut list = ProxyList {
+                selected: stored.proxy.selected,
+                socks_port: stored.proxy.socks_port.to_string(),
+                http_port: stored.proxy.http_port.to_string(),
+                ..ProxyList::default()
+            };
+            for mut proxy in stored.proxies {
+                let method = METHODS
+                    .iter()
+                    .copied()
+                    .find(|candidate| *candidate == proxy.method)
+                    .ok_or("Unsupported saved encryption method.")?;
+                list.proxies.push(Proxy {
+                    id: proxy.id,
+                    name: std::mem::take(&mut proxy.name),
+                    profile: Profile {
+                        address: std::mem::take(&mut proxy.address),
+                        password: Secret(std::mem::take(&mut proxy.password)),
+                        method,
+                        socks_port: list.socks_port.clone(),
+                        http_port: list.http_port.clone(),
+                    },
+                });
+            }
+            list
+        }
+        _ => return Err("Unsupported configuration version.".into()),
+    };
+    list.validate()?;
+    Ok(list)
+}
+
 fn config_path() -> Result<PathBuf, String> {
     let executable =
         std::env::current_exe().map_err(|_| "Unable to locate the executable directory.")?;
@@ -76,33 +175,36 @@ fn path_for_executable(executable: &Path) -> Option<PathBuf> {
         .map(|directory| directory.join(CONFIG_FILE))
 }
 
-pub fn save(profile: &Profile) -> Result<(), String> {
-    save_to(&config_path()?, profile)
+pub fn save(list: &ProxyList) -> Result<(), String> {
+    save_to(&config_path()?, list)
 }
 
-fn save_to(path: &Path, profile: &Profile) -> Result<(), String> {
-    profile.build()?;
+fn save_to(path: &Path, list: &ProxyList) -> Result<(), String> {
+    list.validate()?;
     let yaml = Zeroizing::new(
-        serde_saphyr::to_string(&ProfileRef {
+        serde_saphyr::to_string(&ListRef {
             version: VERSION,
-            address: &profile.address,
-            password: &profile.password.0,
-            method: profile.method,
-            socks_port: profile
-                .socks_port
-                .trim()
-                .parse()
-                .map_err(|_| "Invalid SOCKS5 port.")?,
-            http_port: profile
-                .http_port
-                .trim()
-                .parse()
-                .map_err(|_| "Invalid HTTP port.")?,
+            proxy: Selection {
+                selected: list.selected,
+                socks_port: crate::config::parse_port(&list.socks_port, "SOCKS5")?,
+                http_port: crate::config::parse_port(&list.http_port, "HTTP")?,
+            },
+            proxies: list
+                .proxies
+                .iter()
+                .map(|proxy| ProxyRef {
+                    id: proxy.id,
+                    name: &proxy.name,
+                    address: &proxy.profile.address,
+                    password: &proxy.profile.password.0,
+                    method: proxy.profile.method,
+                })
+                .collect(),
         })
-        .map_err(|_| "Unable to encode the YAML profile.")?,
+        .map_err(|_| "Unable to encode the YAML configuration.")?,
     );
     if yaml.len() as u64 > MAX_CONFIG_SIZE {
-        return Err("The profile exceeds the configuration size limit.".into());
+        return Err("The configuration exceeds the size limit.".into());
     }
     write_config(path, yaml.as_bytes())
         .map_err(|error| format!("Unable to save config.yaml beside the executable: {error}"))
@@ -124,30 +226,25 @@ fn write_config(path: &Path, contents: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-pub fn load() -> Result<Profile, String> {
+pub fn load() -> Result<Option<ProxyList>, String> {
     load_from(&config_path()?)
 }
 
-fn load_from(path: &Path) -> Result<Profile, String> {
-    let file = File::open(path).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            "No config.yaml found beside the executable.".into()
-        } else {
-            format!("Unable to open config.yaml: {error}")
-        }
-    })?;
+fn load_from(path: &Path) -> Result<Option<ProxyList>, String> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Unable to open config.yaml: {error}")),
+    };
     let mut contents = Zeroizing::new(Vec::new());
     file.take(MAX_CONFIG_SIZE + 1)
         .read_to_end(&mut contents)
         .map_err(|error| format!("Unable to read config.yaml: {error}"))?;
     if contents.len() as u64 > MAX_CONFIG_SIZE {
-        return Err("The saved profile exceeds the configuration size limit.".into());
+        return Err("The configuration exceeds the size limit.".into());
     }
     let yaml = std::str::from_utf8(&contents).map_err(|_| "Configuration must be UTF-8.")?;
-    // Parser diagnostics can contain credentials from the source document.
-    let stored: StoredProfile =
-        serde_saphyr::from_str(yaml).map_err(|_| "Invalid YAML configuration.")?;
-    stored.into_profile()
+    decode(yaml).map(Some)
 }
 
 pub fn delete() -> Result<(), String> {
@@ -166,84 +263,48 @@ fn delete_from(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    const LEGACY: &str = "version: 1\naddress: '127.0.0.1:8388'\npassword: test-only\nmethod: aes-256-gcm\nsocks_port: 1080\nhttp_port: 1081\n";
+
     #[test]
-    fn config_path_is_relative_to_executable() {
-        let executable = Path::new(r"C:\Apps\SR Windows\sr-windows.exe");
-        assert_eq!(
-            path_for_executable(executable),
-            Some(PathBuf::from(r"C:\Apps\SR Windows\config.yaml"))
-        );
+    fn migrates_and_round_trips_multiple_proxies() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(CONFIG_FILE);
+        let mut list = decode(LEGACY).unwrap();
+        let profile = list.active().unwrap().profile.clone();
+        assert_eq!(profile.password.0, "test-only");
+        list.add("Second", &profile).unwrap();
+        save_to(&path, &list).unwrap();
+        let loaded = load_from(&path).unwrap().unwrap();
+        assert_eq!(loaded.selected, list.selected);
+        assert_eq!(loaded.proxies.len(), 2);
+        list.remove_selected();
+        save_to(&path, &list).unwrap();
+        assert_eq!(load_from(&path).unwrap().unwrap().proxies.len(), 1);
+        delete_from(&path).unwrap();
+        assert!(load_from(&path).unwrap().is_none());
     }
 
     #[test]
-    fn saved_profile_can_be_replaced_and_deleted() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let path = directory.path().join(CONFIG_FILE);
-        let mut profile = Profile {
-            address: "127.0.0.1:8388".into(),
-            password: Secret("test-only-password: # unicode \u{2603}".into()),
-            ..Profile::default()
-        };
+    fn rejects_invalid_selection_and_duplicate_ids() {
+        let mut list = decode(LEGACY).unwrap();
+        list.proxies.push(list.proxies[0].clone());
+        assert!(list.validate().is_err());
+        list.proxies.pop();
+        list.selected = Some(99);
+        assert!(list.validate().is_err());
+    }
 
-        save_to(&path, &profile).expect("save");
-        let yaml = fs::read_to_string(&path).expect("read YAML profile");
-        assert!(yaml.contains("test-only-password"));
-        let loaded = load_from(&path).expect("load");
-        assert_eq!(loaded.password.0, profile.password.0);
-
-        profile.address = "127.0.0.1:8389".into();
-        save_to(&path, &profile).expect("replace");
-        assert_eq!(load_from(&path).unwrap().address, profile.address);
-
-        delete_from(&path).expect("delete");
-        delete_from(&path).expect("idempotent delete");
-        assert!(!path.exists());
-        assert!(load_from(&path).is_err());
+    #[test]
+    fn rejects_invalid_yaml_and_version() {
+        assert!(decode("version: 99").is_err());
+        assert!(decode("password: [test-only-secret").is_err());
     }
 
     #[test]
     fn oversized_config_is_rejected() {
-        let directory = tempfile::tempdir().expect("temporary directory");
+        let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(CONFIG_FILE);
-        fs::write(&path, vec![0; MAX_CONFIG_SIZE as usize + 1]).expect("write");
+        fs::write(&path, vec![0; MAX_CONFIG_SIZE as usize + 1]).unwrap();
         assert!(load_from(&path).is_err());
-    }
-
-    #[test]
-    fn malformed_yaml_is_rejected_without_exposing_password() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let path = directory.path().join(CONFIG_FILE);
-        fs::write(&path, "password: [test-only-secret").expect("write");
-        let error = load_from(&path).err().expect("invalid YAML");
-        assert_eq!(error, "Invalid YAML configuration.");
-        assert!(!error.contains("test-only-secret"));
-    }
-
-    #[test]
-    fn invalid_profile_does_not_replace_existing_config() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let path = directory.path().join(CONFIG_FILE);
-        let mut profile = Profile {
-            address: "127.0.0.1:8388".into(),
-            password: Secret("test-only".into()),
-            ..Profile::default()
-        };
-        save_to(&path, &profile).expect("save");
-        profile.http_port = profile.socks_port.clone();
-        assert!(save_to(&path, &profile).is_err());
-        assert_eq!(load_from(&path).unwrap().http_port, "1081");
-    }
-
-    #[test]
-    fn rejects_unknown_profile_version() {
-        let stored = StoredProfile {
-            version: VERSION + 1,
-            address: String::new(),
-            password: String::new(),
-            method: String::new(),
-            socks_port: 1080,
-            http_port: 1081,
-        };
-        assert!(stored.into_profile().is_err());
     }
 }

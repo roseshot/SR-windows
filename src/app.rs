@@ -6,10 +6,19 @@ use iced::widget::{button, column, container, pick_list, row, scrollable, text, 
 use iced::{Element, Fill, Subscription, Task, window};
 
 use crate::config::{METHODS, Profile, Secret};
+use crate::proxy::ProxyList;
 use crate::service::{Event, Worker};
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Name(String),
+    SelectProxy(u64),
+    AddProxy,
+    UpdateProxy,
+    RemoveProxy,
+    DuplicateProxy,
+    MoveProxy(bool),
+    NewDraft,
     Address(String),
     Password(Secret),
     Method(&'static str),
@@ -45,6 +54,11 @@ enum Status {
 #[derive(Default)]
 pub struct App {
     profile: Profile,
+    name: String,
+    proxies: ProxyList,
+    pending_switch: Option<u64>,
+    #[cfg(windows)]
+    auto_save: bool,
     share_url: Secret,
     worker: Option<Worker>,
     status: Status,
@@ -56,6 +70,58 @@ pub struct App {
 }
 
 impl App {
+    pub fn new() -> Self {
+        let mut app = Self::default();
+        #[cfg(windows)]
+        match crate::storage::load() {
+            Ok(Some(list)) => {
+                app.proxies = list;
+                app.auto_save = true;
+                app.sync_draft();
+                app.notice = "Configuration loaded.".into();
+            }
+            Ok(None) => {}
+            Err(error) => app.notice = error,
+        }
+        app
+    }
+
+    fn sync_draft(&mut self) {
+        if let Some(proxy) = self.proxies.active() {
+            self.name = proxy.name.clone();
+            self.profile = proxy.profile.clone();
+        } else {
+            self.name.clear();
+            self.profile = Profile::default();
+        }
+    }
+
+    fn changed(&mut self, notice: &str) {
+        self.notice = notice.into();
+        #[cfg(windows)]
+        if self.auto_save
+            && let Err(error) = crate::storage::save(&self.proxies)
+        {
+            self.notice = format!("{notice} Auto-save failed: {error}");
+        }
+    }
+
+    fn start_selected(&mut self) {
+        let result = self
+            .proxies
+            .active()
+            .ok_or_else(|| "Add or select a proxy first.".to_owned())
+            .and_then(|proxy| self.proxies.with_ports(&proxy.profile).build())
+            .and_then(Worker::start);
+        match result {
+            Ok(worker) => {
+                self.worker = Some(worker);
+                self.status = Status::Starting;
+            }
+            Err(error) => self.notice = error,
+        }
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         let events = [
             window::open_events().map(Message::Opened),
@@ -67,54 +133,129 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Name(value) if self.worker.is_none() => self.name = value,
+            Message::NewDraft if self.worker.is_none() => {
+                self.name.clear();
+                self.profile = Profile::default();
+                self.notice = "Enter a new proxy, then select Add.".into();
+            }
+            Message::SelectProxy(id)
+                if !self.quitting
+                    && self.proxies.get(id).is_some()
+                    && self.proxies.selected != Some(id) =>
+            {
+                if self.worker.is_none() {
+                    self.proxies.selected = Some(id);
+                    self.sync_draft();
+                    self.changed("Proxy selected.");
+                } else if self.status == Status::Running {
+                    // Wait for the old runtime to release the listeners before restarting.
+                    self.pending_switch = Some(id);
+                    self.stop();
+                    self.notice = "Switching proxy...".into();
+                }
+            }
+            Message::AddProxy if self.worker.is_none() => {
+                match self.proxies.add(&self.name, &self.profile) {
+                    Ok(()) => {
+                        self.sync_draft();
+                        self.changed("Proxy added.");
+                    }
+                    Err(error) => self.notice = error,
+                }
+            }
+            Message::UpdateProxy if self.worker.is_none() => {
+                match self.proxies.update(&self.name, &self.profile) {
+                    Ok(()) => {
+                        self.sync_draft();
+                        self.changed("Proxy updated.");
+                    }
+                    Err(error) => self.notice = error,
+                }
+            }
+            Message::RemoveProxy if self.worker.is_none() => {
+                self.proxies.remove_selected();
+                self.sync_draft();
+                self.changed("Proxy removed.");
+            }
+            Message::DuplicateProxy if self.worker.is_none() => {
+                if let Some(proxy) = self.proxies.active() {
+                    let name = format!("{} copy", proxy.name);
+                    let profile = proxy.profile.clone();
+                    match self.proxies.add(&name, &profile) {
+                        Ok(()) => {
+                            self.sync_draft();
+                            self.changed("Proxy duplicated.");
+                        }
+                        Err(error) => self.notice = error,
+                    }
+                }
+            }
+            Message::MoveProxy(up) if self.worker.is_none() => {
+                self.proxies.move_selected(up);
+                self.changed("Proxy order updated.");
+            }
             Message::Address(value) if self.worker.is_none() => self.profile.address = value,
             Message::Password(value) if self.worker.is_none() => self.profile.password = value,
             Message::Method(value) if self.worker.is_none() => self.profile.method = value,
-            Message::SocksPort(value) if self.worker.is_none() => self.profile.socks_port = value,
-            Message::HttpPort(value) if self.worker.is_none() => self.profile.http_port = value,
+            Message::SocksPort(value) if self.worker.is_none() => self.proxies.socks_port = value,
+            Message::HttpPort(value) if self.worker.is_none() => self.proxies.http_port = value,
             Message::ShareUrl(value) if self.worker.is_none() => self.share_url = value,
             Message::Import if self.worker.is_none() => {
-                self.notice = match self.profile.import_url(&self.share_url.0) {
-                    Ok(()) => {
+                match self.proxies.import(&self.share_url.0) {
+                    Ok(count) => {
                         self.share_url.0.clear();
-                        "Profile imported.".into()
+                        self.sync_draft();
+                        self.changed(&format!("Imported {count} proxy(s)."));
                     }
-                    Err(error) => error,
-                };
+                    Err(error) => self.notice = error,
+                }
             }
             #[cfg(windows)]
             Message::SaveProfile if self.worker.is_none() => {
-                self.notice = crate::storage::save(&self.profile)
-                    .map(|()| "Profile saved to config.yaml beside the executable.".into())
-                    .unwrap_or_else(|error| error);
+                match crate::storage::save(&self.proxies) {
+                    Ok(()) => {
+                        self.auto_save = true;
+                        self.notice = "Configuration saved. Auto-save enabled.".into();
+                    }
+                    Err(error) => self.notice = error,
+                }
             }
             #[cfg(windows)]
             Message::LoadProfile if self.worker.is_none() => {
                 self.notice = match crate::storage::load() {
-                    Ok(profile) => {
-                        self.profile = profile;
-                        "Saved profile loaded.".into()
+                    Ok(Some(list)) => {
+                        self.proxies = list;
+                        self.auto_save = true;
+                        self.sync_draft();
+                        "Configuration loaded.".into()
                     }
+                    Ok(None) => "No config.yaml found beside the executable.".into(),
                     Err(error) => error,
                 };
             }
             #[cfg(windows)]
             Message::DeleteProfile if self.worker.is_none() => {
-                self.notice = crate::storage::delete()
-                    .map(|()| "Saved profile deleted.".into())
-                    .unwrap_or_else(|error| error);
+                self.notice = match crate::storage::delete() {
+                    Ok(()) => {
+                        self.auto_save = false;
+                        "Saved configuration deleted. Auto-save disabled.".into()
+                    }
+                    Err(error) => error,
+                };
             }
             Message::Start if self.worker.is_none() && !self.quitting => {
-                match self.profile.build().and_then(Worker::start) {
-                    Ok(worker) => {
-                        self.worker = Some(worker);
-                        self.status = Status::Starting;
-                        self.notice.clear();
-                    }
-                    Err(error) => self.notice = error,
+                if let Err(error) = self.proxies.validate() {
+                    self.notice = error;
+                    return Task::none();
                 }
+                self.changed("Proxy configuration validated.");
+                self.start_selected();
             }
-            Message::Stop => self.stop(),
+            Message::Stop => {
+                self.pending_switch = None;
+                self.stop();
+            }
             Message::Opened(id) => {
                 self.window = Some(id);
                 #[cfg(windows)]
@@ -182,11 +323,20 @@ impl App {
                 Event::Finished(result) => {
                     self.worker = None;
                     self.status = Status::Idle;
+                    let stopped_cleanly = result.is_ok();
                     self.notice = result
                         .err()
                         .unwrap_or_else(|| "Local proxy stopped.".into());
                     if self.quitting {
                         return self.close_window();
+                    }
+                    if let Some(id) = self.pending_switch.take()
+                        && stopped_cleanly
+                    {
+                        self.proxies.selected = Some(id);
+                        self.sync_draft();
+                        self.changed("Proxy selected.");
+                        self.start_selected();
                     }
                 }
             }
@@ -217,6 +367,7 @@ impl App {
 
     fn quit(&mut self) -> Task<Message> {
         self.quitting = true;
+        self.pending_switch = None;
         if self.worker.is_some() {
             self.stop();
             Task::none()
@@ -238,12 +389,14 @@ impl App {
             Status::Stopping => "Stopping",
         };
 
+        let mut name = text_input("Proxy name", &self.name);
         let mut address = text_input("example.org:8388", &self.profile.address);
         let mut password = text_input("Password or key", &self.profile.password.0).secure(true);
-        let mut socks = text_input("1080", &self.profile.socks_port);
-        let mut http = text_input("1081", &self.profile.http_port);
+        let mut socks = text_input("1080", &self.proxies.socks_port);
+        let mut http = text_input("1081", &self.proxies.http_port);
         let mut share = text_input("ss://...", &self.share_url.0).secure(true);
         if editable {
+            name = name.on_input(Message::Name);
             address = address.on_input(Message::Address);
             password = password.on_input(|value| Message::Password(Secret(value)));
             socks = socks.on_input(Message::SocksPort);
@@ -252,7 +405,7 @@ impl App {
         }
 
         let mut start = button("Start proxy");
-        if editable {
+        if editable && self.proxies.selected.is_some() {
             start = start.on_press(Message::Start);
         }
         let mut stop = button("Stop proxy");
@@ -276,27 +429,61 @@ impl App {
 
         #[cfg(windows)]
         let profile_actions = row![
-            button("Save profile").on_press_maybe(editable.then_some(Message::SaveProfile)),
-            button("Load profile").on_press_maybe(editable.then_some(Message::LoadProfile)),
-            button("Delete saved profile")
+            button("Save configuration").on_press_maybe(editable.then_some(Message::SaveProfile)),
+            button("Load configuration").on_press_maybe(editable.then_some(Message::LoadProfile)),
+            button("Delete saved configuration")
                 .on_press_maybe(editable.then_some(Message::DeleteProfile)),
         ]
         .spacing(8);
         #[cfg(not(windows))]
         let profile_actions = row![];
 
+        let selectable = editable || self.status == Status::Running;
+        let mut proxy_rows = column![].spacing(6);
+        for proxy in &self.proxies.proxies {
+            let selected = Some(proxy.id) == self.proxies.selected;
+            let label = if selected { "Selected" } else { "Select" };
+            proxy_rows = proxy_rows.push(
+                row![
+                    button(label).on_press_maybe(
+                        (selectable && !selected).then_some(Message::SelectProxy(proxy.id))
+                    ),
+                    column![text(&proxy.name), text(&proxy.profile.address).size(13)].width(Fill),
+                    text(proxy.profile.method).size(12),
+                ]
+                .spacing(8),
+            );
+        }
+        let has_selected = editable && self.proxies.selected.is_some();
+
         let content = column![
             text("SR Windows").size(32),
             text(status).size(20),
             row![start, stop, hide, button("Quit").on_press(Message::Quit)].spacing(8),
-            text("Server profile").size(22),
+            text("Proxy list").size(22),
+            proxy_rows,
+            row![
+                button("Duplicate").on_press_maybe(has_selected.then_some(Message::DuplicateProxy)),
+                button("Remove").on_press_maybe(has_selected.then_some(Message::RemoveProxy)),
+                button("Up").on_press_maybe(has_selected.then_some(Message::MoveProxy(true))),
+                button("Down").on_press_maybe(has_selected.then_some(Message::MoveProxy(false))),
+            ]
+            .spacing(8),
             row![share, import].spacing(8),
+            text("Proxy editor").size(22),
+            name,
             text("Server address"),
             address,
             text("Password / AEAD-2022 key"),
             password,
             text("Encryption method"),
             method,
+            row![
+                button("New draft").on_press_maybe(editable.then_some(Message::NewDraft)),
+                button("Add").on_press_maybe(editable.then_some(Message::AddProxy)),
+                button("Apply edits").on_press_maybe(has_selected.then_some(Message::UpdateProxy)),
+            ]
+            .spacing(8),
             profile_actions,
             text("Local listeners").size(22),
             row![
@@ -308,6 +495,7 @@ impl App {
             button("Open Windows proxy settings").on_press(Message::ProxySettings),
             text("To use the system proxy, manually configure the HTTP listener in Windows. Disable or restore it before stopping the proxy.").size(14),
             text(&self.notice).size(15),
+            text("Apply edits before starting or switching. Save once to enable auto-save.").size(13),
             text("config.yaml stores credentials in plain text. Keep it private.").size(13),
         ]
         .spacing(10)
