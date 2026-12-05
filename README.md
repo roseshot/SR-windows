@@ -114,26 +114,27 @@ Enable routing with a proxy default and set `[routing.adaptive]` `enabled = true
 Existing explicit domain and IP ACL rules take precedence over learned decisions.
 By default unknown destinations remain proxied. `allow_direct_unknown = true` explicitly permits
 occasional direct attempts on otherwise unmatched destinations; this may disclose the destination
-and client address. For an adaptive direct attempt, TCP DNS queries are sent to the configured
-`direct_dns` and `proxy_dns` (the latter through Shadowsocks). Only a public address appearing in
-both responses is eligible, with explicit IP proxy rules taking precedence. A bounded positive cache
-honors the minimum response TTL, capped at 60 seconds. If the candidate is absent or the direct dial
-fails before forwarding any application bytes, the original domain is sent through the proxy.
-DNS disagreement is inconclusive, not evidence of hijacking; different CDN answers may therefore
-still use the proxy. Agreement is not cryptographic authentication. Do not enable exploration if direct access is
-not acceptable. The learner uses bounded, in-memory hashed features and transport observations,
+and client address. The route is selected before DNS. An adaptive direct attempt queries only
+`direct_dns` and connects to a public candidate IP without resolving again. A bounded positive cache
+honors the response TTL, capped at 60 seconds. A missing candidate or failed direct dial returns an
+error, never an automatic cross-egress DNS fallback. A proxy attempt preserves the domain for
+resolution on the Shadowsocks server. The obsolete `routing.adaptive.proxy_dns` setting is accepted
+for compatibility but is not used for candidate queries. DNS responses remain untrusted;
+there is no joint lookup or cross-resolver comparison. Do not enable exploration if direct access
+is not acceptable. The learner uses bounded, in-memory hashed features and transport observations,
 not verified TLS/application success. Passive TLS ClientHello SNI is inspected only after connection
 establishment, for feedback; ECH and unsupported records are ignored. No MITM, TLS termination,
 certificate installation, application payload logging, destination rewriting, or request replay.
 Adaptive selection is restricted to TCP; UDP uses explicit ACL rules and proxy fallback.
-Models are reset when the service stops. The optional DNS relay sends unmatched names through the proxy in adaptive mode, while retaining
-explicit domain routes and bootstrap handling. QUIC inspection, independent cryptographic DNS
-validation, divergent CDN candidate verification, and network-aware learning are not yet implemented.
+Models are reset when the service stops. The optional DNS relay selects one resolver before the
+query, using explicit domain rules, bootstrap handling and the default route (proxy for unmatched
+names in adaptive mode). QUIC inspection, cryptographic DNS validation and network-aware learning
+are not yet implemented.
 No claim of DNS hijack protection is made.
 
 ## DNS relay
 
-Enable DNS relay before starting the service. The optional loopback listener uses the upstream shadowsocks-rust DNS relay and shares the configured ACL and active server balancer. Queries may use the direct resolver, the proxied remote resolver, or the upstream ACL's response-based decision logic. Without an ACL, queries use the proxied resolver except for upstream server bootstrap lookups. The example endpoints are explicit, configurable IP:port values; use resolvers appropriate to your network and trust preferences.
+Enable DNS relay before starting the service. The optional loopback listener uses the upstream shadowsocks-rust DNS relay and shares the configured ACL and active server balancer. Queries use exactly one resolver selected before sending the query; response-based joint lookup and cross-resolver fallback are disabled. Without an ACL, queries use the proxied resolver except for upstream server bootstrap lookups. The example endpoints are explicit, configurable IP:port values; use resolvers appropriate to your network and trust preferences.
 
 The default listener is 127.0.0.1:1053 (TCP and UDP). Point a DNS-capable application at this listener explicitly. Windows adapter DNS settings are not changed, and ordinary application DNS requests may still use system DNS. This is not system-wide interception or DNS leak prevention. REJECT routing is not implemented.
 

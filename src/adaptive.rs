@@ -18,6 +18,8 @@ pub struct Settings {
     pub enabled: bool,
     pub allow_direct_unknown: bool,
     pub direct_dns: SocketAddr,
+    // Retained for compatibility with existing configuration files; never queried
+    // by adaptive direct resolution.
     pub proxy_dns: SocketAddr,
 }
 
@@ -34,12 +36,11 @@ impl Default for Settings {
 
 impl Settings {
     pub fn validate(&self) -> Result<(), String> {
-        if self.enabled && self.allow_direct_unknown {
-            for address in [self.direct_dns, self.proxy_dns] {
-                if address.port() == 0 || address.ip().is_unspecified() {
-                    return Err("Invalid adaptive DNS endpoint.".into());
-                }
-            }
+        if self.enabled
+            && self.allow_direct_unknown
+            && (self.direct_dns.port() == 0 || self.direct_dns.ip().is_unspecified())
+        {
+            return Err("Invalid adaptive direct DNS endpoint.".into());
         }
         Ok(())
     }
@@ -134,6 +135,10 @@ impl AdaptiveRouter for Router {
         self.allow_direct.then_some(self.dns)
     }
 
+    fn direct_dns_endpoint(&self) -> Option<SocketAddr> {
+        self.allow_direct.then_some(self.dns.0)
+    }
+
     fn bypass(&self, address: &Address) -> Option<bool> {
         if !self.allow_direct {
             return Some(false);
@@ -192,10 +197,10 @@ impl AdaptiveRouter for Router {
             };
             model.update(&features, 0.75);
             // SNI is an unverified hint, never an instruction to rewrite the target.
-            if let (Address::DomainNameAddress(host, _), Some(sni)) = (address, sni) {
-                if host.eq_ignore_ascii_case(sni) {
-                    model.update(&features, 0.75);
-                }
+            if let (Address::DomainNameAddress(host, _), Some(sni)) = (address, sni)
+                && host.eq_ignore_ascii_case(sni)
+            {
+                model.update(&features, 0.75);
             }
             if direct {
                 if state.history.len() >= MAX_HISTORY && !state.history.contains_key(&key) {
@@ -224,6 +229,23 @@ mod tests {
         for _ in 0..100 {
             assert_eq!(router.bypass(&address), Some(false));
         }
+    }
+
+    #[test]
+    fn direct_resolver_is_available_only_with_authorization() {
+        let settings = Settings {
+            enabled: true,
+            ..Settings::default()
+        };
+        assert_eq!(settings.router().unwrap().direct_dns_endpoint(), None);
+        let settings = Settings {
+            allow_direct_unknown: true,
+            ..settings
+        };
+        assert_eq!(
+            settings.router().unwrap().direct_dns_endpoint(),
+            Some(settings.direct_dns)
+        );
     }
 
     #[test]
