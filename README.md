@@ -11,7 +11,8 @@ A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/sh
 - Loopback SOCKS5 (TCP/UDP) and HTTP (TCP) listeners.
 - Windows system tray with show and quit actions.
 - Explicit start, stop, and shutdown states.
-- Passwords and share URLs are not persisted or included in application debug output.
+- Optional save, load, and delete of a single profile using user-scoped Windows DPAPI.
+- Credentials and share URLs are excluded from application debug output.
 
 ## Build
 
@@ -40,12 +41,17 @@ Local readiness does not prove that the remote server is reachable or that its c
     curl.exe --proxy socks5h://127.0.0.1:1080 https://example.com
     curl.exe --proxy http://127.0.0.1:1081 https://example.com
 
+## Profile storage
+
+Saving is opt-in. Select **Save profile** to store the current profile, **Load profile** to restore it, or **Delete saved profile** to remove the stored copy. The complete serialized profile is encrypted using Windows DPAPI with the current user's credentials and stored as one binary value under HKCU. Share URLs are not stored separately. DPAPI protects data at rest; it does not protect against malicious processes running as the same user. Deleting a profile does not guarantee forensic erasure.
+
 ## Architecture
 
 - src/app.rs: Iced message-driven UI and lifecycle state.
 - src/config.rs: validation and translation into upstream service configuration.
 - src/service.rs: dedicated Tokio runtime, cancellation, and lifecycle events.
 - src/tray.rs: native Windows tray integration.
+- src/storage.rs: versioned profile persistence and user-scoped DPAPI protection.
 
 The UI owns the active worker and allows edits only while it is stopped. A dedicated runtime isolates networking from the GUI, and shutdown disposes of the runtime before another worker can start. Local listeners are loopback-only by design.
 
@@ -59,8 +65,8 @@ Use English for source code, comments, documentation, and commit messages. Comme
 
 ## Scope
 
-This is the initial client implementation. It does not yet persist profiles, automatically modify system proxy settings, manage subscriptions, provide traffic statistics, start on login, or support TUN. Those features require additional Windows integration and testing. System proxy settings are deliberately manual until safe restoration and crash recovery are implemented.
+This is the initial client implementation. It does not yet automatically modify system proxy settings, manage subscriptions, provide traffic statistics, start on login, or support TUN. Those features require additional Windows integration and testing. System proxy settings are deliberately manual until safe restoration and crash recovery are implemented.
 
 ## License
 
-See [LICENSE](LICENSE). Upstream projects retain their respective licenses.
+SR Windows is licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only). See [LICENSE](LICENSE). Upstream projects retain their respective licenses; their copyright and license notices must be preserved when distributing binaries.

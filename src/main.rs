@@ -7,6 +7,9 @@ mod service;
 #[cfg(windows)]
 mod tray;
 
+#[cfg(windows)]
+mod storage;
+
 fn main() -> iced::Result {
     iced::application(app::App::default, app::App::update, app::App::view)
         .title("SR Windows")

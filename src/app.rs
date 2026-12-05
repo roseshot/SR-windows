@@ -25,6 +25,12 @@ pub enum Message {
     Hide,
     Quit,
     ProxySettings,
+    #[cfg(windows)]
+    SaveProfile,
+    #[cfg(windows)]
+    LoadProfile,
+    #[cfg(windows)]
+    DeleteProfile,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -75,6 +81,28 @@ impl App {
                     }
                     Err(error) => error,
                 };
+            }
+            #[cfg(windows)]
+            Message::SaveProfile if self.worker.is_none() => {
+                self.notice = crate::storage::save(&self.profile)
+                    .map(|()| "Profile saved with Windows DPAPI protection.".into())
+                    .unwrap_or_else(|error| error);
+            }
+            #[cfg(windows)]
+            Message::LoadProfile if self.worker.is_none() => {
+                self.notice = match crate::storage::load() {
+                    Ok(profile) => {
+                        self.profile = profile;
+                        "Saved profile loaded.".into()
+                    }
+                    Err(error) => error,
+                };
+            }
+            #[cfg(windows)]
+            Message::DeleteProfile if self.worker.is_none() => {
+                self.notice = crate::storage::delete()
+                    .map(|()| "Saved profile deleted.".into())
+                    .unwrap_or_else(|error| error);
             }
             Message::Start if self.worker.is_none() && !self.quitting => {
                 match self.profile.build().and_then(Worker::start) {
@@ -147,8 +175,8 @@ impl App {
             match event {
                 Event::Ready if self.status == Status::Starting => {
                     self.status = Status::Running;
-                    self.notice = "Local listeners are ready. Remote connectivity is not verified."
-                        .into();
+                    self.notice =
+                        "Local listeners are ready. Remote connectivity is not verified.".into();
                 }
                 Event::Ready => {}
                 Event::Finished(result) => {
@@ -246,6 +274,17 @@ impl App {
             text(self.profile.method).into()
         };
 
+        #[cfg(windows)]
+        let profile_actions = row![
+            button("Save profile").on_press_maybe(editable.then_some(Message::SaveProfile)),
+            button("Load profile").on_press_maybe(editable.then_some(Message::LoadProfile)),
+            button("Delete saved profile")
+                .on_press_maybe(editable.then_some(Message::DeleteProfile)),
+        ]
+        .spacing(8);
+        #[cfg(not(windows))]
+        let profile_actions = row![];
+
         let content = column![
             text("SR Windows").size(32),
             text(status).size(20),
@@ -258,6 +297,7 @@ impl App {
             password,
             text("Encryption method"),
             method,
+            profile_actions,
             text("Local listeners").size(22),
             row![
                 column![text("SOCKS5 (TCP / UDP)"), socks].spacing(6),
@@ -268,7 +308,7 @@ impl App {
             button("Open Windows proxy settings").on_press(Message::ProxySettings),
             text("To use the system proxy, manually configure the HTTP listener in Windows. Disable or restore it before stopping the proxy.").size(14),
             text(&self.notice).size(15),
-            text("Credentials are held in memory and are not saved to disk.").size(13),
+            text("Saving is optional. Saved profiles are protected by Windows DPAPI.").size(13),
         ]
         .spacing(10)
         .padding(24);
