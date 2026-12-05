@@ -118,7 +118,9 @@ impl Policy {
                 false
             };
             if !valid {
-                return Err("Invalid routing category. Use geosite: selectors; GeoIP requires TUN.".into());
+                return Err(
+                    "Invalid routing category. Use geosite: selectors; GeoIP requires TUN.".into(),
+                );
             }
         }
         Ok(())
