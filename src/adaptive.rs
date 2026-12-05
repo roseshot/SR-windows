@@ -75,7 +75,7 @@ impl Settings {
             Arc::new(Router {
                 allow_direct: self.allow_direct_unknown,
                 dns: direct_dns,
-                state: Mutex::new(State::default()),
+                state: Mutex::new(None),
                 stats: stats.unwrap_or_default(),
             }) as Arc<dyn AdaptiveRouter>
         })
@@ -406,7 +406,7 @@ impl State {
 struct Router {
     allow_direct: bool,
     dns: SocketAddr,
-    state: Mutex<State>,
+    state: Mutex<Option<State>>,
     stats: Arc<LearningStats>,
 }
 
@@ -419,6 +419,7 @@ impl AdaptiveRouter for Router {
         let direct = if self.allow_direct
             && let Some(target) = Target::from_address(address)
             && let Ok(mut state) = self.state.lock()
+            && let Some(state) = state.as_mut()
         {
             state.choose(&target, Instant::now())
         } else {
@@ -429,21 +430,32 @@ impl AdaptiveRouter for Router {
     }
 
     fn observe_dns_failure(&self, address: &Address, failure: DnsFailure) {
-        if let Some(target) = Target::from_address(address)
-            && let Ok(mut state) = self.state.lock()
-        {
-            state.dns_failure(&target, failure, Instant::now());
+        if let Some(target) = Target::from_address(address) {
             self.stats.dns_failures.fetch_add(1, Ordering::Relaxed);
+            if self.allow_direct
+                && let Ok(mut state) = self.state.lock()
+            {
+                state
+                    .get_or_insert_with(State::default)
+                    .dns_failure(&target, failure, Instant::now());
+            }
         }
     }
 
     fn observe_direct_dial(&self, address: &Address, connected: bool, elapsed: Duration) {
-        if let Some(target) = Target::from_address(address)
-            && let Ok(mut state) = self.state.lock()
-        {
-            state.direct_dial(&target, connected, elapsed, Instant::now());
+        if let Some(target) = Target::from_address(address) {
             if !connected {
                 self.stats.dial_failures.fetch_add(1, Ordering::Relaxed);
+            }
+            if self.allow_direct
+                && let Ok(mut state) = self.state.lock()
+            {
+                state.get_or_insert_with(State::default).direct_dial(
+                    &target,
+                    connected,
+                    elapsed,
+                    Instant::now(),
+                );
             }
         }
     }
@@ -460,11 +472,18 @@ impl AdaptiveRouter for Router {
         if up == 0 || down == 0 {
             return;
         }
-        if let Some(target) = Target::from_address(address)
-            && let Ok(mut state) = self.state.lock()
-        {
-            state.tunnel(&target, direct, sni, Instant::now());
+        if let Some(target) = Target::from_address(address) {
             self.stats.two_way.fetch_add(1, Ordering::Relaxed);
+            if self.allow_direct
+                && let Ok(mut state) = self.state.lock()
+            {
+                state.get_or_insert_with(State::default).tunnel(
+                    &target,
+                    direct,
+                    sni,
+                    Instant::now(),
+                );
+            }
         }
     }
 }
@@ -531,6 +550,34 @@ mod tests {
         assert_eq!(stats.dns_failures.load(Ordering::Relaxed), 0);
         assert_eq!(stats.dial_failures.load(Ordering::Relaxed), 0);
         assert_eq!(stats.two_way.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn model_allocates_only_for_authorized_feedback() {
+        let address = Address::DomainNameAddress("example.com".into(), 443);
+        let mut router = Router {
+            allow_direct: false,
+            dns: "223.5.5.5:53".parse().unwrap(),
+            state: Mutex::new(None),
+            stats: Arc::new(LearningStats::default()),
+        };
+        for _ in 0..100 {
+            assert_eq!(router.bypass(&address), Some(false));
+            router.observe_dns_failure(&address, DnsFailure::Timeout);
+            router.observe_direct_dial(&address, false, Duration::from_secs(1));
+            router.observe_tunnel(&address, false, None, 1, 1);
+        }
+        assert!(router.state.lock().unwrap().is_none());
+
+        // A fresh authorized router still allocates nothing for cold decisions.
+        router.allow_direct = true;
+        assert_eq!(router.bypass(&address), Some(false));
+        assert!(router.state.lock().unwrap().is_none());
+        router.observe_tunnel(&address, false, None, 1, 0);
+        assert!(router.state.lock().unwrap().is_none());
+        router.observe_tunnel(&address, false, None, 1, 1);
+        assert!(router.state.lock().unwrap().is_some());
+        assert_eq!(router.bypass(&address), Some(false));
     }
 
     #[test]

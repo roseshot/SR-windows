@@ -22,7 +22,7 @@ on:
 
 concurrency:
   group: windows-validation-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.upstream_tag || 'selected' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -106,6 +106,9 @@ jobs:
           ./scripts/measure-client-baseline.ps1 -Executable target/x86_64-pc-windows-msvc/release/sr-windows.exe
           Copy-Item core-input/UPSTREAM.json memory-results/UPSTREAM.json
           Set-Content -Path memory-results/BUILD.txt -Value "${{ github.sha }}"
+      - name: Sample concurrent local direct TCP traffic
+        if: ${{ github.event_name == 'push' || inputs.memory_baseline == true }}
+        run: python scripts/measure-client-workload.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe
       - name: Upload memory samples
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

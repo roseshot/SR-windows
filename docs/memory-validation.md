@@ -53,4 +53,13 @@ baselines only: CI desktop behavior, representative rules and real traffic diffe
 from local acceptance. A sample above budget is reported, not a release gate.
 Failure to start or sample the process fails the baseline step.
 
+The same CI run also starts a separate, unconfigured-directory release instance
+with explicit default direct routing and no adaptive learning or DNS relay. A
+Python standard-library loopback echo fixture exercises 16 simultaneous SOCKS5
+TCP connections, verifies both directions on every exchange, and records actual
+process memory during traffic. The workload JSON records counts, bytes and
+duration. This is a controlled direct TCP regression, not a representative
+proxy/UDP workload or proof of the full 32 MB budget. The CI workflow no longer
+cancels a main-branch measurement when a newer main commit is pushed.
+
 No representative workload measurements have yet been recorded.
