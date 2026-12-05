@@ -18,7 +18,7 @@ serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "2", default-features = false, features = ["serialize", "deserialize"] }
 tempfile = "3"
 zeroize = "1"
-tray-icon = { version = "0.21", default-features = false }
+tray-icon = { version = "0.27", default-features = false }
 
 [profile.release]
 lto = "thin"
