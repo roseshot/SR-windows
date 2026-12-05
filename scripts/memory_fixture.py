@@ -2,6 +2,7 @@
 import socket
 import socketserver
 import struct
+import subprocess
 import time
 
 PAYLOAD = b"SR-memory-fixture" * 256
@@ -96,5 +97,16 @@ def wait_ready(client, socks, target):
         except OSError:
             time.sleep(0.5)
     raise RuntimeError("Local SOCKS workload did not become ready")
+
+
+
+def stop_process(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=10)
 
 

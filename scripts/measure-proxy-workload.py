@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 
-from memory_fixture import Echo, EchoServer, PAYLOAD, connect_socks, exchange, read_exact, reserve_ports, traffic, wait_ready
+from memory_fixture import Echo, EchoServer, PAYLOAD, connect_socks, exchange, read_exact, reserve_ports, stop_process, traffic, wait_ready
 
 TCP_COUNT = 16
 UDP_COUNT = 8
@@ -29,16 +29,6 @@ class UdpEcho(socketserver.BaseRequestHandler):
     def handle(self):
         data, stream = self.request
         stream.sendto(data, self.client_address)
-
-
-def stop_process(process):
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=10)
 
 
 def serve(stack, server):

@@ -73,6 +73,19 @@ proof of allocator or full-process memory reclamation. Real network transitions,
 production GeoSite categories and post-stop private bytes still require desktop
 measurements.
 
+## DNS source isolation integration
+
+The release client and standalone ssserver are tested with two independently
+counted loopback DNS fixtures. Explicit direct/proxy selectors and unmatched
+names under both defaults, A/AAAA, inbound TCP/UDP, NXDOMAIN, SERVFAIL and
+delayed answers are exercised. Each fixture returns a distinct reserved IP.
+The test checks response ID, question, type, answer and RCODE, requires at least
+one query at the selected source and zero at the other, and checks again for
+late requests after client shutdown. Same-source UDP/TCP retry is permitted.
+The test records 16 synthetic cases in dns-source-validation.json. This does not
+authenticate public DNS or cover real network interference, DNS candidate
+timeouts, or direct exploration; those remain separate validation items.
+
 ## Recorded baseline
 
 Commit c074ff6 (Windows Validation run 47520394098) measured 7,798,784 private
