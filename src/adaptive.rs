@@ -12,20 +12,11 @@ use shadowsocks_service::local::adaptive::AdaptiveRouter;
 const DIMENSIONS: usize = 4096;
 const MAX_HISTORY: usize = 4096;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub enabled: bool,
     pub allow_direct_unknown: bool,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            allow_direct_unknown: false,
-        }
-    }
 }
 
 impl Settings {

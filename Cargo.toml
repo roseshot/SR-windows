@@ -9,8 +9,8 @@ publish = false
 
 [dependencies]
 iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "tokio"] }
-shadowsocks = { git = "https://github.com/roseshot/shadowsocks-rust.git", rev = "b33e2e51b0222cae150ba7b2a5eb1def7b517262", version = "=1.25.0", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
-shadowsocks-service = { git = "https://github.com/roseshot/shadowsocks-rust.git", rev = "b33e2e51b0222cae150ba7b2a5eb1def7b517262", version = "=1.25.0", default-features = false, features = ["local-routing-extension", "local-http-rustls", "aead-cipher", "aead-cipher-2022"] }
+shadowsocks = { git = "https://github.com/roseshot/shadowsocks-rust.git", rev = "d2df92e8f7658d6ecbddfdbf372553c4b6d0d33c", version = "=1.25.0", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
+shadowsocks-service = { git = "https://github.com/roseshot/shadowsocks-rust.git", rev = "d2df92e8f7658d6ecbddfdbf372553c4b6d0d33c", version = "=1.25.0", default-features = false, features = ["local-routing-extension", "local-http-rustls", "aead-cipher", "aead-cipher-2022"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
 
 [target.'cfg(windows)'.dependencies]

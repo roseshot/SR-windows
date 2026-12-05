@@ -81,3 +81,6 @@ jobs:
       - name: Test legacy ACL and opt-in routing in the same build
         working-directory: core
         run: cargo test -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib routing_extension_tests
+      - name: Verify extension DNS address-family preservation
+        working-directory: core
+        run: cargo test -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib extension_keeps_first_family_when_second_answer_is_empty
