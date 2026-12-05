@@ -26,6 +26,23 @@ pub enum Message {
     HttpPort(String),
     ShareUrl(Secret),
     Import,
+    Export,
+    TestProxy(u64),
+    LatencyResult(u64, Option<u128>),
+    #[cfg(windows)]
+    SubscriptionUrl(Secret),
+    #[cfg(windows)]
+    FetchSubscription,
+    #[cfg(windows)]
+    SubscriptionResult(Result<Secret, String>),
+    #[cfg(windows)]
+    UpdateRules,
+    #[cfg(windows)]
+    RulesUpdated(Result<(), String>),
+    #[cfg(windows)]
+    RoutingEnabled(bool),
+    #[cfg(windows)]
+    DefaultRoute(crate::routing::DefaultRoute),
     Start,
     Stop,
     Tick,
@@ -60,6 +77,11 @@ pub struct App {
     #[cfg(windows)]
     auto_save: bool,
     share_url: Secret,
+    latency: std::collections::HashMap<u64, String>,
+    #[cfg(windows)]
+    subscription_url: Secret,
+    #[cfg(windows)]
+    downloading: bool,
     worker: Option<Worker>,
     status: Status,
     notice: String,
@@ -98,6 +120,7 @@ impl App {
 
     fn changed(&mut self, notice: &str) {
         self.notice = notice.into();
+        self.latency.clear();
         #[cfg(windows)]
         if self.auto_save
             && let Err(error) = crate::storage::save(&self.proxies)
@@ -253,7 +276,107 @@ impl App {
                     Err(error) => error,
                 };
             }
+            Message::Export => {
+                if let Some(proxy) = self.proxies.active() {
+                    match proxy.profile.export_url() {
+                        Ok(url) => {
+                            self.notice = "Share URL copied. It contains credentials.".into();
+                            return iced::clipboard::write(url);
+                        }
+                        Err(error) => self.notice = error,
+                    }
+                }
+            }
+            Message::TestProxy(id) => {
+                if let Some(proxy) = self.proxies.get(id) {
+                    let address = proxy.profile.address.clone();
+                    self.latency.insert(id, "Testing".into());
+                    return Task::perform(
+                        async move {
+                            let started = std::time::Instant::now();
+                            tokio::time::timeout(
+                                Duration::from_secs(5),
+                                tokio::net::TcpStream::connect(address),
+                            )
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .map(|_| started.elapsed().as_millis())
+                        },
+                        move |result| Message::LatencyResult(id, result),
+                    );
+                }
+            }
+            Message::LatencyResult(id, result) => {
+                if self.proxies.get(id).is_some() && self.latency.contains_key(&id) {
+                    self.latency.insert(
+                        id,
+                        result.map_or_else(|| "Unavailable".into(), |ms| format!("{ms} ms")),
+                    );
+                }
+            }
+            #[cfg(windows)]
+            Message::SubscriptionUrl(url) => self.subscription_url = url,
+            #[cfg(windows)]
+            Message::FetchSubscription if self.worker.is_none() && !self.downloading => {
+                self.downloading = true;
+                let url = self.subscription_url.clone();
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || crate::downloads::subscription(&url.0))
+                            .await
+                            .map_err(|_| "Subscription download failed.".to_owned())?
+                    },
+                    Message::SubscriptionResult,
+                );
+            }
+            #[cfg(windows)]
+            Message::SubscriptionResult(result) => {
+                self.downloading = false;
+                self.notice = match result.and_then(|urls| self.proxies.import(&urls.0)) {
+                    Ok(count) => {
+                        self.subscription_url.0.clear();
+                        self.sync_draft();
+                        self.changed(&format!("Imported {count} subscription proxies."));
+                        return Task::none();
+                    }
+                    Err(error) => error,
+                };
+            }
+            #[cfg(windows)]
+            Message::UpdateRules if self.worker.is_none() && !self.downloading => {
+                self.downloading = true;
+                return Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(crate::downloads::update_rules)
+                            .await
+                            .map_err(|_| "Routing update failed.".to_owned())?
+                    },
+                    Message::RulesUpdated,
+                );
+            }
+            #[cfg(windows)]
+            Message::RulesUpdated(result) => {
+                self.downloading = false;
+                self.notice = result
+                    .map(|()| "Routing databases updated.".into())
+                    .unwrap_or_else(|error| error);
+            }
+            #[cfg(windows)]
+            Message::RoutingEnabled(enabled) if self.worker.is_none() => {
+                self.proxies.routing.enabled = enabled;
+                self.changed("Routing setting updated.");
+            }
+            #[cfg(windows)]
+            Message::DefaultRoute(route) if self.worker.is_none() => {
+                self.proxies.routing.default = route;
+                self.changed("Default route updated.");
+            }
             Message::Start if self.worker.is_none() && !self.quitting => {
+                #[cfg(windows)]
+                if self.downloading {
+                    return Task::none();
+                }
                 if let Err(error) = self.proxies.validate() {
                     self.notice = error;
                     return Task::none();
@@ -391,6 +514,8 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         let editable = self.worker.is_none() && !self.quitting;
+        #[cfg(windows)]
+        let editable = editable && !self.downloading;
         let status = match self.status {
             Status::Idle => "Stopped",
             Status::Starting => "Starting",
@@ -459,11 +584,58 @@ impl App {
                     ),
                     column![text(&proxy.name), text(&proxy.profile.address).size(13)].width(Fill),
                     text(proxy.profile.method).size(12),
+                    text(self.latency.get(&proxy.id).map_or("—", String::as_str)).size(12),
+                    button("TCP test").on_press_maybe(
+                        (self.latency.get(&proxy.id).map(String::as_str) != Some("Testing"))
+                            .then_some(Message::TestProxy(proxy.id))
+                    ),
                 ]
                 .spacing(8),
             );
         }
         let has_selected = editable && self.proxies.selected.is_some();
+
+        #[cfg(windows)]
+        let routing_controls = column![
+            text("Routing and subscriptions").size(22),
+            row![
+                button(if self.proxies.routing.enabled {
+                    "Disable routing"
+                } else {
+                    "Enable routing"
+                })
+                .on_press_maybe(
+                    editable.then_some(Message::RoutingEnabled(!self.proxies.routing.enabled))
+                ),
+                button("Update rules").on_press_maybe(editable.then_some(Message::UpdateRules)),
+            ]
+            .spacing(8),
+            pick_list(
+                [
+                    crate::routing::DefaultRoute::Proxy,
+                    crate::routing::DefaultRoute::Direct,
+                ],
+                Some(self.proxies.routing.default),
+                Message::DefaultRoute,
+            ),
+            row![
+                text_input("HTTPS subscription URL", &self.subscription_url.0)
+                    .secure(true)
+                    .on_input(Message::SubscriptionUrl),
+                button("Import subscription")
+                    .on_press_maybe(editable.then_some(Message::FetchSubscription)),
+            ]
+            .spacing(8),
+            text(if self.downloading {
+                "Downloading..."
+            } else {
+                "Edit routing categories in config.toml, then reload."
+            })
+            .size(13),
+        ]
+        .spacing(8);
+        #[cfg(not(windows))]
+        let routing_controls = column![];
 
         let content = column![
             text("SR Windows").size(32),
@@ -473,6 +645,7 @@ impl App {
             proxy_rows,
             row![
                 button("Duplicate").on_press_maybe(has_selected.then_some(Message::DuplicateProxy)),
+                button("Copy URL").on_press_maybe(has_selected.then_some(Message::Export)),
                 button("Remove").on_press_maybe(has_selected.then_some(Message::RemoveProxy)),
                 button("Up").on_press_maybe(has_selected.then_some(Message::MoveProxy(true))),
                 button("Down").on_press_maybe(has_selected.then_some(Message::MoveProxy(false))),
@@ -494,6 +667,7 @@ impl App {
             ]
             .spacing(8),
             profile_actions,
+            routing_controls,
             text("Local listeners").size(22),
             row![
                 column![text("SOCKS5 (TCP / UDP)"), socks].spacing(6),

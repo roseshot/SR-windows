@@ -13,6 +13,7 @@ A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/sh
 - Explicit start, stop, and shutdown states.
 - Multiple named proxies with stable IDs, editing, selection, duplication, removal, ordering, and batch SIP002 import.
 - A single portable TOML configuration with opt-in automatic saving.
+- TCP connection timing, share URL export, HTTPS subscription import, and verified routing database downloads.
 - Credentials and share URLs are excluded from application debug output.
 
 ## Build
@@ -87,12 +88,16 @@ IDs are unique within the list and selection is independent of order. All proxie
 
 ## GeoIP and GeoSite routing
 
-Download the upstream [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) databases into the resources directory beside the executable, as described in [resources/README.md](resources/README.md). Rule databases are not bundled or downloaded automatically.
+Download the upstream [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) databases into the resources directory beside the executable, as described in [resources/README.md](resources/README.md). Rule databases are not bundled. Select **Update rules** to download both databases over HTTPS and verify their upstream SHA-256 checksums before replacing installed files. The update is user initiated, not scheduled.
 
 The routing table in config.toml controls split routing. Only referenced databases are read. Categories are case-insensitive; positive GeoSite attribute selectors such as geosite:steam@cn are supported. Domain rules support substring, suffix, exact matching and compatible regular expressions. IP rules support IPv4 and IPv6 CIDR. Missing or invalid data prevents startup when routing is enabled. Disabled routing retains proxy-all behavior. Stop the service and reload the configuration before applying manual edits; restart the service to reload rule data.
 
 Routing uses the native shadowsocks ACL, not V2Ray's ordered router. Explicit proxy domains take precedence over direct domains; direct IP rules take precedence over proxy IP rules. Unmatched domains may be resolved locally for CIDR matching according to the upstream ACL strategy. Use disjoint categories where possible. Reject rules, inverse IP categories, negative attribute selectors, incompatible regexes and V2Ray's full routing configuration are not supported. This is split routing for the local listeners, not system-wide routing or DNS leak prevention.
 
+
+## Node tools
+
+Use **TCP test** to measure the time to establish a direct TCP connection to a server, including DNS lookup. This does not authenticate the server or measure tunneled latency. **Copy URL** exports credentials to the clipboard. HTTPS subscription import accepts plain or Base64-encoded Shadowsocks URL lists; it appends nodes, does not synchronize existing subscriptions, and rejects a malformed batch without partial import. Stop the local service before importing subscriptions or updating resources.
 
 ## Architecture
 
@@ -103,6 +108,7 @@ Routing uses the native shadowsocks ACL, not V2Ray's ordered router. Explicit pr
 - src/proxy.rs: proxy identity, selection, ordering, and batch import.
 - src/storage.rs: executable-relative TOML configuration persistence and validation.
 - src/routing.rs: protobuf geodata decoding and native ACL compilation.
+- src/downloads.rs: bounded HTTPS downloads, subscription decoding, and checksum verification.
 
 The UI owns the active worker and allows edits only while it is stopped. A dedicated runtime isolates networking from the GUI, and shutdown disposes of the runtime before another worker can start. Local listeners are loopback-only by design.
 
@@ -121,7 +127,7 @@ Use English for source code, comments, documentation, and commit messages. Comme
 
 ## Scope
 
-This is the initial client implementation. It does not yet automatically modify system proxy settings, manage subscriptions, measure proxy latency, export share URLs, provide traffic statistics, start on login, or support TUN. Those features require additional Windows integration and testing. System proxy settings are deliberately manual until safe restoration and crash recovery are implemented.
+This is the initial client implementation. It does not yet automatically modify system proxy settings, synchronize subscriptions, measure tunneled latency, provide traffic statistics, start on login, or support TUN. Those features require additional Windows integration and testing. System proxy settings are deliberately manual until safe restoration and crash recovery are implemented.
 
 ## License
 

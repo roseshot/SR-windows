@@ -2,6 +2,8 @@
 
 mod app;
 mod config;
+#[cfg(windows)]
+mod downloads;
 mod proxy;
 #[cfg(windows)]
 mod routing;

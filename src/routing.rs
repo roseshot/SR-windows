@@ -68,9 +68,9 @@ struct Cidr {
     prefix: u32,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum DefaultRoute {
+pub enum DefaultRoute {
     #[default]
     Proxy,
     Direct,
@@ -80,9 +80,9 @@ enum DefaultRoute {
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
     pub enabled: bool,
-    default: DefaultRoute,
+    pub default: DefaultRoute,
     pub direct: Vec<String>,
-    proxy: Vec<String>,
+    pub proxy: Vec<String>,
 }
 
 impl Default for Policy {
@@ -93,6 +93,28 @@ impl Default for Policy {
             direct: Vec::new(),
             proxy: Vec::new(),
         }
+    }
+}
+
+impl std::fmt::Display for DefaultRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Proxy => "Proxy",
+            Self::Direct => "Direct",
+        })
+    }
+}
+
+pub fn validate_data(name: &str, bytes: &[u8]) -> Result<(), String> {
+    let valid = match name {
+        "geoip.dat" => GeoIpList::decode(bytes).is_ok_and(|list| !list.entry.is_empty()),
+        "geosite.dat" => GeoSiteList::decode(bytes).is_ok_and(|list| !list.entry.is_empty()),
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("Invalid routing database.".into())
     }
 }
 
@@ -115,10 +137,7 @@ fn read_data(directory: &Path, name: &str) -> Result<Vec<u8>, String> {
 
 fn domain_rule(domain: &Domain) -> Result<String, String> {
     let value = &domain.value;
-    if value.is_empty()
-        || !value.is_ascii()
-        || value.bytes().any(|byte| byte.is_ascii_control())
-    {
+    if value.is_empty() || !value.is_ascii() || value.bytes().any(|byte| byte.is_ascii_control()) {
         return Err("Invalid or unsupported GeoSite domain.".into());
     }
     // ACL exact/suffix rules use a set and domain tree instead of a large regex set.
@@ -199,7 +218,11 @@ fn append_rules(
             }
         } else if let Some(code) = selector.strip_prefix("geoip:") {
             let entry = ips
-                .and_then(|ips| ips.entry.iter().find(|ip| ip.code.eq_ignore_ascii_case(code)))
+                .and_then(|ips| {
+                    ips.entry
+                        .iter()
+                        .find(|ip| ip.code.eq_ignore_ascii_case(code))
+                })
                 .ok_or_else(|| format!("Unknown GeoIP category: {code}"))?;
             if entry.inverse_match || entry.cidr.is_empty() {
                 return Err("Inverse or empty GeoIP categories are not supported.".into());

@@ -68,6 +68,21 @@ impl Profile {
         Ok(())
     }
 
+    pub fn export_url(&self) -> Result<String, String> {
+        let address = self
+            .address
+            .trim()
+            .parse::<ServerAddr>()
+            .map_err(|_| "Invalid server address.")?;
+        let method = self
+            .method
+            .parse()
+            .map_err(|_| "Invalid encryption method.")?;
+        let server = ServerConfig::new(address, self.password.0.clone(), method)
+            .map_err(|_| "Invalid password or encryption key.")?;
+        Ok(server.to_url())
+    }
+
     pub fn build(&self) -> Result<Config, String> {
         let address = self
             .address

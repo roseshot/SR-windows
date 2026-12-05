@@ -41,7 +41,6 @@ struct ListRef<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredList {
-    version: u32,
     proxy: Selection,
     #[serde(default)]
     routing: crate::routing::Policy,
@@ -67,8 +66,7 @@ impl Drop for StoredProxy {
 
 fn decode(contents: &str) -> Result<ProxyList, String> {
     // Parser diagnostics may include credentials from the configuration.
-    let stored: StoredList =
-        toml::from_str(contents).map_err(|_| "Invalid TOML configuration.")?;
+    let stored: StoredList = toml::from_str(contents).map_err(|_| "Invalid TOML configuration.")?;
     let mut list = ProxyList {
         selected: stored.proxy.selected,
         socks_port: stored.proxy.socks_port.to_string(),

@@ -14,7 +14,10 @@ shadowsocks-service = { version = "=1.25.0", default-features = false, features 
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
 
 [target.'cfg(windows)'.dependencies]
+base64 = "0.22"
 prost = "0.14"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+sha2 = "0.10"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
