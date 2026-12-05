@@ -1,0 +1,18 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod config;
+mod service;
+
+#[cfg(windows)]
+mod tray;
+
+fn main() -> iced::Result {
+    iced::application(app::App::default, app::App::update, app::App::view)
+        .title("SR Windows")
+        .subscription(app::App::subscription)
+        .window_size((620.0, 690.0))
+        .exit_on_close_request(false)
+        .centered()
+        .run()
+}

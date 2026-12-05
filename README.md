@@ -1,1 +1,66 @@
-# SR-windows
+# SR Windows
+
+A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust), built with [Iced](https://github.com/iced-rs/iced).
+
+## Features
+
+- In-process Shadowsocks local service; no external sslocal process.
+- Iced with the tiny-skia software renderer; no WebView2, .NET, or Electron.
+- Standard Shadowsocks AEAD and AEAD-2022 encryption methods.
+- Manual server configuration and SIP002 share URL import (no external plugins).
+- Loopback SOCKS5 (TCP/UDP) and HTTP (TCP) listeners.
+- Windows system tray with show and quit actions.
+- Explicit start, stop, and shutdown states.
+- Passwords and share URLs are not persisted or included in application debug output.
+
+## Build
+
+Requires Windows 10/11, the Rust MSVC toolchain (Rust 1.91 or later), and Visual Studio Build Tools with the Desktop development with C++ workload.
+
+    cargo build --release --target x86_64-pc-windows-msvc
+
+The executable is produced at:
+
+    target/x86_64-pc-windows-msvc/release/sr-windows.exe
+
+The MSVC C runtime is configured for static linking. Tokio and the GUI renderer are linked into the application; they do not require a separately installed runtime. Verify native DLL dependencies with dumpbin /DEPENDENTS and test the release on a clean Windows VM before distribution.
+
+Windows CI builds and tests the application and publishes an executable artifact when successful. Cargo.lock should be generated and committed once the first dependency resolution is verified.
+
+## Usage
+
+1. Enter a server address (host:port, or [IPv6]:port), password/key, and encryption method, or import an ss:// URL.
+2. Choose distinct local ports and select **Start proxy**.
+3. Configure an application to use SOCKS5 at 127.0.0.1:1080 or HTTP at 127.0.0.1:1081, using your selected ports if different.
+4. For the Windows system proxy, open the Windows proxy settings from the client and manually enable the HTTP proxy at the selected loopback address and port. Restore or disable that setting before stopping the client.
+5. Close the window to hide it to the tray, or use **Quit** to stop the service and exit. If the tray cannot be created, closing the window quits.
+
+Local readiness does not prove that the remote server is reachable or that its credentials are correct. Test with a trusted server, for example:
+
+    curl.exe --proxy socks5h://127.0.0.1:1080 https://example.com
+    curl.exe --proxy http://127.0.0.1:1081 https://example.com
+
+## Architecture
+
+- src/app.rs: Iced message-driven UI and lifecycle state.
+- src/config.rs: validation and translation into upstream service configuration.
+- src/service.rs: dedicated Tokio runtime, cancellation, and lifecycle events.
+- src/tray.rs: native Windows tray integration.
+
+The UI owns the active worker and allows edits only while it is stopped. A dedicated runtime isolates networking from the GUI, and shutdown disposes of the runtime before another worker can start. Local listeners are loopback-only by design.
+
+## Development
+
+    cargo fmt --all
+    cargo clippy --all-targets -- -D warnings
+    cargo test --all-targets
+
+Use English for source code, comments, documentation, and commit messages. Comments should explain invariants, ownership, safety constraints, and non-obvious decisions rather than restating the code. Never log passwords, keys, or share URLs.
+
+## Scope
+
+This is the initial client implementation. It does not yet persist profiles, automatically modify system proxy settings, manage subscriptions, provide traffic statistics, start on login, or support TUN. Those features require additional Windows integration and testing. System proxy settings are deliberately manual until safe restoration and crash recovery are implemented.
+
+## License
+
+See [LICENSE](LICENSE). Upstream projects retain their respective licenses.

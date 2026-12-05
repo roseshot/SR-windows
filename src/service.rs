@@ -1,0 +1,99 @@
+//! Own the upstream service on a dedicated runtime and report lifecycle events to the UI.
+
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+use std::time::Duration;
+
+use shadowsocks_service::{config::Config, local::Server};
+use tokio::sync::oneshot;
+
+pub enum Event {
+    Ready,
+    Finished(Result<(), String>),
+}
+
+pub struct Worker {
+    stop: Option<oneshot::Sender<()>>,
+    events: Receiver<Event>,
+}
+
+impl Worker {
+    pub fn start(config: Config) -> Result<Self, String> {
+        let (stop, mut cancellation) = oneshot::channel();
+        let (sender, events) = mpsc::channel();
+        thread::Builder::new()
+            .name("shadowsocks-local".into())
+            .spawn(move || {
+                let result = (|| {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|_| "Unable to initialize the network runtime.".to_owned())?;
+
+                    let result = runtime.block_on(async {
+                        // Cancellation also covers initialization, which may perform network I/O.
+                        let server = tokio::select! {
+                            _ = &mut cancellation => return Ok(()),
+                            result = tokio::time::timeout(
+                                Duration::from_secs(15),
+                                Server::new(config),
+                            ) => match result {
+                                Ok(Ok(server)) => server,
+                                Ok(Err(_)) => return Err(
+                                    "Unable to start the local proxy. Check the ports and configuration."
+                                        .to_owned(),
+                                ),
+                                Err(_) => return Err("Local proxy startup timed out.".to_owned()),
+                            },
+                        };
+
+                        if sender.send(Event::Ready).is_err() {
+                            return Ok(());
+                        }
+
+                        tokio::select! {
+                            _ = &mut cancellation => Ok(()),
+                            result = server.run() => match result {
+                                Ok(()) => Err("The local proxy stopped unexpectedly.".to_owned()),
+                                Err(_) => Err("The local proxy failed while running.".to_owned()),
+                            },
+                        }
+                    });
+
+                    // Dropping the runtime ends background tasks before the UI permits a restart.
+                    drop(runtime);
+                    result
+                })();
+
+                let _ = sender.send(Event::Finished(result));
+            })
+            .map_err(|_| "Unable to start the network worker.".to_owned())?;
+
+        Ok(Self {
+            stop: Some(stop),
+            events,
+        })
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+
+    pub fn poll(&self) -> Option<Event> {
+        match self.events.try_recv() {
+            Ok(event) => Some(event),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Event::Finished(Err(
+                "The network worker exited unexpectedly.".into(),
+            ))),
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
