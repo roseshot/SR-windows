@@ -43,3 +43,41 @@ jobs:
         # Test harnesses do not verify the standalone application entry point.
         # Reuse the debug dependencies compiled by the preceding test step.
         run: cargo build --target x86_64-pc-windows-msvc
+
+  core-compatibility:
+    name: Verify fork routing feature isolation
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Read pinned core revision
+        id: core
+        shell: pwsh
+        run: |
+          $manifest = Get-Content Cargo.toml -Raw
+          $revision = [regex]::Match($manifest, '(?m)^shadowsocks-service\s*=.*?rev\s*=\s*"([0-9a-f]{40})"')
+          if (-not $revision.Success) { throw "Missing pinned shadowsocks-service revision" }
+          "rev=$($revision.Groups[1].Value)" >> $env:GITHUB_OUTPUT
+      - name: Check out pinned core
+        uses: actions/checkout@v7
+        with:
+          repository: roseshot/shadowsocks-rust
+          ref: ${{ steps.core.outputs.rev }}
+          path: core
+          persist-credentials: false
+      - name: Install stable Rust
+        run: |
+          rustup update stable
+          rustup default stable
+      - name: Check minimal local core without extension
+        working-directory: core
+        run: cargo check -p shadowsocks-service --no-default-features --features local,aead-cipher
+      - name: Test legacy ACL with DNS and HTTP
+        working-directory: core
+        run: cargo test -p shadowsocks-service --no-default-features --features local-dns,local-http-rustls,aead-cipher --lib routing_extension_tests
+      - name: Test legacy ACL and opt-in routing in the same build
+        working-directory: core
+        run: cargo test -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib routing_extension_tests

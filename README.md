@@ -126,7 +126,7 @@ This is not system-wide routing or DNS leak prevention.
 
 ## Adaptive routing (experimental)
 
-The v1 Shadowsocks API and wire protocol are retained; dependencies are pinned to the Roseshot fork.
+The Shadowsocks API version (1.25.0) and wire protocol are retained; dependencies are pinned to the Roseshot fork. SR Windows explicitly enables the `local-routing-extension` feature and uses the extension constructor even when adaptive learning is disabled. The fork's normal `Server::new` path retains its pre-extension ACL and DNS behavior.
 Enable routing with a proxy default and set `[routing.adaptive]` `enabled = true` in config.toml.
 Existing explicit domain ACL rules take precedence over learned decisions. GeoIP is inactive outside TUN.
 By default unknown destinations remain proxied. `allow_direct_unknown = true` explicitly permits

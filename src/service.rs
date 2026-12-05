@@ -56,6 +56,7 @@ impl Worker {
                             _ = &mut cancellation => return Ok(()),
                             result = tokio::time::timeout(
                                 Duration::from_secs(15),
+                                // Explicitly opt into single-source DNS even without a learner.
                                 Server::new_with_adaptive_router(config, router),
                             ) => match result {
                                 Ok(Ok(server)) => server,
