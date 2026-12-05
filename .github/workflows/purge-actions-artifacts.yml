@@ -44,8 +44,18 @@ jobs:
             fi
             while IFS= read -r id; do
               [[ "$id" =~ ^[0-9]+$ ]]
-              gh api --method DELETE "$endpoint/$id" --silent
-              echo "Deleted Actions artifact $id"
+              if gh api --method DELETE "$endpoint/$id" --silent; then
+                echo "Deleted Actions artifact $id"
+              else
+                # A concurrent expiry/deletion can make a listed ID disappear.
+                # Do not suppress permission/network errors for a remaining ID.
+                current=$(gh api --paginate "$endpoint?per_page=100" --jq '.artifacts[].id')
+                if grep -Fxq "$id" <<< "$current"; then
+                  echo "::error::Unable to delete Actions artifact $id"
+                  exit 1
+                fi
+                echo "Actions artifact $id is already absent"
+              fi
             done <<< "$ids"
           done
           remaining=$(gh api "$endpoint?per_page=1" --jq .total_count)
