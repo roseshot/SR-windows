@@ -11,6 +11,9 @@ mod tray;
 #[cfg(windows)]
 mod storage;
 
+#[cfg(windows)]
+mod routing;
+
 fn main() -> iced::Result {
     iced::application(app::App::new, app::App::update, app::App::view)
         .title("SR Windows")

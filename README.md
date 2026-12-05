@@ -73,6 +73,26 @@ IDs are unique within the list; selection does not depend on order. All proxies 
 Passwords and server information are stored in plain text. Keep config.yaml private. Saves use atomic replacement; the executable directory must be writable. Older DPAPI files and registry values are not automatically imported or deleted.
 
 
+## GeoIP and GeoSite routing
+
+SR Windows can use the protobuf databases from [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) without another proxy core. Download [geoip.dat](https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat) and [geosite.dat](https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat) beside the executable. Verify the corresponding upstream SHA-256 files before using the data. Rule databases are not bundled or downloaded automatically.
+
+Create an optional routing.yaml beside the executable:
+
+```yaml
+enabled: true
+default: proxy
+direct:
+  - geoip:private
+  - geoip:cn
+  - geosite:cn
+proxy: []
+```
+
+Only referenced databases are read. Categories are case-insensitive and GeoSite supports positive attribute selectors such as geosite:steam@cn. Domain rules support substring, suffix, exact matching and compatible regular expressions; IP rules support IPv4 and IPv6 CIDR. Missing or invalid data prevents startup when routing is enabled. With no policy or with enabled set to false, the existing proxy-all behavior is unchanged. Restart the local service to reload data or policy.
+
+Routing uses the native shadowsocks ACL, not V2Ray's ordered router. Explicit proxy domains take precedence over direct domains; direct IP rules take precedence over proxy IP rules. Unmatched domains may be resolved locally for CIDR matching according to the upstream ACL strategy. Use disjoint categories where possible. Reject rules, inverse IP categories, negative attribute selectors, incompatible regexes and V2Ray's full routing configuration are not supported. This is split routing for the local proxy listeners, not system-wide routing or DNS leak prevention.
+
 ## Architecture
 
 - src/app.rs: Iced message-driven UI and lifecycle state.
@@ -81,6 +101,7 @@ Passwords and server information are stored in plain text. Keep config.yaml priv
 - src/tray.rs: native Windows tray integration.
 - src/proxy.rs: proxy identity, selection, ordering, and batch import.
 - src/storage.rs: executable-relative YAML list persistence, validation, and migration.
+- src/routing.rs: protobuf geodata decoding and native ACL compilation.
 
 The UI owns the active worker and allows edits only while it is stopped. A dedicated runtime isolates networking from the GUI, and shutdown disposes of the runtime before another worker can start. Local listeners are loopback-only by design.
 

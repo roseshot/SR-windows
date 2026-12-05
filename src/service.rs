@@ -25,6 +25,9 @@ impl Worker {
             .name("shadowsocks-local".into())
             .spawn(move || {
                 let result = (|| {
+                    // Parsing large rule databases belongs on the worker, not the UI thread.
+                    #[cfg(windows)]
+                    let (config, _acl_file) = crate::routing::configure(config)?;
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()

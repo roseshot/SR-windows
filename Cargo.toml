@@ -14,6 +14,8 @@ shadowsocks-service = { version = "=1.25.0", default-features = false, features 
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
 
 [target.'cfg(windows)'.dependencies]
+prost = "0.14"
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "2", default-features = false, features = ["serialize", "deserialize"] }
 tempfile = "3"

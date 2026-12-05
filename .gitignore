@@ -27,3 +27,8 @@ rustc-ice-*.txt
 config.dat
 config.yaml
 config.yaml.tmp-*
+
+# Local routing policy and downloaded geodata
+routing.yaml
+geoip.dat
+geosite.dat
