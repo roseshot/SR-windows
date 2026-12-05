@@ -54,10 +54,10 @@ impl Tray {
 
     pub fn poll(&self) -> Option<Action> {
         while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if &event.id == self.show.id() {
+            if event.id == self.show.id() {
                 return Some(Action::Show);
             }
-            if &event.id == self.quit.id() {
+            if event.id == self.quit.id() {
                 return Some(Action::Quit);
             }
         }

@@ -136,10 +136,10 @@ impl App {
                 };
             }
             Message::Hide => {
-                if self.has_tray() {
-                    if let Some(id) = self.window {
-                        return window::set_mode(id, window::Mode::Hidden);
-                    }
+                if self.has_tray()
+                    && let Some(id) = self.window
+                {
+                    return window::set_mode(id, window::Mode::Hidden);
                 }
             }
             Message::Quit => return self.quit(),
