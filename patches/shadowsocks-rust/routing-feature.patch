@@ -1,0 +1,12 @@
+diff --git a/crates/shadowsocks-service/Cargo.toml b/crates/shadowsocks-service/Cargo.toml
+--- a/crates/shadowsocks-service/Cargo.toml
++++ b/crates/shadowsocks-service/Cargo.toml
+@@ -54,6 +54,8 @@ dns-over-h3 = ["hickory-dns", "hickory-resolver/h3-aws-lc-rs"]
+ 
+ # Enable DNS-relay
+ local-dns = ["local", "hickory-dns"]
++# Opt-in routing policy and passive metadata extension for embedding clients.
++local-routing-extension = ["local-dns"]
+ # Backward compatibility, DO NOT USE
+ local-dns-relay = ["local-dns"]
+ # Enable client flow statistic report

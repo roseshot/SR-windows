@@ -39,6 +39,28 @@ def write_receipt(path, receipt):
     path.write_bytes((json.dumps(receipt, indent=2) + "\n").encode("utf-8"))
 
 
+def validate_patch(path):
+    """Restrict patches to Rust source/tests and one opt-in feature declaration."""
+    text = path.read_text(encoding="utf-8")
+    paths = re.findall(r"^diff --git a/(\S+) b/(\S+)$", text, re.MULTILINE)
+    if not paths or len(paths) != len(re.findall(r"^diff --git ", text, re.MULTILINE)):
+        raise RuntimeError(f"Unsupported diff header in {path.name}")
+    if path.name == "routing-feature.patch":
+        changes = [line for line in text.splitlines()
+                   if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
+        if paths != [("crates/shadowsocks-service/Cargo.toml",) * 2] or changes != [
+            "+# Opt-in routing policy and passive metadata extension for embedding clients.",
+            '+local-routing-extension = ["local-dns"]',
+        ]:
+            raise RuntimeError("Only the opt-in feature declaration may change Cargo.toml")
+        return
+    for old, new in paths:
+        if old != new or not re.fullmatch(
+            r"(?:crates/[^/]+/)?(?:src|tests)/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.rs", new
+        ):
+            raise RuntimeError(f"Non-source patch path: {old} -> {new}")
+
+
 def patch_series():
     names = (PATCH_DIR / "series").read_text(encoding="utf-8").splitlines()
     if not names or len(names) != len(set(names)):
@@ -47,6 +69,8 @@ def patch_series():
         raise RuntimeError("Invalid patch name")
     if set(names) != {path.name for path in PATCH_DIR.glob("*.patch")}:
         raise RuntimeError("Patch series does not account for all patch files")
+    for name in names:
+        validate_patch(PATCH_DIR / name)
     return [{"file": name, "sha256": digest(PATCH_DIR / name)} for name in names]
 
 
@@ -107,6 +131,12 @@ def prepare(args):
             path = PATCH_DIR / patch["file"]
             git(staging, "apply", "--check", "--index", "--whitespace=nowarn", str(path))
             git(staging, "apply", "--index", "--whitespace=nowarn", str(path))
+        # Validate actual staged paths as well, not just textual diff headers.
+        for changed in git(staging, "diff", "--cached", "--name-only", capture=True).splitlines():
+            if changed != "crates/shadowsocks-service/Cargo.toml" and not re.fullmatch(
+                r"(?:crates/[^/]+/)?(?:src|tests)/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.rs", changed
+            ):
+                raise RuntimeError(f"Unexpected staged patch path: {changed}")
         if lock:
             shutil.copyfile(lock, staging / "Cargo.lock")
         else:

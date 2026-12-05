@@ -99,7 +99,7 @@ jobs:
           rustup default stable
       - name: Build patched Linux server and services
         run: cargo build --locked --manifest-path .upstream/shadowsocks-rust/Cargo.toml --target-dir target/patched-core --release --no-default-features --features service,logging,hickory-dns,dns-over-tls,dns-over-https,local-http-rustls,local-dns,multi-threaded,aead-cipher,aead-cipher-2022 --bin ssserver --bin ssservice
-      - name: Package Linux binaries and systemd templates
+      - name: Package Linux binaries and unmodified upstream systemd templates
         env:
           ARCH: ${{ matrix.arch }}
         run: |

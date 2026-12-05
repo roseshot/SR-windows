@@ -1,35 +1,3 @@
-diff --git a/crates/shadowsocks-service/Cargo.toml b/crates/shadowsocks-service/Cargo.toml
-index d9f40b067545ead069c0d4d74000753134d1e961..12ab9547021c72d40b1479cd7734589fd1dd8a4e 100644
---- a/crates/shadowsocks-service/Cargo.toml
-+++ b/crates/shadowsocks-service/Cargo.toml
-@@ -54,6 +54,8 @@ dns-over-h3 = ["hickory-dns", "hickory-resolver/h3-aws-lc-rs"]
- 
- # Enable DNS-relay
- local-dns = ["local", "hickory-dns"]
-+# Opt-in routing policy and passive metadata extension for embedding clients.
-+local-routing-extension = ["local-dns"]
- # Backward compatibility, DO NOT USE
- local-dns-relay = ["local-dns"]
- # Enable client flow statistic report
-@@ -177,8 +179,8 @@ regex = { version = "1.4", default-features = false, features = [
- 
- mime = { version = "0.3", optional = true }
- flate2 = { version = "1.0", optional = true }
--brotli = { version = "8.0", optional = true }
--zstd = { version = "0.13", optional = true }
-+brotli = { version = "9.0", optional = true }
-+zstd = { version = "0.14", optional = true }
- base64 = { version = "0.23" }
- 
- etherparse = { version = "0.21", optional = true }
-@@ -189,6 +191,7 @@ smoltcp = { version = "0.14", optional = true, default-features = false, feature
-     "proto-ipv4",
-     "proto-ipv4-fragmentation",
-     "proto-ipv6",
-+    "auto-icmp-echo-reply",
-     "socket-icmp",
-     "socket-udp",
-     "socket-tcp",
 diff --git a/crates/shadowsocks-service/src/acl/mod.rs b/crates/shadowsocks-service/src/acl/mod.rs
 index 2847fbcf6d691e05df948af211c21f1837dfaf94..5a0ccb00a9a8543e34ade866805ce75dc9dde70c 100644
 --- a/crates/shadowsocks-service/src/acl/mod.rs
@@ -2023,17 +1991,3 @@ index 61a18751636f5731285025328cda58b3dccd97f0..48d1341125fb6c17af9682b11e156019
          match server_opt {
              Some(server) => {
                  let svr_cfg = server.server_config();
-diff --git a/crates/shadowsocks-service/src/local/tun/mod.rs b/crates/shadowsocks-service/src/local/tun/mod.rs
-index 8618c65d9612fb65878a6011e1ce981c4c1407da..1bafc58372f522e9a2f12d3b9bbea97ddea3c9e7 100644
---- a/crates/shadowsocks-service/src/local/tun/mod.rs
-+++ b/crates/shadowsocks-service/src/local/tun/mod.rs
-@@ -383,7 +383,8 @@ impl Tun {
-             }
-             IpProtocol::Icmp | IpProtocol::Icmpv6 => {
-                 // ICMP is handled by TCP's Interface.
--                // smoltcp's interface will always send replies to EchoRequest
-+                // smoltcp's interface will send replies to EchoRequest,
-+                // which requires the "auto-icmp-echo-reply" feature of smoltcp.
-                 self.tcp.drive_interface_state(frame).await;
-             }
-             _ => {
