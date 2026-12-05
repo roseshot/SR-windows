@@ -26,11 +26,11 @@ The executable is produced at:
 
 The MSVC C runtime is configured for static linking. Tokio and the GUI renderer are linked into the application; they do not require a separately installed runtime. Verify native DLL dependencies with dumpbin /DEPENDENTS and test the release on a clean Windows VM before distribution.
 
-The Windows Validation workflow checks formatting, runs Clippy and tests, and builds the executable without uploading GitHub Actions artifacts. Cargo.lock must be generated and committed before a versioned release.
+The [Windows Validation workflow](.github/workflows/windows-validation.yml) checks formatting, runs Clippy and tests, and verifies standalone executable linking in the debug profile. All Cargo compilation steps target x86_64-pc-windows-msvc to reuse debug dependencies within the same job. Optimized release compilation is reserved for version tags. No GitHub Actions artifacts are uploaded. Cargo.lock must be generated and committed before a versioned release.
 
 ## Releases
 
-Version tags matching `v*` trigger the Windows Release Packaging workflow. It builds and tests the tagged source with the committed lockfile, then creates a draft GitHub Release with the executable and SHA-256 checksum directly attached. No GitHub Actions artifacts are used. Review the binary, verify the corresponding source and third-party license notices, and complete the required license materials before publishing the draft.
+Version tags matching `v*` trigger the [Windows Release Packaging workflow](.github/workflows/windows-release-packaging.yml). It builds and tests the tagged source with the committed lockfile, then creates a draft GitHub Release with the executable and SHA-256 checksum directly attached. No GitHub Actions artifacts are used. Review the binary, verify the corresponding source and third-party license notices, and complete the required license materials before publishing the draft.
 
 Published downloads will be available under [Releases](https://github.com/roseshot/SR-windows/releases).
 
@@ -83,8 +83,9 @@ Dependabot checks Cargo and GitHub Actions dependencies every Tuesday at 05:00 U
 ## Development
 
     cargo fmt --all
-    cargo clippy --all-targets -- -D warnings
-    cargo test --all-targets
+    cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+    cargo test --target x86_64-pc-windows-msvc --all-targets
+    cargo build --target x86_64-pc-windows-msvc
 
 Use English for source code, comments, documentation, and commit messages. Comments should explain invariants, ownership, safety constraints, and non-obvious decisions rather than restating the code. Never log passwords, keys, or share URLs.
 

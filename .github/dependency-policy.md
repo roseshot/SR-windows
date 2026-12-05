@@ -2,7 +2,7 @@
 
 Dependabot checks Cargo and GitHub Actions every Tuesday at 05:00 UTC using its native schedule. Routine version updates are grouped by ecosystem, with one open version-update pull request per ecosystem. Security updates are independent of the schedule and may create additional pull requests.
 
-All non-draft Dependabot pull requests targeting main are eligible for automatic squash merging, regardless of ecosystem, semantic version change, or lockfile presence. The required Validate Windows x64 check must pass and the branch must be up to date. GitHub enforces all applicable repository rules, and the automation never requests an administrator bypass.
+All non-draft Dependabot pull requests targeting main are eligible for automatic squash merging, regardless of ecosystem, semantic version change, or lockfile presence. The required Validate Windows x64 check must pass and the branch must be up to date. The Windows Validation workflow checks formatting, lints and tests all targets, and verifies standalone debug executable linking using a consistent Windows x64 target. Optimized release compilation runs only for version tags. GitHub enforces all applicable repository rules, and the automation never requests an administrator bypass.
 
 The privileged workflow verifies the event actor and pull request author using GitHub-provided context. It never checks out or executes pull request code. It uses the built-in GitHub token and CLI, without a metadata action, separate scheduled workflow, or Actions artifacts. Superseded runs for the same pull request are cancelled.
 
