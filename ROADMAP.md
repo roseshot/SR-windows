@@ -42,13 +42,13 @@ intermediate commits, pull requests or development branches.
 - Rule priority is explicit domain rules, conservative IP provenance, then
   authorized TCP adaptive decision or default. Explicit Proxy aliases
   override Direct candidates; DNS observations cannot authorize Direct.
-- UDP uses immutable route pins for live association destinations. Each control
-  connection owns a bounded destination cache; pressure never evicts a live pin.
-  Closing the control stream cancels outstanding route resolution. DNS TCP
-  writes have a finite deadline. TCP connection and UDP request admission
-  have independent reservations within the existing 128-slot DNS budget.
-  No TCP learner decisions for UDP or DNS relay. Official AEAD-2022 session and packet
-  controls remain in the transport library.
+- UDP uses immutable route pins for live association destinations. Closing
+  the control stream cancels outstanding route resolution. DNS TCP and UDP
+  progress independently using normal asynchronous socket backpressure.
+  No artificial connection, request, destination, or throughput quotas.
+  Retain protocol validation, user-configured routing policy, and ordinary
+  network I/O and idle-lifecycle semantics. No TCP learner decisions for UDP
+  or DNS relay.
 - Unknown network identity never authorizes learned Direct access. Models,
   DNS caches, UDP pins and observations are scoped to the active generation.
   Retain Windows system proxy lease continuity and rollback on errors.

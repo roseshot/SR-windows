@@ -20,30 +20,18 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream, UdpSocket},
-    sync::{Semaphore, mpsc},
+    sync::mpsc,
 };
 
-// Bound an entire DNS response write, including the length prefix. A local
-// client that stops reading must not permanently occupy a relay permit.
-const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-
-// Keep the existing total budget, but reserve capacity for both transports.
-// Idle persistent TCP clients cannot consume UDP query slots.
-const TCP_CONNECTION_LIMIT: usize = 64;
-const UDP_QUERY_LIMIT: usize = 64;
-
+// DNS-over-TCP uses the protocol's 16-bit length prefix. Let socket
+// backpressure govern writes; the owning generation cancels its tasks.
 async fn write_tcp_response<W: AsyncWrite + Unpin>(
     stream: &mut W,
     response: &[u8],
-    timeout: Duration,
 ) -> io::Result<()> {
     let len = u16::try_from(response.len()).map_err(io::Error::other)?;
-    tokio::time::timeout(timeout, async {
-        stream.write_u16(len).await?;
-        stream.write_all(response).await
-    })
-    .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS response write timed out"))?
+    stream.write_u16(len).await?;
+    stream.write_all(response).await
 }
 
 struct Relay {
@@ -84,7 +72,7 @@ impl Relay {
                 self.outbound.context.clone(),
                 Reply(tx),
                 None,
-                Some(1),
+                None,
                 self.outbound.proxy.clone(),
             );
             manager
@@ -176,7 +164,7 @@ impl Relay {
                 .await
                 .to_vec()
                 .map_err(io::Error::other)?;
-            write_tcp_response(&mut stream, &response, TCP_WRITE_TIMEOUT).await?;
+            write_tcp_response(&mut stream, &response).await?;
         }
     }
 }
@@ -199,8 +187,6 @@ pub(crate) async fn bind(config: LocalConfig, outbound: Arc<Outbound>) -> io::Re
     });
     let tcp = TcpListener::bind(addr).await?;
     let udp = Arc::new(UdpSocket::bind(tcp.local_addr()?).await?);
-    let tcp_limit = Arc::new(Semaphore::new(TCP_CONNECTION_LIMIT));
-    let udp_limit = Arc::new(Semaphore::new(UDP_QUERY_LIMIT));
     Ok(Box::pin(async move {
         let mut buffer = vec![0u8; 65535];
         loop {
@@ -211,9 +197,8 @@ pub(crate) async fn bind(config: LocalConfig, outbound: Arc<Outbound>) -> io::Re
                         Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => continue,
                         Err(error) => return Err(error),
                     };
-                    let Ok(permit) = tcp_limit.clone().try_acquire_owned() else { continue; };
                     let relay = relay.clone();
-                    drop(tokio::spawn(async move { let _permit = permit; let _ = relay.tcp(stream).await; }));
+                    drop(tokio::spawn(async move { let _ = relay.tcp(stream).await; }));
                 }
                 received = udp.recv_from(&mut buffer) => {
                     let (length, peer) = match received {
@@ -223,12 +208,10 @@ pub(crate) async fn bind(config: LocalConfig, outbound: Arc<Outbound>) -> io::Re
                         Err(error) if matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionRefused) => continue,
                         Err(error) => return Err(error),
                     };
-                    let Ok(permit) = udp_limit.clone().try_acquire_owned() else { continue; };
                     let Ok(request) = Message::from_vec(&buffer[..length]) else { continue; };
                     let relay = relay.clone();
                     let socket = udp.clone();
                     drop(tokio::spawn(async move {
-                        let _permit = permit;
                         let limit = request.edns.as_ref().map_or(512, |edns| usize::from(edns.max_payload())).max(512);
                         let response = relay.resolve(request).await;
                         if let Ok(mut bytes) = response.to_vec() {
@@ -256,7 +239,7 @@ mod tests {
     #[tokio::test]
     async fn dns_tcp_response_preserves_wire_framing() {
         let (mut reader, mut writer) = tokio::io::duplex(32);
-        write_tcp_response(&mut writer, b"answer", Duration::from_secs(1))
+        write_tcp_response(&mut writer, b"answer")
             .await
             .unwrap();
         assert_eq!(reader.read_u16().await.unwrap(), 6);
@@ -266,11 +249,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dns_tcp_slow_reader_cannot_hold_relay_permit_forever() {
-        let (_reader, mut writer) = tokio::io::duplex(2);
-        let error = write_tcp_response(&mut writer, b"answer", Duration::from_millis(20))
-            .await
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    async fn dns_tcp_response_resumes_after_backpressure() {
+        let (mut reader, mut writer) = tokio::io::duplex(2);
+        let write = write_tcp_response(&mut writer, b"answer");
+        let read = async {
+            tokio::task::yield_now().await;
+            assert_eq!(reader.read_u16().await.unwrap(), 6);
+            let mut bytes = [0; 6];
+            reader.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"answer");
+        };
+        let (result, ()) = tokio::join!(write, read);
+        result.unwrap();
     }
 }

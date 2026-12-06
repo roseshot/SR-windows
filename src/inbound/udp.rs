@@ -65,37 +65,25 @@ impl Peer {
     }
 }
 
-// Reject new destinations at capacity rather than evict a live route and
-// potentially choose a different egress for the same active destination.
-const MAX_ROUTE_PINS: usize = 1024;
-
-struct RoutePins {
-    entries: LruCache<Address, (bool, Address)>,
-    capacity: usize,
-}
+// Route pins expire with the official association idle lifetime. There is
+// no destination-count admission policy or eviction of active pins.
+struct RoutePins(LruCache<Address, (bool, Address)>);
 
 impl RoutePins {
-    fn new(ttl: Duration, capacity: usize) -> Self {
-        Self {
-            entries: LruCache::with_expiry_duration(ttl),
-            capacity,
-        }
+    fn new(ttl: Duration) -> Self {
+        Self(LruCache::with_expiry_duration(ttl))
     }
 
     fn get(&mut self, target: &Address) -> Option<(bool, Address)> {
-        self.entries.get(target).cloned()
-    }
-
-    fn has_capacity(&self) -> bool {
-        self.entries.len() < self.capacity
+        self.0.get(target).cloned()
     }
 
     fn insert(&mut self, target: Address, pin: (bool, Address)) {
-        self.entries.insert(target, pin);
+        self.0.insert(target, pin);
     }
 
     fn cleanup(&mut self) {
-        self.entries.iter();
+        self.0.iter();
     }
 }
 
@@ -159,17 +147,17 @@ pub(super) async fn associate(
         outbound.context.clone(),
         Writer(socket.clone()),
         None,
-        Some(1),
+        None,
         outbound.proxy.clone(),
     );
     let (mut direct, _, mut direct_keepalive) = UdpAssociationManager::new(
         outbound.context.clone(),
         Writer(socket.clone()),
         None,
-        Some(1),
+        None,
         outbound.direct.clone(),
     );
-    let mut pins = RoutePins::new(interval, MAX_ROUTE_PINS);
+    let mut pins = RoutePins::new(interval);
     let mut timer = time::interval(interval);
     let mut expected = Peer {
         ip: peer.ip(),
@@ -205,9 +193,6 @@ pub(super) async fn associate(
                 let (bypass, destination) = if let Some(pin) = pins.get(&header.address) {
                     pin
                 } else {
-                    if !pins.has_capacity() {
-                        continue;
-                    }
                     let work = outbound.engine.plan(
                         &header.address,
                         false,
@@ -250,32 +235,28 @@ mod tests {
     }
 
     #[test]
-    fn full_pin_cache_preserves_live_egress_without_eviction() {
-        let mut pins = RoutePins::new(Duration::from_secs(60), 2);
-        let named = |host: &str| Address::DomainNameAddress(host.into(), 443);
-        let first = named("first.invalid");
-        let second = named("second.invalid");
-        let third = named("third.invalid");
+    fn route_pins_preserve_egress_across_many_destinations() {
+        let mut pins = RoutePins::new(Duration::from_secs(60));
+        let first = Address::DomainNameAddress("first.invalid".into(), 443);
         let direct = Address::SocketAddress("1.2.3.4:443".parse().unwrap());
-        assert!(pins.has_capacity());
         pins.insert(first.clone(), (true, direct.clone()));
-        assert!(pins.has_capacity());
-        pins.insert(second.clone(), (false, second.clone()));
-        assert!(!pins.has_capacity());
-        assert_eq!(pins.get(&third), None);
+        // Cross the former limit without rejecting a new target or losing
+        // the active first target's egress.
+        for index in 0..2048 {
+            let target = Address::DomainNameAddress(format!("{index}.invalid"), 443);
+            pins.insert(target.clone(), (false, target.clone()));
+            assert_eq!(pins.get(&target), Some((false, target)));
+        }
         assert_eq!(pins.get(&first), Some((true, direct)));
-        assert_eq!(pins.get(&second), Some((false, second)));
-        assert!(!pins.has_capacity());
     }
 
     #[tokio::test]
-    async fn expired_pin_releases_capacity_for_new_destination() {
-        let mut pins = RoutePins::new(Duration::from_millis(20), 1);
+    async fn idle_pin_expires_without_affecting_new_destinations() {
+        let mut pins = RoutePins::new(Duration::from_millis(20));
         let old = Address::DomainNameAddress("old.invalid".into(), 443);
         let new = Address::DomainNameAddress("new.invalid".into(), 443);
         pins.insert(old.clone(), (false, old.clone()));
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(pins.has_capacity());
         assert_eq!(pins.get(&old), None);
         pins.insert(new.clone(), (false, new.clone()));
         assert_eq!(pins.get(&new), Some((false, new)));

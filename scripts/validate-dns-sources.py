@@ -245,8 +245,8 @@ def verify(response, name, qtype, ident, source, rcode):
 
 
 def probe_dns_tcp(stream, ident):
-    # RD=0 is rejected locally with NOTIMP. No upstream resolver traffic is
-    # needed to prove that a persistent TCP connection owns an admission slot.
+    # RD=0 is rejected locally with NOTIMP. Keep the connection open without
+    # issuing upstream queries.
     packet = bytearray(query_packet("admission.invalid", 1, ident))
     packet[2] &= ~1
     stream.sendall(struct.pack("!H", len(packet)) + packet)
@@ -254,26 +254,18 @@ def probe_dns_tcp(stream, ident):
     response = read_exact(stream, length)
     got_id, flags, _, answers, _, _ = struct.unpack_from("!6H", response)
     if got_id != ident or not flags & 0x8000 or flags & 15 != 4 or answers:
-        raise AssertionError("Unexpected local TCP admission probe response")
+        raise AssertionError("Unexpected local TCP probe response")
 
 
 def check_dns_transport_isolation(port, direct, remote):
-    # Functional capacity regression, not a throughput benchmark. Fill the
-    # TCP reservation using acknowledged idle connections, then exercise UDP.
+    # A functional regression crossing the former 64/128 admission limits,
+    # not a benchmark or a new runtime capacity requirement.
     with ExitStack() as peers:
         streams = []
-        for index in range(64):
-            stream = peers.enter_context(socket.create_connection(("127.0.0.1", port), timeout=3))
+        for index in range(130):
+            stream = peers.enter_context(socket.create_connection(("127.0.0.1", port), timeout=5))
             probe_dns_tcp(stream, 1000 + index)
             streams.append(stream)
-        with socket.create_connection(("127.0.0.1", port), timeout=3) as extra:
-            try:
-                probe_dns_tcp(extra, 2000)
-            except ConnectionError:
-                pass
-            else:
-                raise AssertionError("DNS TCP admitted a connection beyond its limit")
-
         for index, (name, source, selected, forbidden) in enumerate((
             ("admission.direct.invalid", "direct", direct, remote),
             ("admission.proxy.invalid", "remote", remote, direct),
@@ -281,23 +273,16 @@ def check_dns_transport_isolation(port, direct, remote):
             response = request(port, name, 1, "udp", 2100 + index, timeout=5)
             verify(response, name, 1, 2100 + index, source, 0)
             if not selected.count(name, 1) or forbidden.count(name, 1):
-                raise AssertionError("DNS UDP lost source isolation under TCP saturation")
+                raise AssertionError("DNS UDP lost source isolation with idle TCP peers")
 
-        # Release one persistent connection. A fresh TCP probe must succeed
-        # once the relay observes EOF and returns the permit.
-        streams.pop().close()
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=2) as stream:
-                    probe_dns_tcp(stream, 2200)
-                break
-            except ConnectionError:
-                if time.monotonic() >= deadline:
-                    raise AssertionError("DNS TCP permit not released after EOF")
-                time.sleep(0.05)
-    return {"tcp_capacity": 64, "udp_direct": "passed", "udp_proxy": "passed",
-            "tcp_overflow": "rejected", "tcp_recovery": "passed"}
+        # Confirm an existing connection and a fresh connection both work.
+        probe_dns_tcp(streams[-1], 2200)
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
+            probe_dns_tcp(stream, 2201)
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
+        probe_dns_tcp(stream, 2202)
+    return {"tcp_connections_exercised": 131, "udp_direct": "passed",
+            "udp_proxy": "passed", "tcp_reuse": "passed", "tcp_recovery": "passed"}
 
 
 def varint(value):
