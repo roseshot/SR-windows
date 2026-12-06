@@ -75,7 +75,7 @@ The exact official Git revision is pinned in Cargo.toml and Cargo.lock. Candidat
 update only the disposable client manifest/lockfile; never modify official
 source. Promote candidates deliberately after testing. Tagged packaging requires
 the full validation workflow, exact client asset sets, matching archive metadata and
-PE/ELF/Mach-O architecture checks. Publish only Silvroute client binaries,
-client packages, licenses and checksums. Users obtain
+PE/ELF/Mach-O architecture checks. Publish only Silvroute client archives (Windows ZIP, Linux/macOS TAR.GZ),
+with licenses and example configuration embedded, plus checksums. Users obtain
 standard Shadowsocks servers independently. No Actions artifacts are stored;
 upload only to an incomplete draft release and never publish automatically.

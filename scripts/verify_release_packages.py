@@ -2,8 +2,10 @@
 """Check staged release payloads without extracting untrusted archive paths."""
 import argparse
 from pathlib import Path, PurePosixPath
+import stat
 import struct
 import tarfile
+import zipfile
 
 MAX_HEADER = 1024 * 1024
 MAX_BINARY = 128 * 1024 * 1024
@@ -64,6 +66,35 @@ def verify_member(stream, size, expected, label):
         require(stream.read(size + 1) == expected, f"Metadata content mismatch: {label}")
 
 
+def verify_zip(path, expected):
+    seen = set()
+    with zipfile.ZipFile(path) as archive:
+        for member in archive.infolist():
+            name = safe_name(member.filename)
+            mode = member.external_attr >> 16
+            require(not member.is_dir() and stat.S_IFMT(mode) in (0, stat.S_IFREG)
+                    and not (member.external_attr & 0x10),
+                    f"Non-regular ZIP member: {name}")
+            require(name == member.filename and name in expected and name not in seen,
+                    f"Unexpected or duplicate ZIP member: {name}")
+            seen.add(name)
+            with archive.open(member) as stream:
+                label = f"{path.name}:{name}"
+                if name in ("LICENSE.txt", "config.example.toml"):
+                    # Windows Git checkouts may convert LF to CRLF.
+                    require(0 < member.file_size <= MAX_METADATA,
+                            f"Invalid metadata size: {label}")
+                    data = stream.read(MAX_METADATA + 1)
+                    require(data.replace(b"\r\n", b"\n") == expected[name].replace(b"\r\n", b"\n"),
+                            f"Metadata content mismatch: {label}")
+                else:
+                    verify_member(stream, member.file_size, expected[name], label)
+                # Consume the bounded binary remainder to verify ZIP CRC.
+                while stream.read(64 * 1024):
+                    pass
+    require(seen == set(expected), f"Missing ZIP members: {set(expected) - seen}")
+
+
 def verify_tar(path, expected):
     seen = set()
     dirs = set()
@@ -96,8 +127,7 @@ CLIENT_ARCHIVES = (
     ("macos-arm64", "macho", 0x0100000c),
 )
 CLIENT_ASSETS = {
-    "silvroute.exe", "LICENSE-Silvroute.txt",
-    "LICENSE-shadowsocks-rust.txt",
+    "silvroute-windows-x64.zip",
     *(f"silvroute-{platform}.tar.gz" for platform, _, _ in CLIENT_ARCHIVES),
 }
 
@@ -108,21 +138,14 @@ def verify(dist, dependency_license, client_license):
     license_bytes = dependency_license.read_bytes()
     require(0 < len(license_bytes) <= MAX_METADATA,
             "Invalid reference metadata")
-    # Windows may check out the client license with CRLF line endings.
-    actual = (dist / "LICENSE-Silvroute.txt").read_bytes()
-    require(actual.replace(b"\r\n", b"\n") == client_license.read_bytes().replace(b"\r\n", b"\n"),
-            "Client license differs from source")
-    require((dist / "LICENSE-shadowsocks-rust.txt").read_bytes() == license_bytes,
-            "Windows dependency license differs from official source")
-    executable = dist / "silvroute.exe"
-    require(64 <= executable.stat().st_size <= MAX_BINARY, "Invalid client executable size")
-    with executable.open("rb") as stream:
-        binary_header(stream, "pe", 0x8664, executable.name)
     client_common = {
         "LICENSE.txt": client_license.read_bytes(),
         "LICENSE-shadowsocks-rust.txt": license_bytes,
         "config.example.toml": (client_license.parent / "config.example.toml").read_bytes(),
     }
+    verify_zip(dist / "silvroute-windows-x64.zip", {
+        **client_common, "silvroute.exe": ("pe", 0x8664),
+    })
     for platform, kind, machine in CLIENT_ARCHIVES:
         verify_tar(dist / f"silvroute-{platform}.tar.gz", {
             **client_common, "silvroute": (kind, machine),

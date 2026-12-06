@@ -1,12 +1,15 @@
 """Synthetic archive regression checks (no compiled binaries required)."""
 import io
 from pathlib import Path
+import stat
 import struct
 import tarfile
 import tempfile
 import unittest
+import warnings
+import zipfile
 
-from verify_release_packages import CLIENT_ARCHIVES, binary_header, verify, verify_tar
+from verify_release_packages import CLIENT_ARCHIVES, binary_header, verify, verify_tar, verify_zip
 
 
 def pe(machine=0x8664):
@@ -57,9 +60,16 @@ class PackageChecks(unittest.TestCase):
             dependency_license.write_bytes(b"dependency license")
             config = b"[client]\n"
             (root / "config.example.toml").write_bytes(config)
-            (dist / "silvroute.exe").write_bytes(pe())
-            (dist / "LICENSE-Silvroute.txt").write_bytes(license_path.read_bytes())
-            (dist / "LICENSE-shadowsocks-rust.txt").write_bytes(dependency_license.read_bytes())
+            windows = dist / "silvroute-windows-x64.zip"
+            windows_members = {
+                "silvroute.exe": pe(),
+                "LICENSE.txt": license_path.read_bytes(),
+                "LICENSE-shadowsocks-rust.txt": dependency_license.read_bytes(),
+                "config.example.toml": config.replace(b"\n", b"\r\n"),
+            }
+            with zipfile.ZipFile(windows, "w") as archive:
+                for name, data in windows_members.items():
+                    archive.writestr(name, data)
             for platform, kind, machine in CLIENT_ARCHIVES:
                 binary = elf(machine) if kind == "elf" else macho(machine)
                 members = {
@@ -80,9 +90,39 @@ class PackageChecks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(dist, dependency_license, license_path)
             extra.unlink()
-            (dist / "LICENSE-shadowsocks-rust.txt").write_bytes(b"altered")
+            with zipfile.ZipFile(windows, "w") as archive:
+                for name, data in windows_members.items():
+                    archive.writestr(name, b"altered" if name == "LICENSE-shadowsocks-rust.txt" else data)
             with self.assertRaises(ValueError):
                 verify(dist, dependency_license, license_path)
+
+    def test_zip_rejects_invalid_members(self):
+        expected = {"silvroute.exe": ("pe", 0x8664), "LICENSE.txt": b"license\n"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "client.zip"
+            for case in ("valid", "wrong_arch", "missing", "duplicate", "traversal", "symlink", "directory"):
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr("silvroute.exe", pe(0x14c) if case == "wrong_arch" else pe())
+                    if case != "missing":
+                        archive.writestr("LICENSE.txt", b"license\r\n")
+                    if case == "duplicate":
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore", UserWarning)
+                            archive.writestr("LICENSE.txt", b"license\n")
+                    elif case == "traversal":
+                        archive.writestr("../outside", b"unexpected")
+                    elif case == "symlink":
+                        info = zipfile.ZipInfo("link")
+                        info.create_system = 3
+                        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                        archive.writestr(info, b"silvroute.exe")
+                    elif case == "directory":
+                        archive.writestr("extra/", b"")
+                if case == "valid":
+                    verify_zip(path, expected)
+                else:
+                    with self.assertRaises(ValueError, msg=case):
+                        verify_zip(path, expected)
 
     def test_tar_executable_mode_and_link(self):
         expected = {"silvroute": ("elf", 62), "LICENSE.txt": b"license"}

@@ -63,9 +63,9 @@ The [Platform Validation workflow](.github/workflows/platform-validation.yml) ch
 
 Version tags matching `v*` trigger the [Release Packaging workflow](.github/workflows/release-packaging.yml). After selected-version client validation succeeds, the workflow creates an explicitly incomplete draft GitHub Release. Each platform builds and uploads only Silvroute client assets directly to that draft; a final job checks the exact asset set, archive contents, PE/ELF/Mach-O architectures and license files before generating checksums and marking the draft complete. It never publishes automatically. The completed draft contains:
 
-- `silvroute.exe` (Windows x64 client).
+- `silvroute-windows-x64.zip` (portable Windows x64 client with licenses and example configuration; extract it to a writable directory before running `silvroute.exe`).
 - `silvroute-linux-x64.tar.gz`, `silvroute-linux-arm64.tar.gz` and `silvroute-macos-arm64.tar.gz` (native desktop clients with licenses and example configuration; Linux packages are native glibc builds, and the macOS package is a portable executable, not a signed/notarized app bundle).
-- `LICENSE-Silvroute.txt`, `LICENSE-shadowsocks-rust.txt`, and `SHA256SUMS.txt`.
+- `SHA256SUMS.txt` (checksums of all four client archives).
 
 GitHub Actions artifact storage is prohibited. Independent jobs enforce the exact official Git revision and committed Cargo.lock; a candidate tag must resolve to the same commit in every candidate job. The draft remains unpublished if packaging or verification fails. No server binaries, server deployment files or separately packaged upstream source archives are published. The exact upstream source is available at the official revision pinned in Cargo.toml and Cargo.lock at the release tag; users obtain servers independently from the upstream project. Review client binaries and all third-party license materials before publishing. The committed application Cargo.lock is enforced, as is the official lockfile for the disposable test peer. Selected validation and packaging use the exact Rust version in upstream/rust-toolchain.txt; candidate validation may use current stable.
 

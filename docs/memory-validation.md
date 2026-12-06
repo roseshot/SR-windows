@@ -331,9 +331,10 @@ benchmark's exact service.rs rustfmt difference is corrected.
 
 The no-artifact draft finalization job additionally validates native PE32+
 x64 and little-endian ELF64 x64/arm64 headers, executable mode on Linux,
-exact archive member sets (no links, traversal or duplicates), byte-identical
-embedded client and upstream licenses and example configuration, the separate Windows dependency
-license, and the exact client-only asset set before creating SHA256SUMS. Server
+exact ZIP/TAR archive member sets (no links, traversal or duplicates), embedded
+client and upstream licenses and example configuration (allowing Windows checkout
+newline conversion for client text files), and the exact client-only asset set
+before creating SHA256SUMS. Server
 binaries, deployment files and standalone upstream archives are rejected. The standalone checker reads archive members
 without extracting paths, and ordinary Windows validation runs synthetic
 positive and negative archive tests. Header validation is not a substitute
