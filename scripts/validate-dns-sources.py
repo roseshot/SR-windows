@@ -397,6 +397,7 @@ class HttpEcho(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "X-Private-Response")
         self.send_header("X-Private-Response", "not-forwardable")
+        self.send_header("X-Fixture-Origin-Port", str(self.client_address[1]))
         self.end_headers()
         self.wfile.write(body)
 
@@ -426,6 +427,7 @@ def forward_http(port, target, name, credentials):
             raise AssertionError("Hop-by-hop response header was forwarded")
         if response.getheader("Via") != "1.1 silvroute":
             raise AssertionError("Missing proxy Via on response")
+        return int(response.getheader("X-Fixture-Origin-Port"))
     finally:
         client.close()
 
@@ -706,9 +708,32 @@ def run(executable, server_executable, output):
                     "authentication": bool(credentials), "status": "passed",
                 })
                 if scenario == "proxy-only":
+                    numeric = "127.0.0.1"
+                    previous = forward_http(ports[1], http_target, numeric, credentials)
+                    # Establish actual connection reuse before changing policy.
+                    # The pool returns a sender asynchronously after the body.
+                    for _ in range(10):
+                        time.sleep(0.05)
+                        current = forward_http(ports[1], http_target, numeric, credentials)
+                        if current == previous:
+                            break
+                        previous = current
+                    else:
+                        raise AssertionError("HTTP origin connection was not reused")
+                    provenance_name = "target-http-pool.proxy.invalid"
+                    response = request(ports[2], provenance_name, 1, "udp", 2300)
+                    got_id, flags, _, answers, _, _ = struct.unpack_from("!6H", response)
+                    if got_id != 2300 or flags & 15 or answers != 1 or not response.endswith(socket.inet_aton(numeric)):
+                        raise AssertionError("Missing numeric Proxy DNS provenance")
+                    if not remote.count(provenance_name, 1) or direct.observations(provenance_name):
+                        raise AssertionError("Unexpected source for HTTP pool provenance")
+                    if forward_http(ports[1], http_target, numeric, credentials) == current:
+                        raise AssertionError("HTTP pool reused a Direct connection for Proxy policy")
                     # Both echo listeners stay up. Stop only the encrypted
                     # server, then use fresh names to avoid cached resolutions.
                     stop_process(server)
+                    expect_forwarding_failure(ports, http_target, numeric, "http-forward", credentials)
+                    stopped.append({"protocol": "http-forward", "name": numeric})
                     for protocol in ("socks-tcp", "http-connect", "socks-udp", "http-forward"):
                         direct_name = f"target-stopped-{protocol}.direct.example.com"
                         proxy_name = f"target-stopped-{protocol}.proxy.example.com"

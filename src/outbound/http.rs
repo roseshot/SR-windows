@@ -1,5 +1,6 @@
 //! Native HTTP connection pool. Hyper handles framing; upstream handles TLS.
 use super::{Outbound, Tunnel};
+use crate::routing_engine::RoutePlan;
 use hyper::{
     Request, Response, Uri, Version,
     body::Incoming,
@@ -55,9 +56,27 @@ impl Sender {
     }
 }
 
+// A pooled transport is valid only for the current egress and target plan.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PoolKey {
+    original: Address,
+    direct: bool,
+    targets: Vec<Address>,
+}
+
+impl PoolKey {
+    fn new(original: Address, plan: &RoutePlan) -> Self {
+        Self {
+            original,
+            direct: plan.decision.is_direct(),
+            targets: plan.targets.clone(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Client {
-    pool: Arc<Mutex<LruCache<Address, Sender>>>,
+    pool: Arc<Mutex<LruCache<PoolKey, Sender>>>,
 }
 impl Client {
     pub(crate) fn new() -> Self {
@@ -68,12 +87,19 @@ impl Client {
             ))),
         }
     }
-    async fn connect(outbound: &Outbound, target: Address, https: bool) -> io::Result<Sender> {
+    async fn connect(
+        outbound: &Outbound,
+        target: Address,
+        plan: RoutePlan,
+        https: bool,
+    ) -> io::Result<Sender> {
         let host = match &target {
             Address::DomainNameAddress(host, _) => host.clone(),
             Address::SocketAddress(addr) => addr.ip().to_string(),
         };
-        let transport = Tunnel::connect(outbound, target).await?.into_stream();
+        let transport = Tunnel::connect_plan(outbound, target, plan)
+            .await?
+            .into_stream();
         let stream = if https {
             ProxyHttpStream::connect_https(transport, &host).await?
         } else {
@@ -110,12 +136,9 @@ impl Client {
         let https = request.uri().scheme_str() == Some("https");
         let uri = request.uri().clone();
         let version = request.version();
-        let cached = self
-            .pool
-            .lock()
-            .await
-            .remove(&target)
-            .filter(Sender::is_ready);
+        let plan = Tunnel::plan(outbound, &target).await?;
+        let key = PoolKey::new(target.clone(), &plan);
+        let cached = self.pool.lock().await.remove(&key).filter(Sender::is_ready);
         let (mut sender, response) = if let Some(mut sender) = cached {
             match sender.send(request).await {
                 Ok(response) => (sender, response),
@@ -126,7 +149,7 @@ impl Client {
                     })?;
                     *request.uri_mut() = uri;
                     *request.version_mut() = version;
-                    let mut sender = Self::connect(outbound, target.clone(), https).await?;
+                    let mut sender = Self::connect(outbound, target, plan, https).await?;
                     let response = sender
                         .send(request)
                         .await
@@ -135,7 +158,7 @@ impl Client {
                 }
             }
         } else {
-            let mut sender = Self::connect(outbound, target.clone(), https).await?;
+            let mut sender = Self::connect(outbound, target, plan, https).await?;
             let response = sender
                 .send(request)
                 .await
@@ -145,9 +168,38 @@ impl Client {
         let pool = self.pool.clone();
         drop(tokio::spawn(async move {
             if sender.ready().await.is_ok() {
-                pool.lock().await.insert(target, sender);
+                pool.lock().await.insert(key, sender);
             }
         }));
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::route_policy::{DecisionReason, RouteDecision};
+
+    #[test]
+    fn pool_identity_tracks_egress_and_resolved_destination() {
+        let name = Address::DomainNameAddress("origin.invalid".into(), 80);
+        let first = Address::SocketAddress("1.2.3.4:80".parse().unwrap());
+        let second = Address::SocketAddress("1.2.3.5:80".parse().unwrap());
+        let mut plan = RoutePlan {
+            decision: RouteDecision::from_proxy(false, DecisionReason::ExplicitRule),
+            targets: vec![first.clone()],
+            epoch: 0,
+        };
+        let original = PoolKey::new(name.clone(), &plan);
+        assert_eq!(original, PoolKey::new(name.clone(), &plan));
+        plan.decision = RouteDecision::from_proxy(true, DecisionReason::Cname);
+        assert_ne!(original, PoolKey::new(name.clone(), &plan));
+        plan.decision = RouteDecision::from_proxy(false, DecisionReason::ExplicitRule);
+        plan.targets = vec![second];
+        assert_ne!(original, PoolKey::new(name.clone(), &plan));
+        plan.targets = vec![first];
+        assert_eq!(original, PoolKey::new(name.clone(), &plan));
+        let other = Address::DomainNameAddress("other.invalid".into(), 80);
+        assert_ne!(original, PoolKey::new(other, &plan));
     }
 }

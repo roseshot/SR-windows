@@ -3,6 +3,7 @@ use super::Outbound;
 use crate::{
     observe::ObservedStream,
     route_policy::{AdaptiveRouter, DecisionReason},
+    routing_engine::RoutePlan,
 };
 use shadowsocks::{
     crypto::CipherKind,
@@ -27,13 +28,25 @@ pub(crate) struct Tunnel {
 
 impl Tunnel {
     pub(crate) async fn connect(outbound: &Outbound, original: Address) -> io::Result<Self> {
+        let plan = Self::plan(outbound, &original).await?;
+        Self::connect_plan(outbound, original, plan).await
+    }
+
+    pub(crate) async fn plan(outbound: &Outbound, original: &Address) -> io::Result<RoutePlan> {
+        outbound
+            .engine
+            .plan(original, true, outbound.context.connect_opts_ref())
+            .await
+            .map_err(|failure| io::Error::other(format!("Direct DNS: {failure:?}")))
+    }
+
+    pub(crate) async fn connect_plan(
+        outbound: &Outbound,
+        original: Address,
+        plan: RoutePlan,
+    ) -> io::Result<Self> {
         let observer = outbound.engine.tunnel_observer(&original);
         let opts = outbound.context.connect_opts_ref();
-        let plan = outbound
-            .engine
-            .plan(&original, true, opts)
-            .await
-            .map_err(|failure| io::Error::other(format!("Direct DNS: {failure:?}")))?;
         let (stream, method) = if plan.decision.is_direct() {
             let started = Instant::now();
             let result = if matches!(&original, Address::DomainNameAddress(..)) {

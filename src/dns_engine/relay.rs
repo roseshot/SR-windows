@@ -239,9 +239,7 @@ mod tests {
     #[tokio::test]
     async fn dns_tcp_response_preserves_wire_framing() {
         let (mut reader, mut writer) = tokio::io::duplex(32);
-        write_tcp_response(&mut writer, b"answer")
-            .await
-            .unwrap();
+        write_tcp_response(&mut writer, b"answer").await.unwrap();
         assert_eq!(reader.read_u16().await.unwrap(), 6);
         let mut bytes = [0; 6];
         reader.read_exact(&mut bytes).await.unwrap();

@@ -30,7 +30,9 @@ intermediate commits, pull requests or development branches.
 - Native passive TLS ClientHello, first HTTP Host and QUIC Initial observation.
   Adaptive feedback uses generation and epoch checks. No packet rewriting,
   TLS termination, application decryption, payload retention or telemetry.
-- Native Hyper HTTP connection pools with official TLS transport.
+- Native Hyper HTTP connection pools with official TLS transport. Select a route
+  before each request; reuse only a matching egress and target plan, and retry
+  unsent requests with the original plan.
 
 ## Invariants
 
