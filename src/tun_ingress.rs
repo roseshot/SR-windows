@@ -4,15 +4,72 @@
 use crate::{dns_engine::relay::Relay, inbound::ListenerRun, outbound::Outbound};
 use serde::{Deserialize, Serialize};
 use shadowsocks_service::config::Config;
-use std::{io, net::Ipv4Addr, sync::Arc};
+use std::{
+    io,
+    net::{Ipv4Addr, Ipv6Addr},
+    sync::Arc,
+};
 
-// Project-owned IPv6 ULA pair shared by automatic capture and ICMP.
+// The immutable address plan belongs to exactly one TUN generation.
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-pub(crate) const IPV6_LOCAL: std::net::Ipv6Addr =
-    std::net::Ipv6Addr::new(0xfd7a, 0x51b2, 0x8c93, 0, 0, 0, 0, 1);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AddressPlan {
+    pub(crate) local4: Ipv4Addr,
+    pub(crate) peer4: Option<Ipv4Addr>,
+    pub(crate) v6: Option<(Ipv6Addr, Ipv6Addr)>,
+}
+
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-pub(crate) const IPV6_PEER: std::net::Ipv6Addr =
-    std::net::Ipv6Addr::new(0xfd7a, 0x51b2, 0x8c93, 0, 0, 0, 0, 2);
+impl AddressPlan {
+    fn candidate(ipv6: bool, seed4: u32, seed6: u64) -> Self {
+        let network = 0xc612_0000 | (seed4 & 0x0001_fffc);
+        let v6 = ipv6.then(|| {
+            // Locally assigned ULA: random 40-bit global ID, subnet zero.
+            let network = (0xfdu128 << 120) | (u128::from(seed6 & 0xff_ffff_ffff) << 80);
+            (Ipv6Addr::from(network | 1), Ipv6Addr::from(network | 2))
+        });
+        Self {
+            local4: Ipv4Addr::from(network | 1),
+            peer4: Some(Ipv4Addr::from(network | 2)),
+            v6,
+        }
+    }
+
+    pub(crate) fn allocate(
+        ipv6: bool,
+        mut available: impl FnMut(Self) -> io::Result<bool>,
+    ) -> io::Result<Self> {
+        for _ in 0..8 {
+            let plan = Self::candidate(ipv6, rand::random(), rand::random());
+            if available(plan)? {
+                return Ok(plan);
+            }
+        }
+        Err(io::Error::other("No conflict-free virtual address pair found"))
+    }
+
+    pub(crate) fn dns_peer(self) -> Ipv4Addr {
+        self.peer4.expect("automatic address plan has a peer")
+    }
+
+    fn manual(settings: &Settings) -> Self {
+        let local4 = settings.address.expect("validated manual IPv4 address");
+        let host = u32::from(local4) & 3;
+        let peer4 = (settings.prefix == 30 && matches!(host, 1 | 2))
+            .then(|| Ipv4Addr::from(u32::from(local4) ^ 3));
+        let v6 = settings
+            .ipv6_address
+            .filter(|_| settings.ipv6)
+            .map(|local| (local, Ipv6Addr::from(u128::from(local) ^ 3)));
+        Self { local4, peer4, v6 }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(ipv6: bool) -> Self {
+        Self::candidate(ipv6, 0x1234, 0x12_3456_7890)
+    }
+}
+
 // Route lookups only: no traffic is sent to these addresses. The second
 // lookup exercises the upper half of the IPv6 address space.
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -26,7 +83,10 @@ pub(crate) const IPV6_PROBES: [std::net::Ipv6Addr; 2] = [
 pub struct Settings {
     pub enabled: bool,
     pub name: String,
-    pub address: Ipv4Addr,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<Ipv4Addr>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ipv6_address: Option<Ipv6Addr>,
     pub prefix: u8,
     pub mtu: u16,
     pub outbound_interface: String,
@@ -39,7 +99,8 @@ impl Default for Settings {
         Self {
             enabled: false,
             name: String::new(),
-            address: Ipv4Addr::new(198, 18, 0, 1),
+            address: None,
+            ipv6_address: None,
             prefix: 30,
             mtu: 1500,
             outbound_interface: String::new(),
@@ -76,12 +137,13 @@ impl Settings {
         }
         if self.automatic
             && (!self.name.is_empty()
-                || self.address != Ipv4Addr::new(198, 18, 0, 1)
+                || self.address.is_some()
+                || self.ipv6_address.is_some()
                 || self.prefix != 30
                 || self.mtu < 576)
         {
             return Err(
-                "Automatic TUN requires an unnamed 198.18.0.1/30 interface and MTU >= 576.".into(),
+                "Automatic TUN requires an unnamed interface, no explicit addresses, /30 and MTU >= 576.".into(),
             );
         }
         if self.ipv6 && self.mtu < 1280 {
@@ -94,14 +156,27 @@ impl Settings {
         {
             return Err("Specify a physical outbound interface distinct from TUN.".into());
         }
-        if self.name.contains('\0')
-            || self.address.is_unspecified()
-            || self.address.is_loopback()
-            || self.address.is_multicast()
-            || self.address.is_broadcast()
-            || !(1..=32).contains(&self.prefix)
-            || self.mtu < 68
-        {
+        if !self.automatic {
+            let address = self
+                .address
+                .ok_or("Manual TUN requires an explicit IPv4 address.")?;
+            if address.is_unspecified()
+                || address.is_loopback()
+                || address.is_multicast()
+                || address.is_broadcast()
+            {
+                return Err("Invalid manual IPv4 TUN address.".into());
+            }
+            if self.ipv6
+                && !self.ipv6_address.is_some_and(|address| {
+                    address.octets()[0] == 0xfd
+                        && matches!(u128::from(address) & u128::from(u64::MAX), 1 | 2)
+                })
+            {
+                return Err("Manual IPv6 requires an explicit ULA /64 host ::1 or ::2.".into());
+            }
+        }
+        if self.name.contains('\0') || !(1..=32).contains(&self.prefix) || self.mtu < 68 {
             return Err("Invalid IPv4 TUN interface configuration.".into());
         }
         Ok(())
@@ -169,7 +244,7 @@ mod plane {
     use shadowsocks_service::local::net::{UdpAssociationManager, UdpInboundWrite};
     use std::{
         ffi::CString,
-        net::{Ipv6Addr, SocketAddr},
+        net::SocketAddr,
         sync::OnceLock,
     };
     use tokio::{sync::Mutex, task::JoinSet, time};
@@ -199,9 +274,20 @@ mod plane {
     ) -> io::Result<Ingress> {
         settings.validate(false).map_err(io::Error::other)?;
         let egress = interface_index(settings.outbound_interface.trim())?;
+        let addresses = if settings.automatic {
+            #[cfg(target_os = "linux")]
+            let available = crate::tun_system::addresses_available;
+            #[cfg(target_os = "macos")]
+            let available = crate::tun_macos::addresses_available;
+            #[cfg(windows)]
+            let available = crate::tun_windows::addresses_available;
+            AddressPlan::allocate(settings.ipv6, available)?
+        } else {
+            AddressPlan::manual(settings)
+        };
         let mut config = tun::Configuration::default();
         config
-            .address(std::net::IpAddr::V4(settings.address))
+            .address(std::net::IpAddr::V4(addresses.local4))
             .netmask(std::net::IpAddr::V4(settings.netmask()))
             .mtu(settings.mtu)
             .layer(tun::Layer::L3)
@@ -217,14 +303,14 @@ mod plane {
         #[cfg(windows)]
         if settings.automatic {
             crate::tun_windows::check_egress(egress)?;
-            crate::tun_windows::configure_device(&mut config)?;
+            crate::tun_windows::configure_device(&mut config, addresses)?;
         } else if !settings.device_name().is_empty() {
             config.tun_name(settings.device_name());
         }
         #[cfg(target_os = "macos")]
         if settings.automatic {
             crate::tun_macos::check_egress(settings.outbound_interface.trim())?;
-            config.destination(std::net::IpAddr::V4(Ipv4Addr::new(198, 18, 0, 2)));
+            config.destination(std::net::IpAddr::V4(addresses.dns_peer()));
         } else if !settings.device_name().is_empty() {
             config.tun_name(settings.device_name());
         }
@@ -280,7 +366,7 @@ mod plane {
                 &name,
                 index,
                 settings.outbound_interface.trim(),
-                settings.ipv6,
+                addresses,
             )?;
         }
         #[cfg(windows)]
@@ -290,7 +376,7 @@ mod plane {
                 luid.expect("Windows TUN LUID"),
                 index,
                 egress,
-                settings.ipv6,
+                addresses,
             )?)
         } else {
             None
@@ -301,17 +387,16 @@ mod plane {
             Some(crate::tun_macos::acquire(
                 &name,
                 settings.outbound_interface.trim(),
-                settings.ipv6,
+                addresses,
             )?)
         } else {
             None
         };
         let ipv6 = settings.ipv6;
-        let echo = super::icmp::LocalEcho::new(settings, mtu);
+        let echo = super::icmp::LocalEcho::new(addresses, mtu);
         let icmp = (
             outbound.clone(),
             settings.outbound_interface.trim().to_owned(),
-            settings.address,
         );
         let device = device.into_framed();
         let run: ListenerRun = Box::pin(async move {
@@ -395,7 +480,7 @@ mod plane {
         stack: S,
         ipv6: bool,
         echo: super::icmp::LocalEcho,
-        icmp: (Arc<Outbound>, String, Ipv4Addr),
+        icmp: (Arc<Outbound>, String),
         mtu: u16,
     ) -> io::Result<()>
     where
@@ -434,7 +519,7 @@ mod plane {
                         stack_tx.send(packet).await?;
                         continue;
                     }
-                    if let Some(request) = super::icmp::direct::Request::parse(&packet, echo, icmp.2) {
+                    if let Some(request) = super::icmp::direct::Request::parse(&packet, echo) {
                         // ICMP overload must not stall TCP/UDP ingress.
                         let _ = icmp_tx.try_send(request);
                     }
@@ -1113,6 +1198,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn generated_pairs_have_valid_subnets_and_retry_conflicts() {
+        let first = AddressPlan::candidate(true, 0, 1);
+        let last = AddressPlan::candidate(true, u32::MAX, u64::MAX);
+        assert_eq!(first.local4, Ipv4Addr::new(198, 18, 0, 1));
+        assert_eq!(last.local4, Ipv4Addr::new(198, 19, 255, 253));
+        assert_eq!(last.dns_peer(), Ipv4Addr::new(198, 19, 255, 254));
+        assert_eq!(first.v6.unwrap().0.octets()[0], 0xfd);
+        assert_ne!(first.v6, last.v6);
+        let mut attempts = 0;
+        let plan = AddressPlan::allocate(true, |_| {
+            attempts += 1;
+            Ok(attempts == 3)
+        })
+        .unwrap();
+        assert_eq!(attempts, 3);
+        assert!(plan.v6.is_some());
+        assert!(AddressPlan::allocate(false, |_| Ok(false)).is_err());
+        assert!(
+            AddressPlan::allocate(false, |_| Ok(true))
+                .unwrap()
+                .v6
+                .is_none()
+        );
+    }
+
+    #[test]
     fn tun_is_opt_in_and_does_not_rewrite_disabled_egress() {
         let settings = Settings::default();
         assert!(!settings.enabled);
@@ -1138,6 +1249,9 @@ mod tests {
         settings.name = "existing".into();
         assert!(settings.validate(false).is_err());
         settings.name.clear();
+        settings.address = Some(Ipv4Addr::new(198, 19, 1, 1));
+        assert!(settings.validate(false).is_err());
+        settings.address = None;
         settings.prefix = 31;
         assert!(settings.validate(false).is_err());
     }
@@ -1149,6 +1263,7 @@ mod tests {
             ipv6: true,
             outbound_interface: "physical-test".into(),
             mtu: 1279,
+            automatic: true,
             ..Settings::default()
         };
         assert!(settings.validate(false).is_err());
@@ -1167,6 +1282,7 @@ mod tests {
         settings.automatic = false;
         assert!(settings.validate(false).is_err());
         settings.outbound_interface = "physical-test".into();
+        settings.address = Some(Ipv4Addr::new(198, 19, 1, 1));
         assert_eq!(
             settings.resolve_egress().unwrap().outbound_interface,
             "physical-test"
@@ -1184,6 +1300,7 @@ mod tests {
         settings.outbound_interface = settings.name.clone();
         assert!(settings.validate(false).is_err());
         settings.outbound_interface = "physical-test".into();
+        settings.address = Some(Ipv4Addr::new(198, 19, 1, 1));
         assert!(settings.validate(true).is_err());
         settings.validate(false).unwrap();
         let mut config = Config::new(shadowsocks_service::config::ConfigType::Local);

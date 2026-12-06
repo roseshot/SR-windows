@@ -315,7 +315,7 @@ does not select an arbitrary upstream resolver. The loopback listener toggle
 only controls binding of its local TCP/UDP port. Other DNS transports (such
 as DoH or DoT) remain ordinary routed traffic.
 
-The synthetic IPv4 DNS peer remains the single configured resolver for both
+The generation's synthetic IPv4 DNS peer is the single configured resolver for both
 A and AAAA queries. No separate IPv6 DNS configuration is required.
 Windows owns IPv6 addresses through IP Helper and waits for preferred DAD
 state; macOS owns the utun IPv6 address and temporary service state.
@@ -325,11 +325,21 @@ not a kill switch. For the existing elevated Windows/macOS lease fixtures,
 set SILVROUTE_TEST_IPV6=1 on a disposable VM with native IPv6 egress.
 
 Opt in to `[tun].ipv6 = true` to accept native IPv6 TCP/UDP packets with
-MTU at least 1280. In automatic mode the generation assigns
-fd7a:51b2:8c93::1/64 and installs add-only ::/1 and 8000::/1 capture routes.
+MTU at least 1280. Automatic mode generates a fresh random /30 from
+198.18.0.0/15 and, with IPv6 enabled, a random locally assigned ULA /64
+(40-bit global ID). The two usable IPv4 hosts and IPv6 ::1/::2 are the
+client and peer. The address plan is generation-owned, never persisted,
+and shared by the interface, DNS, ICMP and route lease. Before creating
+an interface, existing non-default routes to candidate endpoints cause a
+bounded retry (up to eight candidates); route lookup errors fail connection.
+This is endpoint conflict detection, not an exhaustive overlapping-subnet
+or concurrent-route-change guarantee. IPv6 installs add-only ::/1 and
+8000::/1 capture routes.
 The selected physical interface must support both IPv4 and IPv6 bound route
 lookups; otherwise connection fails without falling back to IPv4-only mode.
-Manual mode requires operator-owned addresses and routes. IPv6 UDP uses the same pinned
+Manual mode requires an explicit IPv4 address and, when IPv6 is enabled,
+an explicit ULA /64 host ::1 or ::2 in ipv6_address, with operator-owned
+IPv6 interface addresses and routes. IPv6 UDP uses the same pinned
 routing policy and preserves native IPv6 endpoints; mapped IPv4 replies are
 accepted only for IPv4 pins. DNS reply limits account for the actual IP
 header (20 bytes for IPv4, 40 for IPv6) and UDP header. Oversized UDP replies
@@ -344,19 +354,19 @@ connection rather than silently choosing another interface. Set an explicit
 physical interface override when needed (required in manual mode).
 Administrator/root privileges are required. Windows requires
 an official signed x64 `wintun.dll` installed beside the executable; it is not
-bundled. Linux uses /dev/net/tun; macOS uses an utun device. The default
-interface address is 198.18.0.1/30. Manual mode leaves system routes and
+bundled. Linux uses /dev/net/tun; macOS uses an utun device. Automatic
+interface addresses are generated on every connection. Manual mode leaves system routes and
 DNS settings operator-owned. Route selected IPv4 destinations into the interface
 using the OS route manager and remove those routes before stopping or switching.
 
 On Linux, the default `[tun].automatic = true` enables automatic IPv4 capture and
 systemd-resolved per-link DNS. Requires root, iproute2, coreutils timeout and a
 running systemd-resolved instance used by the system resolver. Leave name empty,
-address 198.18.0.1, prefix 30 and MTU at least 576. The kernel allocates a fresh
+omit address and ipv6_address, retain prefix 30 and MTU at least 576. The kernel allocates a fresh
 nonpersistent silvroute interface. Two /1 routes capture ordinary IPv4 traffic
 without replacing the physical default; existing more-specific routes take
 precedence. The client verifies physical-interface-bound route lookups before
-and after installation, and configures the new link's DNS server as 198.18.0.2
+and after installation, and configures the new link's DNS server as the generated IPv4 peer
 with the route-only root domain. No resolv.conf edit or other link mutation.
 Failure, stop, reconnect and process exit close the device, removing its
 routes and per-link resolver settings. A node switch rebuilds the interface;
@@ -388,10 +398,9 @@ No automatic fallback to manual mode.
 
 Local ICMP Echo uses the native smoltcp 0.14 IP/ICMP wire representations,
 including IPv4 header and ICMP checksums and IPv6 pseudo-header checksums.
-With the default IPv4 address/prefix, the synthetic peer 198.18.0.2 answers
-Echo Requests from 198.18.0.1. With IPv6 ingress enabled and the assigned
-fd7a:51b2:8c93::1/64, the local virtual peer
-fd7a:51b2:8c93::2 answers IPv6 Echo Requests. These replies indicate only
+The generation's synthetic IPv4 peer answers Echo Requests from its
+assigned client address. With IPv6 ingress enabled, the generated IPv6
+peer answers Echo Requests from the assigned IPv6 client address. These replies indicate only
 local tunnel ingress health, not remote reachability.
 
 Direct ICMP Echo uses kernel ICMP datagram sockets on Linux and raw ICMP

@@ -4,13 +4,12 @@
 //! interface, its routes and systemd-resolved's per-link DNS configuration.
 //! Never replace existing routes, edit resolv.conf, or modify another link.
 
-use crate::tun_ingress::{IPV6_LOCAL, IPV6_PEER, IPV6_PROBES};
+use crate::tun_ingress::{AddressPlan, IPV6_PROBES};
 use std::{io, path::Path, process::Command};
 
 const CAPTURE: [&str; 2] = ["0.0.0.0/1", "128.0.0.0/1"];
 const PROBES: [&str; 2] = ["1.1.1.1", "208.67.222.222"];
 pub(crate) const NAME_TEMPLATE: &str = "silvroute%d";
-const DNS_PEER: &str = "198.18.0.2";
 
 fn command(program: &str, args: &[&str]) -> io::Result<String> {
     // Absolute paths, no shell, inherited PATH is not used for privileged tools.
@@ -40,7 +39,11 @@ fn ip(args: &[&str]) -> io::Result<String> {
 }
 
 fn route_device(destination: &str, bound: Option<&str>) -> io::Result<String> {
-    let family = if destination.contains(':') { "-6" } else { "-4" };
+    let family = if destination.contains(':') {
+        "-6"
+    } else {
+        "-4"
+    };
     let mut args = vec!["-j", family, "route", "get", destination];
     if let Some(name) = bound {
         args.extend(["oif", name]);
@@ -53,6 +56,27 @@ fn route_device(destination: &str, bound: Option<&str>) -> io::Result<String> {
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| io::Error::other("IP route lookup did not return an interface"))
+}
+
+pub(crate) fn addresses_available(plan: AddressPlan) -> io::Result<bool> {
+    let mut addresses = vec![plan.local4.to_string(), plan.dns_peer().to_string()];
+    if let Some((local, peer)) = plan.v6 {
+        addresses.extend([local.to_string(), peer.to_string()]);
+    }
+    for address in addresses {
+        let family = if address.contains(':') { "-6" } else { "-4" };
+        let output = ip(&["-j", family, "route", "get", "fibmatch", &address])?;
+        let routes: serde_json::Value = serde_json::from_str(&output).map_err(io::Error::other)?;
+        // Do not reuse an address that already has a non-default route.
+        let destination = routes
+            .get(0)
+            .and_then(|route| route.get("dst"))
+            .and_then(serde_json::Value::as_str);
+        if !matches!(destination, Some("default" | "0.0.0.0/0" | "::/0")) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn discover_egress() -> io::Result<String> {
@@ -94,11 +118,15 @@ fn install_routes(name: &str, physical: &str) -> io::Result<()> {
     check_egress(physical)
 }
 
-fn configure_dns(index: u32, mut run: impl FnMut(&[&str]) -> io::Result<()>) -> io::Result<()> {
+fn configure_dns(
+    index: u32,
+    plan: AddressPlan,
+    mut run: impl FnMut(&[&str]) -> io::Result<()>,
+) -> io::Result<()> {
     let index = index.to_string();
     // The synthetic DNS peer is on-link, not the interface's local address.
     // Requests to it enter the existing transparent TCP/UDP port 53 handler.
-    run(&["dns", &index, DNS_PEER])?;
+    run(&["dns", &index, &plan.dns_peer().to_string()])?;
     run(&["domain", &index, "~."])?;
     run(&["default-route", &index, "yes"])?;
     Ok(())
@@ -115,15 +143,16 @@ fn check_ipv6_egress(physical: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn install_ipv6(name: &str, physical: &str) -> io::Result<()> {
+fn install_ipv6(name: &str, physical: &str, plan: AddressPlan) -> io::Result<()> {
+    let (local, peer) = plan.v6.expect("enabled IPv6 address plan");
     check_ipv6_egress(physical)?;
     // A fresh point-to-point link owns the address and its connected route.
-    let address = format!("{IPV6_LOCAL}/64");
+    let address = format!("{local}/64");
     ip(&["-6", "addr", "add", &address, "dev", name, "nodad"])?;
     for prefix in ["::/1", "8000::/1"] {
         ip(&["-6", "route", "add", prefix, "dev", name])?;
     }
-    for address in IPV6_PROBES.into_iter().chain([IPV6_PEER]) {
+    for address in IPV6_PROBES.into_iter().chain([peer]) {
         if route_device(&address.to_string(), None)? != name {
             return Err(io::Error::other(
                 "Automatic IPv6 capture route is not active",
@@ -133,15 +162,20 @@ fn install_ipv6(name: &str, physical: &str) -> io::Result<()> {
     check_ipv6_egress(physical)
 }
 
-pub(crate) fn acquire(name: &str, index: u32, physical: &str, ipv6: bool) -> io::Result<()> {
-    if ipv6 {
-        install_ipv6(name, physical)?;
+pub(crate) fn acquire(
+    name: &str,
+    index: u32,
+    physical: &str,
+    plan: AddressPlan,
+) -> io::Result<()> {
+    if plan.v6.is_some() {
+        install_ipv6(name, physical, plan)?;
     }
     install_routes(name, physical)?;
-    if route_device(DNS_PEER, Some(name))? != name {
+    if route_device(&plan.dns_peer().to_string(), Some(name))? != name {
         return Err(io::Error::other("Synthetic TUN DNS peer is not reachable"));
     }
-    configure_dns(index, |args| {
+    configure_dns(index, plan, |args| {
         command("/usr/bin/resolvectl", args).map(|_| ())
     })
 }
@@ -154,7 +188,7 @@ mod tests {
     #[test]
     fn dns_configuration_is_per_link_and_stops_after_failure() {
         let mut calls = Vec::new();
-        let result = configure_dns(42, |args| {
+        let result = configure_dns(42, AddressPlan::fixture(false), |args| {
             calls.push(args.join(" "));
             if args[0] == "domain" {
                 Err(io::Error::other("fixture failure"))
@@ -163,24 +197,24 @@ mod tests {
             }
         });
         assert!(result.is_err());
-        assert_eq!(calls, ["dns 42 198.18.0.2", "domain 42 ~."]);
+        assert_eq!(calls, ["dns 42 198.18.18.54", "domain 42 ~."]);
         calls.clear();
-        configure_dns(42, |args| {
+        configure_dns(42, AddressPlan::fixture(false), |args| {
             calls.push(args.join(" "));
             Ok(())
         })
         .unwrap();
         assert_eq!(
             calls,
-            ["dns 42 198.18.0.2", "domain 42 ~.", "default-route 42 yes"]
+            ["dns 42 198.18.18.54", "domain 42 ~.", "default-route 42 yes"]
         );
     }
 
-    fn fixture_device() -> tun::Device {
+    fn fixture_device(plan: AddressPlan) -> tun::Device {
         let mut config = tun::Configuration::default();
         config
             .tun_name(NAME_TEMPLATE)
-            .address("198.18.0.1".parse::<std::net::IpAddr>().unwrap())
+            .address(std::net::IpAddr::V4(plan.local4))
             .netmask("255.255.255.252".parse::<std::net::IpAddr>().unwrap())
             .layer(tun::Layer::L3)
             .up();
@@ -190,6 +224,7 @@ mod tests {
     #[test]
     #[ignore = "requires root in a disposable network namespace"]
     fn privileged_dual_stack_capture_lease() {
+        let plan = AddressPlan::fixture(true);
         assert_ne!(
             std::fs::read_link("/proc/self/ns/net").unwrap(),
             std::fs::read_link("/proc/1/ns/net").unwrap()
@@ -210,10 +245,12 @@ mod tests {
         .unwrap();
         ip(&["-6", "route", "add", "default", "dev", "fixture0"]).unwrap();
 
+        assert!(addresses_available(plan).unwrap());
         for _ in 0..2 {
-            let device = fixture_device();
+            let device = fixture_device(plan);
+            assert!(!addresses_available(plan).unwrap());
             let name = device.tun_name().unwrap();
-            install_ipv6(&name, "fixture0").unwrap();
+            install_ipv6(&name, "fixture0", plan).unwrap();
             install_routes(&name, "fixture0").unwrap();
             for destination in IPV6_PROBES {
                 let destination = destination.to_string();
@@ -223,7 +260,7 @@ mod tests {
                     "fixture0"
                 );
             }
-            assert_eq!(route_device(&IPV6_PEER.to_string(), None).unwrap(), name);
+            assert_eq!(route_device(&plan.v6.unwrap().1.to_string(), None).unwrap(), name);
             drop(device);
             for destination in IPV6_PROBES {
                 assert_eq!(
@@ -235,9 +272,9 @@ mod tests {
 
         // A conflicting upper-half route must survive failed acquisition.
         ip(&["-6", "route", "add", "8000::/1", "dev", "fixture0"]).unwrap();
-        let device = fixture_device();
+        let device = fixture_device(plan);
         let name = device.tun_name().unwrap();
-        assert!(install_ipv6(&name, "fixture0").is_err());
+        assert!(install_ipv6(&name, "fixture0", plan).is_err());
         drop(device);
         let routes = ip(&["-6", "route", "show", "table", "main"]).unwrap();
         assert!(routes.contains("8000::/1 dev fixture0"));
@@ -248,6 +285,7 @@ mod tests {
     #[test]
     #[ignore = "requires root in a disposable network namespace"]
     fn privileged_ipv4_capture_lease() {
+        let plan = AddressPlan::fixture(false);
         assert_ne!(
             std::fs::read_link("/proc/self/ns/net").unwrap(),
             std::fs::read_link("/proc/1/ns/net").unwrap(),
@@ -261,7 +299,7 @@ mod tests {
         assert_eq!(discover_egress().unwrap(), "fixture0");
 
         for _ in 0..2 {
-            let device = fixture_device();
+            let device = fixture_device(plan);
             let name = device.tun_name().unwrap();
             install_routes(&name, "fixture0").unwrap();
             assert!(discover_egress().is_err());
@@ -272,7 +310,7 @@ mod tests {
                     "fixture0"
                 );
             }
-            assert_eq!(route_device(DNS_PEER, None).unwrap(), name);
+            assert_eq!(route_device(&plan.dns_peer().to_string(), None).unwrap(), name);
             drop(device);
             for destination in PROBES {
                 assert_eq!(route_device(destination, None).unwrap(), "fixture0");
@@ -282,7 +320,7 @@ mod tests {
         // A conflict on the second half must preserve the existing route
         // and the original default, even after the first half was installed.
         ip(&["-4", "route", "add", CAPTURE[1], "dev", "fixture0"]).unwrap();
-        let device = fixture_device();
+        let device = fixture_device(plan);
         let name = device.tun_name().unwrap();
         assert!(install_routes(&name, "fixture0").is_err());
         drop(device);

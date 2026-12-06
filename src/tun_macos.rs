@@ -1,7 +1,7 @@
 //! macOS dual-stack capture using a fresh utun and a temporary Dynamic Store session.
 //! Do not replace physical routes or persist System Configuration preferences.
 
-use crate::tun_ingress::{IPV6_LOCAL, IPV6_PEER, IPV6_PROBES};
+use crate::tun_ingress::{AddressPlan, IPV6_PROBES};
 use std::{
     ffi::{CString, c_char, c_void},
     io,
@@ -12,7 +12,6 @@ use std::{
 
 const CAPTURE: [&str; 2] = ["0.0.0.0/1", "128.0.0.0/1"];
 const PROBES: [&str; 2] = ["1.1.1.1", "208.67.222.222"];
-const DNS_PEER: &str = "198.18.0.2";
 
 type CfRef = *const c_void;
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -137,7 +136,11 @@ fn route_interface(output: &str) -> io::Result<&str> {
 }
 
 fn lookup(address: &str, scope: Option<&str>) -> io::Result<String> {
-    let family = if address.contains(':') { "-inet6" } else { "-inet" };
+    let family = if address.contains(':') {
+        "-inet6"
+    } else {
+        "-inet"
+    };
     let mut args = vec!["-n", "get", family];
     if let Some(name) = scope {
         args.extend(["-ifscope", name]);
@@ -145,6 +148,28 @@ fn lookup(address: &str, scope: Option<&str>) -> io::Result<String> {
     args.push(address);
     let output = command("/sbin/route", &args)?;
     Ok(route_interface(&output)?.to_owned())
+}
+
+pub(crate) fn addresses_available(plan: AddressPlan) -> io::Result<bool> {
+    let mut addresses = vec![plan.local4.to_string(), plan.dns_peer().to_string()];
+    if let Some((local, peer)) = plan.v6 {
+        addresses.extend([local.to_string(), peer.to_string()]);
+    }
+    for address in addresses {
+        let family = if address.contains(':') {
+            "-inet6"
+        } else {
+            "-inet"
+        };
+        let output = command("/sbin/route", &["-n", "get", family, &address])?;
+        if !output
+            .lines()
+            .any(|line| line.trim() == "destination: default")
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn discover_egress() -> io::Result<String> {
@@ -169,7 +194,8 @@ pub(crate) fn check_egress(physical: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn install_routes(name: &str, physical: &str) -> io::Result<()> {
+fn install_routes(name: &str, physical: &str, plan: AddressPlan) -> io::Result<()> {
+    let peer = plan.dns_peer().to_string();
     check_egress(physical)?;
     for prefix in CAPTURE {
         // Only add; never replace a conflicting route. Closing the fresh
@@ -179,7 +205,7 @@ fn install_routes(name: &str, physical: &str) -> io::Result<()> {
             &["-n", "add", "-inet", "-net", prefix, "-interface", name],
         )?;
     }
-    for address in PROBES.into_iter().chain([DNS_PEER]) {
+    for address in PROBES.into_iter().chain([peer.as_str()]) {
         if lookup(address, None)? != name {
             return Err(io::Error::other(
                 "Automatic IPv4 capture route is not active",
@@ -200,9 +226,10 @@ fn check_ipv6_egress(physical: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn install_ipv6(name: &str, physical: &str) -> io::Result<()> {
+fn install_ipv6(name: &str, physical: &str, plan: AddressPlan) -> io::Result<()> {
+    let (local, peer) = plan.v6.expect("enabled IPv6 address plan");
     check_ipv6_egress(physical)?;
-    let local = IPV6_LOCAL.to_string();
+    let local = local.to_string();
     command(
         "/sbin/ifconfig",
         &[name, "inet6", &local, "prefixlen", "64", "alias"],
@@ -213,7 +240,7 @@ fn install_ipv6(name: &str, physical: &str) -> io::Result<()> {
             &["-n", "add", "-inet6", "-net", prefix, "-interface", name],
         )?;
     }
-    for address in IPV6_PROBES.into_iter().chain([IPV6_PEER]) {
+    for address in IPV6_PROBES.into_iter().chain([peer]) {
         if lookup(&address.to_string(), None)? != name {
             return Err(io::Error::other(
                 "Automatic IPv6 capture route is not active",
@@ -223,17 +250,20 @@ fn install_ipv6(name: &str, physical: &str) -> io::Result<()> {
     check_ipv6_egress(physical)
 }
 
-fn ipv6_dictionary(name: &str) -> io::Result<String> {
+fn ipv6_dictionary(name: &str, plan: AddressPlan) -> io::Result<String> {
+    let (local, _) = plan.v6.expect("enabled IPv6 address plan");
     // Reuse the validated kernel interface-name contract.
-    ipv4_dictionary(name)?;
+    ipv4_dictionary(name, plan)?;
     Ok(format!(
         "<key>InterfaceName</key><string>{name}</string>\
-         <key>Addresses</key><array><string>{IPV6_LOCAL}</string></array>\
+         <key>Addresses</key><array><string>{local}</string></array>\
          <key>PrefixLength</key><array><integer>64</integer></array>"
     ))
 }
 
-fn ipv4_dictionary(name: &str) -> io::Result<String> {
+fn ipv4_dictionary(name: &str, plan: AddressPlan) -> io::Result<String> {
+    let local = plan.local4;
+    let peer = plan.dns_peer();
     // Only kernel-allocated utun names are accepted; no untrusted XML content.
     if !name
         .strip_prefix("utun")
@@ -243,50 +273,52 @@ fn ipv4_dictionary(name: &str) -> io::Result<String> {
     }
     Ok(format!(
         "<key>InterfaceName</key><string>{name}</string>\
-         <key>Addresses</key><array><string>198.18.0.1</string></array>\
-         <key>DestAddresses</key><array><string>{DNS_PEER}</string></array>\
+         <key>Addresses</key><array><string>{local}</string></array>\
+         <key>DestAddresses</key><array><string>{peer}</string></array>\
          <key>SubnetMasks</key><array><string>255.255.255.252</string></array>"
     ))
 }
 
-fn dns_dictionary() -> String {
+fn dns_dictionary(plan: AddressPlan) -> String {
+    let peer = plan.dns_peer();
     format!(
-        "<key>ServerAddresses</key><array><string>{DNS_PEER}</string></array>\
+        "<key>ServerAddresses</key><array><string>{peer}</string></array>\
          <key>SupplementalMatchDomains</key><array><string></string></array>\
          <key>SupplementalMatchOrders</key><array><integer>1</integer></array>\
          <key>SupplementalMatchDomainsNoSearch</key><integer>1</integer>"
     )
 }
 
-fn resolver_visible(output: &str) -> bool {
+fn resolver_visible(output: &str, plan: AddressPlan) -> bool {
+    let peer = plan.dns_peer().to_string();
     output.lines().any(|line| {
         let Some((key, value)) = line.trim().split_once(':') else {
             return false;
         };
-        key.starts_with("nameserver[") && value.trim() == DNS_PEER
+        key.starts_with("nameserver[") && value.trim() == peer
     })
 }
 
-pub(crate) fn acquire(name: &str, physical: &str, ipv6: bool) -> io::Result<Lease> {
-    let ipv4 = ipv4_dictionary(name)?;
-    if ipv6 {
-        install_ipv6(name, physical)?;
+pub(crate) fn acquire(name: &str, physical: &str, plan: AddressPlan) -> io::Result<Lease> {
+    let ipv4 = ipv4_dictionary(name, plan)?;
+    if plan.v6.is_some() {
+        install_ipv6(name, physical, plan)?;
     }
-    install_routes(name, physical)?;
+    install_routes(name, physical, plan)?;
     let lease = Lease::new()?;
     let id: u128 = rand::random();
     let service = format!("State:/Network/Service/Silvroute-{id:032x}");
     // A fresh service identity and temporary values never overwrite global DNS
     // or another service. The IPv4 dictionary deliberately has no Router key.
     lease.publish(&format!("{service}/IPv4"), &ipv4)?;
-    if ipv6 {
-        lease.publish(&format!("{service}/IPv6"), &ipv6_dictionary(name)?)?;
+    if plan.v6.is_some() {
+        lease.publish(&format!("{service}/IPv6"), &ipv6_dictionary(name, plan)?)?;
     }
-    lease.publish(&format!("{service}/DNS"), &dns_dictionary())?;
+    lease.publish(&format!("{service}/DNS"), &dns_dictionary(plan))?;
     // configd publishes resolver changes asynchronously. Readiness requires
     // the synthetic resolver to appear, not just successful dictionary writes.
     for _ in 0..20 {
-        if resolver_visible(&command("/usr/sbin/scutil", &["--dns"])?) {
+        if resolver_visible(&command("/usr/sbin/scutil", &["--dns"])?, plan) {
             return Ok(lease);
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -303,23 +335,25 @@ mod tests {
 
     #[test]
     fn route_and_resolver_parsing_require_actual_fields() {
+        let plan = AddressPlan::fixture(false);
         assert_eq!(route_interface("   interface: utun3\n").unwrap(), "utun3");
         assert!(route_interface("gateway: utun3").is_err());
-        assert!(resolver_visible("  nameserver[0] : 198.18.0.2\n"));
-        assert!(!resolver_visible("  nameserver[0] : 198.18.0.20\n"));
+        assert!(resolver_visible("  nameserver[0] : 198.18.18.54\n", plan));
+        assert!(!resolver_visible("  nameserver[0] : 198.18.18.55\n", plan));
     }
 
     #[test]
     fn temporary_service_dictionaries_are_valid_and_do_not_set_default_router() {
-        let ipv4 = ipv4_dictionary("utun3").unwrap();
+        let plan = AddressPlan::fixture(true);
+        let ipv4 = ipv4_dictionary("utun3", plan).unwrap();
         assert!(!ipv4.contains("<key>Router</key>"));
-        assert!(ipv4_dictionary("utun<3").is_err());
+        assert!(ipv4_dictionary("utun<3", plan).is_err());
         Owned::dictionary(&ipv4).unwrap();
-        let ipv6 = ipv6_dictionary("utun3").unwrap();
+        let ipv6 = ipv6_dictionary("utun3", plan).unwrap();
         assert!(!ipv6.contains("<key>Router</key>"));
-        assert!(ipv6_dictionary("utun<3").is_err());
+        assert!(ipv6_dictionary("utun<3", plan).is_err());
         Owned::dictionary(&ipv6).unwrap();
-        Owned::dictionary(&dns_dictionary()).unwrap();
+        Owned::dictionary(&dns_dictionary(plan)).unwrap();
     }
 
     #[test]
@@ -338,10 +372,11 @@ mod tests {
             check_ipv6_egress(&physical).unwrap();
         }
         for _ in 0..2 {
+            let plan = AddressPlan::allocate(ipv6, addresses_available).unwrap();
             let mut config = tun::Configuration::default();
             config
-                .address("198.18.0.1".parse::<std::net::IpAddr>().unwrap())
-                .destination(DNS_PEER.parse::<std::net::IpAddr>().unwrap())
+                .address(std::net::IpAddr::V4(plan.local4))
+                .destination(std::net::IpAddr::V4(plan.dns_peer()))
                 .netmask("255.255.255.252".parse::<std::net::IpAddr>().unwrap())
                 .layer(tun::Layer::L3)
                 .up();
@@ -350,14 +385,15 @@ mod tests {
             });
             let device = tun::create(&config).unwrap();
             let name = device.tun_name().unwrap();
-            let lease = acquire(&name, &physical, ipv6).unwrap();
+            let lease = acquire(&name, &physical, plan).unwrap();
             if ipv6 {
                 for address in IPV6_PROBES {
                     assert_eq!(lookup(&address.to_string(), None).unwrap(), name);
                 }
             }
             assert!(resolver_visible(
-                &command("/usr/sbin/scutil", &["--dns"]).unwrap()
+                &command("/usr/sbin/scutil", &["--dns"]).unwrap(),
+                plan
             ));
             drop(lease);
             drop(device);
@@ -370,13 +406,14 @@ mod tests {
                 }
             }
             for _ in 0..20 {
-                if !resolver_visible(&command("/usr/sbin/scutil", &["--dns"]).unwrap()) {
+                if !resolver_visible(&command("/usr/sbin/scutil", &["--dns"]).unwrap(), plan) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
             assert!(!resolver_visible(
-                &command("/usr/sbin/scutil", &["--dns"]).unwrap()
+                &command("/usr/sbin/scutil", &["--dns"]).unwrap(),
+                plan
             ));
         }
     }

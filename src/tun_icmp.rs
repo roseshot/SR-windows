@@ -1,7 +1,7 @@
 //! Local ICMP termination with the official smoltcp wire representations.
 //! Never turn arbitrary remote Echo Requests into successful local replies.
 
-use super::{IPV6_LOCAL as LOCAL_V6, IPV6_PEER as PEER_V6};
+use super::AddressPlan;
 use smoltcp::{
     phy::ChecksumCapabilities,
     wire::{
@@ -9,27 +9,26 @@ use smoltcp::{
         IpProtocol, Ipv4Packet, Ipv4Repr, Ipv6Packet, Ipv6Repr,
     },
 };
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[path = "tun_icmp_direct.rs"]
 pub(super) mod direct;
-
-const LOCAL_V4: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
-const PEER_V4: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 
 #[derive(Clone, Copy)]
 pub(super) struct LocalEcho {
     v4: bool,
     v6: bool,
     mtu: usize,
+    addresses: AddressPlan,
 }
 
 impl LocalEcho {
-    pub(super) fn new(settings: &super::Settings, mtu: u16) -> Self {
+    pub(super) fn new(addresses: AddressPlan, mtu: u16) -> Self {
         Self {
-            v4: settings.address == LOCAL_V4 && settings.prefix == 30,
-            v6: settings.ipv6,
+            v4: addresses.peer4.is_some(),
+            v6: addresses.v6.is_some(),
             mtu: usize::from(mtu),
+            addresses,
         }
     }
 
@@ -40,8 +39,16 @@ impl LocalEcho {
             return None;
         }
         match bytes.first()? >> 4 {
-            4 if self.v4 => mtu_v4(bytes, self.mtu),
-            6 if self.v6 => mtu_v6(bytes, self.mtu),
+            4 if self.v4 => mtu_v4(
+                bytes,
+                self.mtu,
+                self.addresses.local4,
+                self.addresses.peer4?,
+            ),
+            6 if self.v6 => {
+                let (local, peer) = self.addresses.v6?;
+                mtu_v6(bytes, self.mtu, local, peer)
+            }
             _ => None,
         }
     }
@@ -52,8 +59,13 @@ impl LocalEcho {
         }
         // Fast-path dispatch; ordinary TCP/UDP never enters ICMP decoding.
         match bytes.first()? >> 4 {
-            4 if self.v4 && bytes.get(9) == Some(&1) => echo_v4(bytes),
-            6 if self.v6 && bytes.get(6) == Some(&58) => echo_v6(bytes),
+            4 if self.v4 && bytes.get(9) == Some(&1) => {
+                echo_v4(bytes, self.addresses.local4, self.addresses.peer4?)
+            }
+            6 if self.v6 && bytes.get(6) == Some(&58) => {
+                let (local, peer) = self.addresses.v6?;
+                echo_v6(bytes, local, peer)
+            }
             _ => None,
         }
     }
@@ -89,7 +101,7 @@ fn encode_v6(ip: Ipv6Repr, icmp: Icmpv6Repr<'_>) -> Vec<u8> {
 // header. In particular, retain the original IPv4 DF bit, options and length.
 // smoltcp's IPv4 error Repr does not expose RFC 1191's next-hop MTU field;
 // populate that two-byte field explicitly and use its wire checksum API.
-fn mtu_v4(bytes: &[u8], mtu: usize) -> Option<Vec<u8>> {
+fn mtu_v4(bytes: &[u8], mtu: usize, local: Ipv4Addr, peer: Ipv4Addr) -> Option<Vec<u8>> {
     let caps = ChecksumCapabilities::default();
     let packet = Ipv4Packet::new_checked(bytes).ok()?;
     let ip = Ipv4Repr::parse(&packet, &caps).ok()?;
@@ -97,13 +109,13 @@ fn mtu_v4(bytes: &[u8], mtu: usize) -> Option<Vec<u8>> {
         || !packet.dont_frag()
         || packet.more_frags()
         || packet.frag_offset() != 0
-        || ip.src_addr != LOCAL_V4
+        || ip.src_addr != local
         || ip.dst_addr.is_unspecified()
         || ip.dst_addr.is_multicast()
         || ip.dst_addr.is_broadcast()
-        || ip.dst_addr == Ipv4Addr::new(198, 18, 0, 3)
+        || ip.dst_addr == Ipv4Addr::from(u32::from(local) | 3)
         || ip.dst_addr.is_loopback()
-        || ip.dst_addr == LOCAL_V4
+        || ip.dst_addr == local
         || ip.hop_limit == 0
         || !can_report_v4(ip.next_header, packet.payload())
     {
@@ -114,8 +126,8 @@ fn mtu_v4(bytes: &[u8], mtu: usize) -> Option<Vec<u8>> {
         return None;
     }
     let ip = Ipv4Repr {
-        src_addr: PEER_V4,
-        dst_addr: LOCAL_V4,
+        src_addr: peer,
+        dst_addr: local,
         next_header: IpProtocol::Icmp,
         payload_len: 8 + quote_len,
         hop_limit: 64,
@@ -158,20 +170,20 @@ fn transport_length_valid(protocol: IpProtocol, payload: &[u8]) -> bool {
     }
 }
 
-fn mtu_v6(bytes: &[u8], mtu: usize) -> Option<Vec<u8>> {
+fn mtu_v6(bytes: &[u8], mtu: usize, local: Ipv6Addr, peer: Ipv6Addr) -> Option<Vec<u8>> {
     if mtu < 1280 {
         return None;
     }
     let packet = Ipv6Packet::new_checked(bytes).ok()?;
     let ip = Ipv6Repr::parse(&packet).ok()?;
     if packet.total_len() != bytes.len()
-        || ip.src_addr != LOCAL_V6
+        || ip.src_addr != local
         || ip.dst_addr.is_unspecified()
         || ip.dst_addr.is_multicast()
         || ip.dst_addr.is_loopback()
         || ip.dst_addr.is_unicast_link_local()
         || ip.dst_addr.to_ipv4_mapped().is_some()
-        || ip.dst_addr == LOCAL_V6
+        || ip.dst_addr == local
         || ip.hop_limit == 0
     {
         return None;
@@ -195,8 +207,8 @@ fn mtu_v6(bytes: &[u8], mtu: usize) -> Option<Vec<u8>> {
     // RFC 4443: the complete ICMPv6 error must fit the IPv6 minimum MTU.
     let quote_len = bytes.len().min(1280 - 40 - 8);
     let ip = Ipv6Repr {
-        src_addr: PEER_V6,
-        dst_addr: LOCAL_V6,
+        src_addr: peer,
+        dst_addr: local,
         next_header: IpProtocol::Icmpv6,
         payload_len: 8 + quote_len,
         hop_limit: 64,
@@ -213,7 +225,7 @@ fn mtu_v6(bytes: &[u8], mtu: usize) -> Option<Vec<u8>> {
     Some(response)
 }
 
-fn echo_v4(bytes: &[u8]) -> Option<Vec<u8>> {
+fn echo_v4(bytes: &[u8], local: Ipv4Addr, peer: Ipv4Addr) -> Option<Vec<u8>> {
     let caps = ChecksumCapabilities::default();
     let packet = Ipv4Packet::new_checked(bytes).ok()?;
     if usize::from(packet.total_len()) != bytes.len()
@@ -223,7 +235,7 @@ fn echo_v4(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let ip = Ipv4Repr::parse(&packet, &caps).ok()?;
-    if ip.src_addr != LOCAL_V4 || ip.dst_addr != PEER_V4 || ip.next_header != IpProtocol::Icmp {
+    if ip.src_addr != local || ip.dst_addr != peer || ip.next_header != IpProtocol::Icmp {
         return None;
     }
     let icmp = Icmpv4Packet::new_checked(packet.payload()).ok()?;
@@ -255,14 +267,14 @@ fn echo_v4(bytes: &[u8]) -> Option<Vec<u8>> {
     ))
 }
 
-fn echo_v6(bytes: &[u8]) -> Option<Vec<u8>> {
+fn echo_v6(bytes: &[u8], local: Ipv6Addr, peer: Ipv6Addr) -> Option<Vec<u8>> {
     let caps = ChecksumCapabilities::default();
     let packet = Ipv6Packet::new_checked(bytes).ok()?;
     if packet.total_len() != bytes.len() {
         return None;
     }
     let ip = Ipv6Repr::parse(&packet).ok()?;
-    if ip.src_addr != LOCAL_V6 || ip.dst_addr != PEER_V6 || ip.next_header != IpProtocol::Icmpv6 {
+    if ip.src_addr != local || ip.dst_addr != peer || ip.next_header != IpProtocol::Icmpv6 {
         return None;
     }
     let icmp = Icmpv6Packet::new_checked(packet.payload()).ok()?;
@@ -298,9 +310,60 @@ fn echo_v6(bytes: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
+    const LOCAL_V4: Ipv4Addr = Ipv4Addr::new(198, 18, 18, 53);
+    const PEER_V4: Ipv4Addr = Ipv4Addr::new(198, 18, 18, 54);
+    const LOCAL_V6: Ipv6Addr = Ipv6Addr::new(0xfd12, 0x3456, 0x7890, 0, 0, 0, 0, 1);
+    const PEER_V6: Ipv6Addr = Ipv6Addr::new(0xfd12, 0x3456, 0x7890, 0, 0, 0, 0, 2);
+
+    #[test]
+    fn control_packets_are_bound_to_one_address_generation() {
+        let previous = AddressPlan::candidate(true, 0, 1);
+        let current = AddressPlan::candidate(true, 4, 2);
+        let echo = LocalEcho::new(current, 1500);
+        let request = Icmpv4Repr::EchoRequest {
+            ident: 1,
+            seq_no: 1,
+            data: b"generation",
+        };
+        for (plan, expected) in [(previous, false), (current, true)] {
+            let bytes = encode_v4(
+                Ipv4Repr {
+                    src_addr: plan.local4,
+                    dst_addr: plan.dns_peer(),
+                    next_header: IpProtocol::Icmp,
+                    payload_len: request.buffer_len(),
+                    hop_limit: 64,
+                },
+                request,
+            );
+            assert_eq!(echo.reply(&bytes).is_some(), expected);
+        }
+
+        let request = Icmpv6Repr::EchoRequest {
+            ident: 1,
+            seq_no: 1,
+            data: b"generation",
+        };
+        for (plan, expected) in [(previous, false), (current, true)] {
+            let (local, peer) = plan.v6.unwrap();
+            let bytes = encode_v6(
+                Ipv6Repr {
+                    src_addr: local,
+                    dst_addr: peer,
+                    next_header: IpProtocol::Icmpv6,
+                    payload_len: request.buffer_len(),
+                    hop_limit: 64,
+                },
+                request,
+            );
+            assert_eq!(echo.reply(&bytes).is_some(), expected);
+        }
+    }
+
     #[test]
     fn local_mtu_feedback_accepts_transport_only_with_valid_lengths() {
         let echo = LocalEcho {
+            addresses: AddressPlan::fixture(true),
             v4: true,
             v6: true,
             mtu: 1280,
@@ -350,6 +413,7 @@ mod tests {
     #[test]
     fn local_ipv4_mtu_feedback_preserves_original_header_and_df() {
         let echo = LocalEcho {
+            addresses: AddressPlan::fixture(true),
             v4: true,
             v6: false,
             mtu: 1280,
@@ -404,6 +468,7 @@ mod tests {
     #[test]
     fn local_ipv6_mtu_feedback_is_bounded_and_has_valid_pseudo_header() {
         let echo = LocalEcho {
+            addresses: AddressPlan::fixture(true),
             v4: true,
             v6: true,
             mtu: 1280,
@@ -450,6 +515,7 @@ mod tests {
     #[test]
     fn native_echo_v4_only_replies_to_the_virtual_peer() {
         let echo = LocalEcho {
+            addresses: AddressPlan::fixture(true),
             v4: true,
             v6: false,
             mtu: 1500,
@@ -509,6 +575,7 @@ mod tests {
     #[test]
     fn native_echo_v6_preserves_payload_and_checks_pseudo_header() {
         let echo = LocalEcho {
+            addresses: AddressPlan::fixture(true),
             v4: true,
             v6: true,
             mtu: 1280,

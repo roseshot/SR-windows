@@ -1001,7 +1001,7 @@ impl App {
                 "Enable IPv6"
             })
             .on_press_maybe(editable.then_some(Message::TunIpv6(!self.proxies.tun.ipv6))),
-            text("IPv6 requires MTU >= 1280. Automatic mode manages IPv6 addresses and routes and requires physical IPv6 egress; manual mode requires operator configuration.").size(13),
+            text("Automatic mode generates virtual addresses for each connection. IPv6 requires MTU >= 1280 and physical IPv6 egress. Manual mode requires explicit addresses and routes in configuration.").size(13),
             text("Requires administrator/root privileges. Automatic mode supports Windows, Linux and macOS; Linux requires iproute2 and systemd-resolved. Windows requires a trusted wintun.dll beside the executable. Not a kill switch.").size(13),
         ]
         .spacing(8);

@@ -1,7 +1,7 @@
 //! Native interface-bound ICMP sockets: one request, one verified reply.
 //! This is not a Shadowsocks transport and is only entered for Direct policy.
 
-use super::{LOCAL_V6, LocalEcho, PEER_V4, PEER_V6, encode_v4, encode_v6};
+use super::{LocalEcho, encode_v4, encode_v6};
 use crate::outbound::Outbound;
 use shadowsocks::relay::Address;
 use smoltcp::{
@@ -37,11 +37,8 @@ pub(in crate::tun_ingress) struct Request {
 }
 
 impl Request {
-    pub(in crate::tun_ingress) fn parse(
-        bytes: &[u8],
-        local: LocalEcho,
-        address: Ipv4Addr,
-    ) -> Option<Self> {
+    pub(in crate::tun_ingress) fn parse(bytes: &[u8], local: LocalEcho) -> Option<Self> {
+        let address = local.addresses.local4;
         if bytes.len() > local.mtu {
             return None;
         }
@@ -58,7 +55,7 @@ impl Request {
                 let ip = Ipv4Repr::parse(&packet, &caps).ok()?;
                 if ip.src_addr != address
                     || ip.dst_addr == address
-                    || ip.dst_addr == PEER_V4
+                    || Some(ip.dst_addr) == local.addresses.peer4
                     || ip.dst_addr.is_loopback()
                     || ip.dst_addr.is_unspecified()
                     || ip.dst_addr.is_broadcast()
@@ -92,9 +89,10 @@ impl Request {
                     return None;
                 }
                 let ip = Ipv6Repr::parse(&packet).ok()?;
-                if ip.src_addr != LOCAL_V6
-                    || ip.dst_addr == LOCAL_V6
-                    || ip.dst_addr == PEER_V6
+                let (source, peer) = local.addresses.v6?;
+                if ip.src_addr != source
+                    || ip.dst_addr == source
+                    || ip.dst_addr == peer
                     || ip.dst_addr.is_loopback()
                     || ip.dst_addr.is_unspecified()
                     || ip.dst_addr.is_multicast()
@@ -494,7 +492,7 @@ mod tests {
             source: if destination.is_ipv4() {
                 "198.18.0.1".parse().unwrap()
             } else {
-                LOCAL_V6.into()
+                "fd12:3456:7890::1".parse().unwrap()
             },
             destination,
             ident: 0x1234,

@@ -23,13 +23,15 @@ allow_direct_unknown = false
 enabled = true
 # Windows/Linux/macOS: automatic split routes and per-interface DNS.
 # Linux requires iproute2 and systemd-resolved; Windows requires signed Wintun.
-# Requires an empty name, default address/prefix and MTU >= 576.
+# Requires an empty name, no explicit addresses, /30 and MTU >= 576.
 automatic = true
 # Opt-in IPv6, MTU >= 1280. Automatic mode owns IPv6 addresses/routes and requires physical IPv6 egress.
 ipv6 = false
 # Leave the name empty for the platform default (Silvroute, silvroute0 or utun).
 name = ""
-address = "198.18.0.1"
+# Automatic mode generates addresses per connection. Manual mode requires address.
+# address = "198.19.1.1"
+# ipv6_address = "fd12:3456:7890::1" # manual IPv6 only
 prefix = 30
 mtu = 1500
 # Empty selects the IPv4 egress automatically; manual mode requires a name.

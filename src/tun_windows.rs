@@ -1,7 +1,7 @@
 //! Windows automatic dual-stack capture on a generation-owned Wintun adapter.
 //! Use only active-store IP Helper routes; never replace a physical route.
 
-use crate::tun_ingress::{IPV6_LOCAL, IPV6_PEER, IPV6_PROBES};
+use crate::tun_ingress::{AddressPlan, IPV6_PROBES};
 use std::{
     io,
     net::{Ipv4Addr, Ipv6Addr},
@@ -15,8 +15,8 @@ use windows_sys::Win32::{
         IpHelper::{
             ConvertInterfaceAliasToLuid, ConvertInterfaceIndexToLuid, ConvertInterfaceLuidToNameA,
             CreateIpForwardEntry2, CreateUnicastIpAddressEntry, DeleteIpForwardEntry2,
-            DeleteUnicastIpAddressEntry, GetBestInterface, GetBestRoute2, GetUnicastIpAddressEntry,
-            InitializeIpForwardEntry, InitializeUnicastIpAddressEntry,
+            DeleteUnicastIpAddressEntry, GetBestInterface, GetBestInterfaceEx, GetBestRoute2,
+            GetUnicastIpAddressEntry, InitializeIpForwardEntry, InitializeUnicastIpAddressEntry,
             MIB_IPFORWARD_ROW2, MIB_UNICASTIPADDRESS_ROW, if_nametoindex,
         },
         Ndis::NET_LUID_LH,
@@ -26,7 +26,6 @@ use windows_sys::Win32::{
 
 const CAPTURE: [Ipv4Addr; 2] = [Ipv4Addr::UNSPECIFIED, Ipv4Addr::new(128, 0, 0, 0)];
 const PROBES: [Ipv4Addr; 2] = [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(208, 67, 222, 222)];
-const DNS_PEER: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 
 fn status(code: u32) -> io::Result<()> {
     if code == NO_ERROR {
@@ -50,8 +49,7 @@ fn sockaddr_v6(address: Ipv6Addr) -> SOCKADDR_INET {
     result
 }
 
-fn best_ipv6_interface(address: Ipv6Addr, physical: u32) -> io::Result<u32> {
-    let destination = sockaddr_v6(address);
+fn best_route(destination: SOCKADDR_INET, physical: u32) -> io::Result<MIB_IPFORWARD_ROW2> {
     let mut row = MIB_IPFORWARD_ROW2::default();
     let mut source = SOCKADDR_INET::default();
     // SAFETY: the destination and both outputs are valid for the call.
@@ -66,7 +64,39 @@ fn best_ipv6_interface(address: Ipv6Addr, physical: u32) -> io::Result<u32> {
             &mut source,
         )
     })?;
-    Ok(row.InterfaceIndex)
+    Ok(row)
+}
+
+fn best_interface_any(destination: &SOCKADDR_INET) -> io::Result<u32> {
+    let mut index = 0;
+    // SAFETY: SOCKADDR_INET contains the initialized IPv4 or IPv6 socket address.
+    // The API reads the family-specific socket address and writes the index.
+    status(unsafe {
+        GetBestInterfaceEx(std::ptr::from_ref(destination).cast(), &mut index)
+    })?;
+    Ok(index)
+}
+
+fn best_ipv6_interface(address: Ipv6Addr, physical: u32) -> io::Result<u32> {
+    let destination = sockaddr_v6(address);
+    if physical == 0 {
+        return best_interface_any(&destination);
+    }
+    Ok(best_route(destination, physical)?.InterfaceIndex)
+}
+
+pub(crate) fn addresses_available(plan: AddressPlan) -> io::Result<bool> {
+    let mut addresses = vec![sockaddr(plan.local4), sockaddr(plan.dns_peer())];
+    if let Some((local, peer)) = plan.v6 {
+        addresses.extend([sockaddr_v6(local), sockaddr_v6(peer)]);
+    }
+    for address in addresses {
+        let index = best_interface_any(&address)?;
+        if best_route(address, index)?.DestinationPrefix.PrefixLength != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn check_ipv6_egress(physical: u32) -> io::Result<()> {
@@ -143,7 +173,10 @@ pub(crate) fn check_egress(physical: u32) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn configure_device(config: &mut tun::Configuration) -> io::Result<()> {
+pub(crate) fn configure_device(
+    config: &mut tun::Configuration,
+    plan: AddressPlan,
+) -> io::Result<()> {
     // The upstream device opens by name before trying creation. A fresh random
     // alias and GUID avoid reconfiguring a manually created or stale adapter.
     let guid: u128 = rand::random();
@@ -161,7 +194,7 @@ pub(crate) fn configure_device(config: &mut tun::Configuration) -> io::Result<()
     config.tun_name(name).metric(1);
     config.platform_config(|platform| {
         platform.device_guid(guid);
-        platform.dns_servers(&[DNS_PEER.into()]);
+        platform.dns_servers(&[plan.dns_peer().into()]);
     });
     Ok(())
 }
@@ -188,12 +221,12 @@ fn capture_row_v6(luid: u64, address: Ipv6Addr) -> MIB_IPFORWARD_ROW2 {
     row
 }
 
-fn address_row(luid: u64) -> MIB_UNICASTIPADDRESS_ROW {
+fn address_row(luid: u64, address: Ipv6Addr) -> MIB_UNICASTIPADDRESS_ROW {
     let mut row = MIB_UNICASTIPADDRESS_ROW::default();
     // SAFETY: row is a writable native structure.
     unsafe { InitializeUnicastIpAddressEntry(&mut row) };
     row.InterfaceLuid = NET_LUID_LH { Value: luid };
-    row.Address = sockaddr_v6(IPV6_LOCAL);
+    row.Address = sockaddr_v6(address);
     row.OnLinkPrefixLength = 64;
     row.ValidLifetime = u32::MAX;
     row.PreferredLifetime = u32::MAX;
@@ -238,8 +271,8 @@ impl Lease {
         Ok(lease)
     }
 
-    fn install_ipv6(&mut self, luid: u64) -> io::Result<()> {
-        let row = address_row(luid);
+    fn install_ipv6(&mut self, luid: u64, local: Ipv6Addr) -> io::Result<()> {
+        let row = address_row(luid, local);
         // SAFETY: row identifies the newly owned adapter and IPv6 address.
         status(unsafe { CreateUnicastIpAddressEntry(&row) })?;
         self.ipv6_address = Some(row);
@@ -260,7 +293,9 @@ impl Lease {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        Err(io::Error::other("IPv6 TUN address did not become preferred"))
+        Err(io::Error::other(
+            "IPv6 TUN address did not become preferred",
+        ))
     }
 }
 
@@ -276,18 +311,23 @@ impl Drop for Lease {
     }
 }
 
-pub(crate) fn acquire(luid: u64, index: u32, physical: u32, ipv6: bool) -> io::Result<Lease> {
+pub(crate) fn acquire(
+    luid: u64,
+    index: u32,
+    physical: u32,
+    plan: AddressPlan,
+) -> io::Result<Lease> {
     if index == physical {
         return Err(io::Error::other("Outbound interface resolves to TUN"));
     }
     check_egress(physical)?;
-    if ipv6 {
+    if plan.v6.is_some() {
         check_ipv6_egress(physical)?;
     }
     let mut lease = Lease::install(luid, add, delete)?;
-    if ipv6 {
-        lease.install_ipv6(luid)?;
-        for address in IPV6_PROBES.into_iter().chain([IPV6_PEER]) {
+    if let Some((local, peer)) = plan.v6 {
+        lease.install_ipv6(luid, local)?;
+        for address in IPV6_PROBES.into_iter().chain([peer]) {
             if best_ipv6_interface(address, 0)? != index {
                 return Err(io::Error::other(
                     "Automatic IPv6 capture route is not active",
@@ -296,7 +336,7 @@ pub(crate) fn acquire(luid: u64, index: u32, physical: u32, ipv6: bool) -> io::R
         }
         check_ipv6_egress(physical)?;
     }
-    for address in PROBES.into_iter().chain([DNS_PEER]) {
+    for address in PROBES.into_iter().chain([plan.dns_peer()]) {
         if best_interface(address)? != index {
             return Err(io::Error::other(
                 "Automatic IPv4 capture route is not active",
@@ -335,7 +375,8 @@ mod tests {
 
     #[test]
     fn ipv6_address_and_routes_are_owned_by_the_adapter() {
-        let address = address_row(42);
+        let local = AddressPlan::fixture(true).v6.unwrap().0;
+        let address = address_row(42, local);
         let prefix = Ipv6Addr::new(0x8000, 0, 0, 0, 0, 0, 0, 0);
         let route = capture_row_v6(42, prefix);
         assert_eq!(address.OnLinkPrefixLength, 64);
@@ -343,7 +384,7 @@ mod tests {
         // SAFETY: address_row and capture_row_v6 initialize the IPv6 unions.
         unsafe {
             assert_eq!(address.InterfaceLuid.Value, 42);
-            assert_eq!(address.Address.Ipv6.sin6_addr.u.Byte, IPV6_LOCAL.octets());
+            assert_eq!(address.Address.Ipv6.sin6_addr.u.Byte, local.octets());
             assert_eq!(route.InterfaceLuid.Value, 42);
             assert_eq!(route.NextHop.si_family, AF_INET6);
             assert_eq!(
@@ -397,23 +438,24 @@ mod tests {
             check_ipv6_egress(physical).unwrap();
         }
         for _ in 0..2 {
+            let plan = AddressPlan::allocate(ipv6, addresses_available).unwrap();
             let mut config = tun::Configuration::default();
             config
-                .address(std::net::IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1)))
+                .address(std::net::IpAddr::V4(plan.local4))
                 .netmask(std::net::IpAddr::V4(Ipv4Addr::new(255, 255, 255, 252)))
                 .layer(tun::Layer::L3)
                 .up();
-            configure_device(&mut config).unwrap();
+            configure_device(&mut config, plan).unwrap();
             config.platform_config(|platform| platform.wintun_file(driver.as_os_str()));
             let device = tun::create(&config).unwrap();
             let index = u32::try_from(device.tun_index().unwrap()).unwrap();
-            let lease = acquire(device.tun_luid(), index, physical, ipv6).unwrap();
+            let lease = acquire(device.tun_luid(), index, physical, plan).unwrap();
             if ipv6 {
                 for address in IPV6_PROBES {
                     assert_eq!(best_ipv6_interface(address, 0).unwrap(), index);
                 }
             }
-            for address in PROBES.into_iter().chain([DNS_PEER]) {
+            for address in PROBES.into_iter().chain([plan.dns_peer()]) {
                 assert_eq!(best_interface(address).unwrap(), index);
             }
             drop(lease);

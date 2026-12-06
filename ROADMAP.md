@@ -81,7 +81,9 @@ intermediate commits, pull requests or development branches.
   its selected upstream is never the arbitrary captured destination. The IP
   stack terminates TCP/UDP only; it does not own policy. Explicit physical-interface binding protects egress from capture.
   Native IPv6 TCP/UDP ingress is opt-in with MTU >= 1280. Automatic mode
-  owns a fixed ULA address and two add-only IPv6 /1 routes on all three
+  generates a random IPv4 /30 and IPv6 ULA /64 per generation, shares
+  the address plan with DNS and ICMP, retries endpoint route conflicts, and
+  owns two add-only IPv6 /1 routes on all three
   platforms; require physical IPv6 route availability and verify capture.
   Manual mode uses operator-owned IPv6 addresses/routes. Reject unsupported extension headers, fragments,
   jumbograms and scoped link-local endpoints before stack dispatch.
