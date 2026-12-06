@@ -114,7 +114,7 @@ jobs:
           cargo metadata --locked --no-deps --format-version 1 | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "Client lockfile does not match the selected source." }
       - name: Verify Rust formatting
-        run: cargo fmt --package sr-windows -- --check
+        run: cargo fmt --package silvroute -- --check
       - name: Lint all targets with Clippy
         run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
       - name: Run all target tests
@@ -135,7 +135,7 @@ jobs:
         run: cargo build --locked --manifest-path .upstream/shadowsocks-rust/Cargo.toml --target-dir target/workload-server --target x86_64-pc-windows-msvc --no-default-features --features server,hickory-dns,aead-cipher,aead-cipher-2022 --bin ssserver
       - name: Validate exclusive DNS and named TCP/UDP forwarding
         if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || inputs.memory_baseline == true }}
-        run: python scripts/validate-dns-sources.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
+        run: python scripts/validate-dns-sources.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
       - name: Test memory sampler against the current PowerShell process
         if: ${{ inputs.memory_baseline == true }}
         continue-on-error: true
@@ -144,38 +144,38 @@ jobs:
       - name: Measure optimized adaptive decision P99 and history cache latency
         if: ${{ inputs.memory_baseline == true }}
         continue-on-error: true
-        run: cargo test --locked --release --target x86_64-pc-windows-msvc --bin sr-windows route_latency_benchmark -- --ignored --nocapture
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc --bin silvroute route_latency_benchmark -- --ignored --nocapture
       - name: Measure optimized worker lifecycle process memory
         if: ${{ inputs.memory_baseline == true }}
         continue-on-error: true
-        run: cargo test --locked --release --target x86_64-pc-windows-msvc --bin sr-windows worker_lifecycle_memory_benchmark -- --ignored --nocapture
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc --bin silvroute worker_lifecycle_memory_benchmark -- --ignored --nocapture
       - name: Sample release client at idle, with local core and GeoSite rules
         if: ${{ inputs.memory_baseline == true }}
         continue-on-error: true
         run: |
           New-Item -ItemType Directory -Path memory-results -Force | Out-Null
           Write-Output "Benchmark commit: ${{ github.sha }}"
-          ./scripts/measure-client-baseline.ps1 -Executable target/x86_64-pc-windows-msvc/release/sr-windows.exe
+          ./scripts/measure-client-baseline.ps1 -Executable target/x86_64-pc-windows-msvc/release/silvroute.exe
       - name: Sample concurrent local direct TCP traffic
         if: ${{ inputs.memory_baseline == true }}
         continue-on-error: true
-        run: python scripts/measure-client-workload.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe
+        run: python scripts/measure-client-workload.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe
       - name: Sample concurrent encrypted proxy TCP and UDP traffic
         if: ${{ inputs.memory_baseline == true }}
         continue-on-error: true
-        run: python scripts/measure-proxy-workload.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
+        run: python scripts/measure-proxy-workload.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
       - name: Sample AEAD-2022 with GeoSite, GeoIP, DNS relay and adaptive enabled
         if: ${{ inputs.memory_baseline == true }}
         continue-on-error: true
-        run: python scripts/measure-proxy-workload.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe --method 2022-blake3-aes-256-gcm --combined
+        run: python scripts/measure-proxy-workload.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe --method 2022-blake3-aes-256-gcm --combined
       - name: Sample named encrypted TCP feedback in the release client
         if: ${{ inputs.memory_baseline == true }}
         continue-on-error: true
-        run: python scripts/measure-ml-feedback.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
+        run: python scripts/measure-ml-feedback.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
       - name: Diagnose paired TCP forwarding throughput
         if: ${{ inputs.memory_baseline == true }}
         continue-on-error: true
-        run: python scripts/measure-throughput.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
+        run: python scripts/measure-throughput.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
       - name: Report local validation evidence in job log
         if: ${{ always() }}
         run: |

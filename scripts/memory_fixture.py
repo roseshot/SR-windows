@@ -5,7 +5,7 @@ import struct
 import subprocess
 import time
 
-PAYLOAD = b"SR-memory-fixture" * 256
+PAYLOAD = b"Silvroute-memory-fixture" * 256
 
 def read_exact(stream, size):
     result = bytearray()

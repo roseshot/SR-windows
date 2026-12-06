@@ -9,9 +9,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path $Executable).Path
 $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
-$folder = Join-Path ([System.IO.Path]::GetTempPath()) ("sr-baseline-" + [guid]::NewGuid())
+$folder = Join-Path ([System.IO.Path]::GetTempPath()) ("silvroute-baseline-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $folder, $OutputDirectory -Force | Out-Null
-$binary = Join-Path $folder 'sr-windows.exe'
+$binary = Join-Path $folder 'silvroute.exe'
 Copy-Item $Executable $binary
 
 function Invoke-Sample([string]$Phase, [switch]$StartCore, [int[]]$Ports = @()) {

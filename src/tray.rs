@@ -19,7 +19,7 @@ pub struct Tray {
 impl Tray {
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
         let menu = Menu::new();
-        let show = MenuItem::new("Show SR Windows", true, None);
+        let show = MenuItem::new("Show Silvroute", true, None);
         let quit = MenuItem::new("Quit", true, None);
         menu.append_items(&[&show, &quit])?;
 
@@ -41,7 +41,7 @@ impl Tray {
 
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("SR Windows")
+            .with_tooltip("Silvroute")
             .with_icon(Icon::from_rgba(rgba, 32, 32)?)
             .build()?;
 

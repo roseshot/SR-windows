@@ -4,13 +4,13 @@
 mod adaptive;
 mod app;
 mod config;
-mod inbound;
 #[cfg(windows)]
 mod dns;
 #[cfg(windows)]
 mod downloads;
 #[cfg(windows)]
 mod geoip;
+mod inbound;
 #[cfg(windows)]
 mod instance;
 #[cfg(windows)]
@@ -45,7 +45,7 @@ fn main() -> iced::Result {
     };
 
     iced::application(app::App::new, app::App::update, app::App::view)
-        .title("SR Windows")
+        .title("Silvroute")
         .subscription(app::App::subscription)
         .window_size((760.0, 820.0))
         .exit_on_close_request(false)

@@ -106,7 +106,7 @@ def prepare(args):
     if DEST.exists():
         if args.tag:
             raise RuntimeError("Candidate validation requires a fresh generated checkout")
-        receipt = read_json(DEST / ".git" / "sr-build.json")
+        receipt = read_json(DEST / ".git" / "silvroute-build.json")
         if (receipt["tag"] != tag or receipt["commit"] != commit
                 or receipt["patches"] != patches
                 or receipt["lock_sha256"] != digest(lock)
@@ -153,7 +153,7 @@ def prepare(args):
         if replay and receipt != replay:
             raise RuntimeError("Prepared source differs from validation build inputs")
         verify(staging, receipt)
-        write_receipt(staging / ".git" / "sr-build.json", receipt)
+        write_receipt(staging / ".git" / "silvroute-build.json", receipt)
         os.rename(staging, DEST)
         return receipt
     finally:

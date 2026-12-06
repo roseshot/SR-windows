@@ -1,4 +1,4 @@
-//! HTTP/1.x proxy semantics owned by SR; Hyper handles message framing and
+//! HTTP/1.x proxy semantics owned by Silvroute; Hyper handles message framing and
 //! upgrades. Reuse the core's outbound HTTP connection pool and TCP tunnel.
 
 use std::{
@@ -10,7 +10,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, combinators::BoxBody};
 use hyper::{
-    HeaderMap, Method, Request, Response, StatusCode, Uri, Version, body::Incoming,
+    HeaderMap, Method, Request, Response, StatusCode, Uri, Version,
+    body::Incoming,
     header::{self, HeaderValue},
     http::uri::{Authority, Scheme},
     server::conn::http1,
@@ -74,7 +75,7 @@ impl Proxy {
             let mut response = empty(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
             response.headers_mut().insert(
                 header::PROXY_AUTHENTICATE,
-                HeaderValue::from_static("Basic realm=\"SR Windows\", charset=\"UTF-8\""),
+                HeaderValue::from_static("Basic realm=\"Silvroute\", charset=\"UTF-8\""),
             );
             return Ok(response);
         }
@@ -121,7 +122,10 @@ impl Proxy {
         // RFC 9112: an absolute-form request's authority overrides Host.
         request.headers_mut().insert(header::HOST, host);
         request.headers_mut().append(header::VIA, via(version));
-        match client.send_request(self.context, request, Some(&self.balancer)).await {
+        match client
+            .send_request(self.context, request, Some(&self.balancer))
+            .await
+        {
             Ok(mut response) => {
                 let received = response.version();
                 strip_hop_headers(response.headers_mut());
@@ -136,9 +140,9 @@ impl Proxy {
 
 fn via(version: Version) -> HeaderValue {
     HeaderValue::from_static(match version {
-        Version::HTTP_10 => "1.0 sr-windows",
-        Version::HTTP_2 => "2 sr-windows",
-        _ => "1.1 sr-windows",
+        Version::HTTP_10 => "1.0 silvroute",
+        Version::HTTP_2 => "2 silvroute",
+        _ => "1.1 silvroute",
     })
 }
 
@@ -298,7 +302,10 @@ mod tests {
     #[test]
     fn connection_nominated_headers_and_proxy_credentials_are_removed() {
         let mut headers = HeaderMap::new();
-        headers.insert(header::CONNECTION, HeaderValue::from_static("X-Private, close"));
+        headers.insert(
+            header::CONNECTION,
+            HeaderValue::from_static("X-Private, close"),
+        );
         headers.insert("x-private", HeaderValue::from_static("secret"));
         headers.insert(
             header::PROXY_AUTHORIZATION,

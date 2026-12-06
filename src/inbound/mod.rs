@@ -1,4 +1,4 @@
-//! SR-owned loopback protocol frontend. Binding happens before worker readiness;
+//! Silvroute-owned loopback protocol frontend. Binding happens before worker readiness;
 //! the original accepted socket is handed directly to the routed outbound core.
 
 mod http;
@@ -23,7 +23,9 @@ pub(crate) fn build(
 ) -> InboundBuild {
     Box::pin(async move {
         let Some(ServerAddr::SocketAddr(addr)) = config.addr else {
-            return Err(io::Error::other("Local proxy requires a numeric listen address"));
+            return Err(io::Error::other(
+                "Local proxy requires a numeric listen address",
+            ));
         };
         if !addr.ip().is_loopback() {
             return Err(io::Error::other("Local proxy requires a loopback address"));
@@ -31,7 +33,7 @@ pub(crate) fn build(
         let socks = match config.protocol {
             ProtocolType::Socks => true,
             ProtocolType::Http => false,
-            _ => return Err(io::Error::other("Unsupported SR inbound protocol")),
+            _ => return Err(io::Error::other("Unsupported Silvroute inbound protocol")),
         };
         let udp = socks && config.mode.enable_udp();
         let listener = TcpListener::bind_with_opts(&addr, context.accept_opts()).await?;
@@ -58,8 +60,7 @@ pub(crate) fn build(
                             return;
                         }
                         if first[0] == 5 {
-                            let _ =
-                                socks::serve(stream, peer, context, balancer, auth, udp).await;
+                            let _ = socks::serve(stream, peer, context, balancer, auth, udp).await;
                             return;
                         }
                     }

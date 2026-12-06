@@ -112,10 +112,10 @@ def verify(dist, core, client_license):
             "Invalid reference metadata")
     # The client license is checked out separately on Windows. Permit only
     # newline conversion, not textual changes.
-    actual = (dist / "LICENSE-SR-windows.txt").read_bytes()
+    actual = (dist / "LICENSE-Silvroute.txt").read_bytes()
     require(actual.replace(b"\r\n", b"\n") == client_license.read_bytes().replace(b"\r\n", b"\n"),
             "Client license differs from source")
-    executable = dist / "sr-windows-x64.exe"
+    executable = dist / "silvroute.exe"
     require(64 <= executable.stat().st_size <= MAX_BINARY, "Invalid client executable size")
     with executable.open("rb") as stream:
         binary_header(stream, "pe", 0x8664, executable.name)

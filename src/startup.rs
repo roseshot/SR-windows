@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const VALUE: &str = "SR Windows";
+const VALUE: &str = "Silvroute";
 
 fn command() -> Result<String, String> {
     let path = std::env::current_exe().map_err(|_| "Unable to locate executable.")?;
@@ -45,7 +45,7 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     };
     // Do not overwrite or remove a registration owned by a different executable copy.
     if existing.as_ref().is_some_and(|value| value != &command) {
-        return Err("A different SR Windows startup entry already exists.".into());
+        return Err("A different Silvroute startup entry already exists.".into());
     }
     if enabled {
         key.set_value(VALUE, &command)

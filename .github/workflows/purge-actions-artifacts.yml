@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   purge:
-    if: github.repository == 'roseshot/SR-windows'
+    if: github.repository == 'roseshot/Silvroute'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

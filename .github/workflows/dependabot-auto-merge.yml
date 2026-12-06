@@ -15,7 +15,7 @@ jobs:
   auto-merge:
     name: Enable Dependabot Auto-Merge
     if: >-
-      github.repository == 'roseshot/SR-windows' &&
+      github.repository == 'roseshot/Silvroute' &&
       github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&

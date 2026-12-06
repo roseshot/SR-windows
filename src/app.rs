@@ -239,11 +239,7 @@ impl App {
                 }
                 #[cfg(not(windows))]
                 {
-                    Worker::start(
-                        config,
-                        self.proxies.local_auth.clone(),
-                        Default::default(),
-                    )
+                    Worker::start(config, self.proxies.local_auth.clone(), Default::default())
                 }
             });
         match result {
@@ -1024,7 +1020,7 @@ impl App {
         let diagnostics = column![];
 
         let content = column![
-            text("SR Windows").size(32),
+            text("Silvroute").size(32),
             text(status).size(20),
             text(self.traffic.summary()).size(14),
             diagnostics,

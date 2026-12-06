@@ -378,12 +378,12 @@ def forward_http(port, target, name, credentials):
         if observed != {
             "path": "/fixture?query=1", "host": authority,
             "proxy_authorization": False, "private_header": False,
-            "via": "1.1 sr-windows",
+            "via": "1.1 silvroute",
         }:
             raise AssertionError(f"Invalid origin request: {observed}")
         if response.getheader("X-Private-Response") is not None:
             raise AssertionError("Hop-by-hop response header was forwarded")
-        if response.getheader("Via") != "1.1 sr-windows":
+        if response.getheader("Via") != "1.1 silvroute":
             raise AssertionError("Missing proxy Via on response")
     finally:
         client.close()
@@ -407,7 +407,7 @@ def forward(ports, target, name, protocol, credentials=None):
             _, udp, response_header = udp_associate(stack, ports[0], target, credentials)
             encoded = name.encode("ascii")
             header = bytes([0, 0, 0, 3, len(encoded)]) + encoded + struct.pack("!H", target)
-            payload = f"SR-named-UDP:{name}".encode("ascii")
+            payload = f"Silvroute-named-UDP:{name}".encode("ascii")
             # Two exchanges also exercise the established UDP destination pin.
             for sequence in range(2):
                 data = bytes([sequence]) + payload
@@ -545,9 +545,9 @@ def run(executable, server_executable, output):
     stopped = []
     rejected = []
     auth_cases = []
-    with tempfile.TemporaryDirectory(prefix="sr-dns-") as directory, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(prefix="silvroute-dns-") as directory, ExitStack() as stack:
         folder = Path(directory)
-        binary = folder / "sr-windows.exe"
+        binary = folder / "silvroute.exe"
         shutil.copyfile(executable, binary)
         resources = folder / "resources"
         resources.mkdir()

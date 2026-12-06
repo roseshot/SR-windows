@@ -61,7 +61,7 @@ jobs:
           }
           git ls-files --error-unmatch Cargo.lock
       - name: Verify Rust formatting
-        run: cargo fmt --package sr-windows -- --check
+        run: cargo fmt --package silvroute -- --check
       - name: Lint all targets with Clippy
         run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
       - name: Run all target tests
@@ -78,8 +78,8 @@ jobs:
           & "$core/ssservice.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "ssservice smoke check failed" }
           New-Item -ItemType Directory -Path dist, core-package -Force | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/sr-windows.exe dist/sr-windows-x64.exe
-          Copy-Item LICENSE dist/LICENSE-SR-windows.txt
+          Copy-Item target/x86_64-pc-windows-msvc/release/silvroute.exe dist/silvroute.exe
+          Copy-Item LICENSE dist/LICENSE-Silvroute.txt
           foreach ($binary in @("ssserver", "ssservice", "sswinservice")) {
             Copy-Item "$core/$binary.exe" core-package/
           }
@@ -173,7 +173,7 @@ jobs:
           set -euo pipefail
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
           mkdir -p dist
-          gh release download "$RELEASE_TAG" --dir dist --pattern 'sr-windows-x64.exe' --pattern 'LICENSE-SR-windows.txt' --pattern 'shadowsocks-rust-patched-*.zip' --pattern 'shadowsocks-rust-patched-linux-*.tar.gz' --pattern '*-core.json'
+          gh release download "$RELEASE_TAG" --dir dist --pattern 'silvroute.exe' --pattern 'LICENSE-Silvroute.txt' --pattern 'shadowsocks-rust-patched-*.zip' --pattern 'shadowsocks-rust-patched-linux-*.tar.gz' --pattern '*-core.json'
       - name: Materialize exact corresponding core source
         run: |
           set -euo pipefail
@@ -192,10 +192,10 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          for name in sr-windows-x64.exe LICENSE-SR-windows.txt shadowsocks-rust-patched-windows-x64.zip shadowsocks-rust-patched-linux-x64.tar.gz shadowsocks-rust-patched-linux-arm64.tar.gz shadowsocks-rust-patched-source.tar.gz UPSTREAM.json; do
+          for name in silvroute.exe LICENSE-Silvroute.txt shadowsocks-rust-patched-windows-x64.zip shadowsocks-rust-patched-linux-x64.tar.gz shadowsocks-rust-patched-linux-arm64.tar.gz shadowsocks-rust-patched-source.tar.gz UPSTREAM.json; do
             test -s "$name"
           done
-          sha256sum sr-windows-x64.exe LICENSE-SR-windows.txt shadowsocks-rust-patched-*.zip shadowsocks-rust-patched-*.tar.gz UPSTREAM.json > SHA256SUMS.txt
+          sha256sum silvroute.exe LICENSE-Silvroute.txt shadowsocks-rust-patched-*.zip shadowsocks-rust-patched-*.tar.gz UPSTREAM.json > SHA256SUMS.txt
       - name: Complete verified draft release (never publish automatically)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -208,7 +208,7 @@ jobs:
           for receipt in windows-core.json linux-x64-core.json linux-arm64-core.json; do
             gh release delete-asset "$RELEASE_TAG" "$receipt" --yes
           done
-          expected=$(printf '%s\n' sr-windows-x64.exe LICENSE-SR-windows.txt shadowsocks-rust-patched-windows-x64.zip shadowsocks-rust-patched-linux-x64.tar.gz shadowsocks-rust-patched-linux-arm64.tar.gz shadowsocks-rust-patched-source.tar.gz UPSTREAM.json SHA256SUMS.txt | sort)
+          expected=$(printf '%s\n' silvroute.exe LICENSE-Silvroute.txt shadowsocks-rust-patched-windows-x64.zip shadowsocks-rust-patched-linux-x64.tar.gz shadowsocks-rust-patched-linux-arm64.tar.gz shadowsocks-rust-patched-source.tar.gz UPSTREAM.json SHA256SUMS.txt | sort)
           actual=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | sort)
           test "$expected" = "$actual"
           gh release edit "$RELEASE_TAG" --draft --title "$RELEASE_TAG" --notes "All automated packaging and controlled release gates passed. Review binaries and licenses before publishing. See SHA256SUMS.txt."

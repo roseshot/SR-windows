@@ -24,7 +24,7 @@ from memory_fixture import Echo, EchoServer, PAYLOAD, UdpEcho, connect_socks, ex
 
 TCP_COUNT = 16
 UDP_COUNT = 8
-UDP_PAYLOAD = b"SR-UDP-fixture" * 32
+UDP_PAYLOAD = b"Silvroute-UDP-fixture" * 32
 
 
 def serve(stack, server):
@@ -68,9 +68,9 @@ def run(executable, server_executable, output, method, combined):
         phase += '-combined'
     output.mkdir(parents=True, exist_ok=True)
     sampler = Path(__file__).with_name("measure-memory.ps1").resolve()
-    with tempfile.TemporaryDirectory(prefix="sr-proxy-workload-") as directory, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(prefix="silvroute-proxy-workload-") as directory, ExitStack() as stack:
         folder = Path(directory)
-        binary = folder / "sr-windows.exe"
+        binary = folder / "silvroute.exe"
         shutil.copyfile(executable, binary)
         tcp_echo = stack.enter_context(EchoServer(("127.0.0.1", 0), Echo))
         udp_echo = stack.enter_context(socketserver.UDPServer(("127.0.0.1", 0), UdpEcho))

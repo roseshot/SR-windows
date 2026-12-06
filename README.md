@@ -1,10 +1,10 @@
-# SR Windows
+# Silvroute
 
-A native Windows client for [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust), built with [Iced](https://github.com/iced-rs/iced).
+A lightweight adaptive routing proxy for Windows with native HTTP/SOCKS5 ingress, independent DNS routing, [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust) transport, and an [Iced](https://github.com/iced-rs/iced) desktop interface.
 
 ## Features
 
-- In-process Shadowsocks local service; no external sslocal process.
+- Native HTTP/SOCKS5 frontend and in-process Shadowsocks transport; no external sslocal process.
 - Iced with the tiny-skia software renderer; no WebView2, .NET, or Electron.
 - Standard Shadowsocks AEAD and AEAD-2022 encryption methods.
 - Manual server configuration and SIP002 share URL import (no external plugins).
@@ -28,7 +28,7 @@ Requires Windows 10/11, Git, Python 3, the Rust MSVC toolchain (Rust 1.100 or la
 
 The executable is produced at:
 
-    target/x86_64-pc-windows-msvc/release/sr-windows.exe
+    target/x86_64-pc-windows-msvc/release/silvroute.exe
 
 The MSVC C runtime is configured for static linking. Tokio and the GUI renderer are linked into the application; they do not require a separately installed runtime. Verify native DLL dependencies with dumpbin /DEPENDENTS and test the release on a clean Windows VM before distribution.
 
@@ -38,16 +38,16 @@ The [Windows Validation workflow](.github/workflows/windows-validation.yml) chec
 
 ## Releases
 
-Version tags matching `v*` trigger the [Windows Release Packaging workflow](.github/workflows/windows-release-packaging.yml). The same verified patched upstream tree is used for the SR Windows client and standalone Shadowsocks programs. After selected-version validation succeeds, the workflow creates an explicitly incomplete draft GitHub Release. Each platform builds and uploads its release files directly to that draft; a final job checks the complete asset set, matching core receipts, archive contents, PE/ELF target architectures, upstream licenses and unchanged systemd templates before generating checksums and marking the draft complete. It never publishes automatically. The completed draft contains:
+Version tags matching `v*` trigger the [Windows Release Packaging workflow](.github/workflows/windows-release-packaging.yml). The same verified patched upstream tree is used for the Silvroute client and standalone Shadowsocks programs. After selected-version validation succeeds, the workflow creates an explicitly incomplete draft GitHub Release. Each platform builds and uploads its release files directly to that draft; a final job checks the complete asset set, matching core receipts, archive contents, PE/ELF target architectures, upstream licenses and unchanged systemd templates before generating checksums and marking the draft complete. It never publishes automatically. The completed draft contains:
 
-- `sr-windows-x64.exe` (Windows client).
+- `silvroute.exe` (Windows client).
 - `shadowsocks-rust-patched-windows-x64.zip` (`ssserver.exe`, `ssservice.exe`, `sswinservice.exe`).
 - `shadowsocks-rust-patched-linux-x64.tar.gz` and `shadowsocks-rust-patched-linux-arm64.tar.gz` (`ssserver`, `ssservice`, unmodified upstream systemd templates; native glibc builds, not universal static binaries).
 - `shadowsocks-rust-patched-source.tar.gz`, `UPSTREAM.json`, licenses and `SHA256SUMS.txt`.
 
-GitHub Actions artifact storage is prohibited. Independent validation jobs reconstruct the core from the selected tag and compare the canonical receipt SHA-256 using small job outputs. A moving candidate tag or independently resolved lockfile mismatch fails validation rather than mixing sources. Platform packages are sent only to the draft GitHub Release as release assets; a failed packaging run leaves an incomplete, unpublished draft for review and cleanup. The CLI programs use explicit AEAD/AEAD-2022 and service features; the SR Windows-specific routing extension is enabled only in the embedding client. Standalone server/services use the upstream implementation and do not require a modified server protocol. Review binaries and complete third-party license materials before publishing the draft. The application and upstream Cargo.lock files are committed; update them deliberately when changing dependencies or the selected upstream. The release workflow enforces both lockfiles. Selected-version CI and release packaging install the exact Rust version in upstream/rust-toolchain.txt; candidate validation can use current stable.
+GitHub Actions artifact storage is prohibited. Independent validation jobs reconstruct the core from the selected tag and compare the canonical receipt SHA-256 using small job outputs. A moving candidate tag or independently resolved lockfile mismatch fails validation rather than mixing sources. Platform packages are sent only to the draft GitHub Release as release assets; a failed packaging run leaves an incomplete, unpublished draft for review and cleanup. The CLI programs use explicit AEAD/AEAD-2022 and service features; the Silvroute-specific routing extension is enabled only in the embedding client. Standalone server/services use the upstream implementation and do not require a modified server protocol. Review binaries and complete third-party license materials before publishing the draft. The application and upstream Cargo.lock files are committed; update them deliberately when changing dependencies or the selected upstream. The release workflow enforces both lockfiles. Selected-version CI and release packaging install the exact Rust version in upstream/rust-toolchain.txt; candidate validation can use current stable.
 
-Published downloads will be available under [Releases](https://github.com/roseshot/SR-windows/releases).
+Published downloads will be available under [Releases](https://github.com/roseshot/Silvroute/releases).
 
 ## Usage
 
@@ -67,8 +67,8 @@ Local readiness does not prove that the remote server is reachable or that its c
 The only application configuration is config.toml beside the executable. Copy [config.example.toml](config.example.toml) or select **Save configuration** in the UI to create it and enable auto-save. Existing configuration is loaded at startup. **Delete saved configuration** removes the file and disables auto-save without clearing the in-memory list. Unapplied editor changes are discarded when changing selection. Manual edits require loading the configuration again or restarting the application.
 
 ```text
-SR-Windows/
-  sr-windows.exe
+Silvroute/
+  silvroute.exe
   config.toml
   resources/
     geosite.dat
@@ -145,7 +145,7 @@ See [ROADMAP.md](ROADMAP.md) for implementation scope and release criteria.
 
 ## Adaptive routing (experimental)
 
-Shadowsocks package versions follow the selected official tag without local version rewrites; the wire protocol is retained. Dependencies use the official selected tag plus the independent patch series in this repository. SR Windows explicitly enables the `local-routing-extension` feature and uses the extension constructor even when adaptive learning is disabled. The patched core's normal `Server::new` path retains its pre-extension ACL and DNS behavior.
+Shadowsocks package versions follow the selected official tag without local version rewrites; the wire protocol is retained. Dependencies use the official selected tag plus the independent patch series in this repository. Silvroute explicitly enables the `local-routing-extension` feature and uses the extension constructor even when adaptive learning is disabled. The patched core's normal `Server::new` path retains its pre-extension ACL and DNS behavior.
 Enable routing with a proxy default and set `[routing.adaptive]` `enabled = true` in config.toml.
 Existing explicit domain ACL rules take precedence over learned decisions. The optional Direct-domain GeoIP policy is independent of learning.
 By default unknown destinations remain proxied. `allow_direct_unknown = true` explicitly permits
@@ -182,7 +182,7 @@ Direct DNS and Proxy DNS have independent optional EDNS Client Subnet (ECS) over
 
 The default listener is 127.0.0.1:1053 (TCP and UDP). Point a DNS-capable application at this listener explicitly. Windows adapter DNS settings are not changed, and ordinary application DNS requests may still use system DNS. This is not system-wide interception or DNS leak prevention. REJECT routing is not implemented.
 
-QUIC v1/v2 client Initial observation uses rustls's existing public Initial key derivation and packet protection implementation. It is enabled in SR Windows's existing rustls build and reports aggregate Direct/Proxy Initial packet counts, visible SNI and named-target mismatches in route diagnostics. It does not authenticate the peer, recover any session/application keys, inspect encrypted application traffic, train TCP models, or change UDP routing. Only the first Initial in a client datagram is inspected; a complete ClientHello may span multiple CRYPTO frames within that packet. Cross-packet CRYPTO reassembly, packet-number reconstruction and ECH inner names are not supported. Retransmitted Initials may be counted again. No destination history or payload is retained for this diagnostic, and original datagrams are forwarded unchanged.
+QUIC v1/v2 client Initial observation uses rustls's existing public Initial key derivation and packet protection implementation. It is enabled in Silvroute’s existing rustls build and reports aggregate Direct/Proxy Initial packet counts, visible SNI and named-target mismatches in route diagnostics. It does not authenticate the peer, recover any session/application keys, inspect encrypted application traffic, train TCP models, or change UDP routing. Only the first Initial in a client datagram is inspected; a complete ClientHello may span multiple CRYPTO frames within that packet. Cross-packet CRYPTO reassembly, packet-number reconstruction and ECH inner names are not supported. Retransmitted Initials may be counted again. No destination history or payload is retained for this diagnostic, and original datagrams are forwarded unchanged.
 
 ## Native inbound architecture
 
@@ -192,7 +192,7 @@ HTTP Basic authentication scheme matching is case-insensitive and the challenge 
 
 ## Local HTTP/SOCKS5 listeners and authentication
 
-Set the SOCKS5 and HTTP ports to the same value for a single mixed TCP listener; different values retain the separate HTTP listener. The SR-owned mixed TCP listener dispatches SOCKS5 and HTTP directly, with an optional dedicated HTTP listener when ports differ. Both bind to loopback. SOCKS5 UDP relay endpoints are allocated by UDP ASSOCIATE, not exposed as a shared unauthenticated UDP listener.
+Set the SOCKS5 and HTTP ports to the same value for a single mixed TCP listener; different values retain the separate HTTP listener. The Silvroute-owned mixed TCP listener dispatches SOCKS5 and HTTP directly, with an optional dedicated HTTP listener when ports differ. Both bind to loopback. SOCKS5 UDP relay endpoints are allocated by UDP ASSOCIATE, not exposed as a shared unauthenticated UDP listener.
 
 Configure the same optional local username/password for HTTP Basic and SOCKS5 RFC 1929 under Local listeners. Apply while stopped, then save the configuration. The credentials are independent of the remote Shadowsocks password and are not included in exported node URLs. In TOML:
 
@@ -206,7 +206,7 @@ Both empty disables authentication. Both populated requires authentication for b
 
 ## Windows system proxy
 
-Automatic system proxy is disabled by default. Enable it before starting the local service. The current user's WinINet LAN proxy is changed only after local listeners are constructed, and the original flags and server are restored on shutdown. Existing bypass exclusions and the PAC URL are left unchanged; PAC and automatic detection are inactive while SR Windows owns the proxy. A global mutex prevents competing SR Windows instances from acquiring the same lease. A durable per-user registry recovery record (not application configuration) is flushed before modifying Windows settings. Restart SR Windows after an unexpected exit to recover the original settings, provided the current settings still match the values SR Windows applied. External changes are not overwritten. If recovery reports an error, inspect Windows proxy settings before continuing. This is not WinHTTP, VPN, TUN, or a system-wide kill switch.
+Automatic system proxy is disabled by default. Enable it before starting the local service. The current user's WinINet LAN proxy is changed only after local listeners are constructed, and the original flags and server are restored on shutdown. Existing bypass exclusions and the PAC URL are left unchanged; PAC and automatic detection are inactive while Silvroute owns the proxy. A global mutex prevents competing Silvroute instances from acquiring the same lease. A durable per-user registry recovery record (not application configuration) is flushed before modifying Windows settings. Restart Silvroute after an unexpected exit to recover the original settings, provided the current settings still match the values Silvroute applied. External changes are not overwritten. If recovery reports an error, inspect Windows proxy settings before continuing. This is not WinHTTP, VPN, TUN, or a system-wide kill switch.
 
 ## Memory and learner diagnostics
 
@@ -226,7 +226,7 @@ Use **Tunnel test** to measure the time for a Shadowsocks TCP connection and HTT
 
 ## Application instance
 
-Only one SR Windows instance may run per interactive Windows session. A second launch displays a native message directing the user to the existing tray instance. The mutex is held for the GUI lifetime and is released by Windows after process termination. This does not replace the separate system proxy recovery lock.
+Only one Silvroute instance may run per interactive Windows session. A second launch displays a native message directing the user to the existing tray instance. The mutex is held for the GUI lifetime and is released by Windows after process termination. This does not replace the separate system proxy recovery lock.
 
 ## Architecture
 
@@ -256,7 +256,7 @@ Dependabot checks Cargo and GitHub Actions dependencies every Tuesday at 05:00 U
 ## Development
 
     python scripts/prepare-core.py
-    cargo fmt --package sr-windows
+    cargo fmt --package silvroute
     cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings
     cargo test --target x86_64-pc-windows-msvc --all-targets
     cargo build --target x86_64-pc-windows-msvc
@@ -269,4 +269,4 @@ This is the initial client implementation. It does not yet support TUN. Those fe
 
 ## License
 
-SR Windows is licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only). See [LICENSE](LICENSE). Upstream projects retain their respective licenses; their copyright and license notices must be preserved when distributing binaries.
+Silvroute is licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only). See [LICENSE](LICENSE). Upstream projects retain their respective licenses; their copyright and license notices must be preserved when distributing binaries.

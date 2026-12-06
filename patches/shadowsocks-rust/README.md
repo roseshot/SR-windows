@@ -3,7 +3,7 @@
 The source patches are independent of the upstream release selector. The ordered
 `series` file lists patches by concern. Do not add version-specific filenames,
 lockfile diffs, a permanent expected result tree, or a separate fork dependency.
-The series is limited to additive routing extension modules, narrow opt-in hooks, embedding interfaces and regression tests. SR owns its HTTP/SOCKS inbound implementation outside the patch series. The opt-in embedding constructor binds application listeners with the initialized per-listener routing context and exports the existing routed TCP tunnel operation. Do not modify upstream transport, crypto, service launchers, ACL storage or existing public API signatures. Independent bug fixes belong upstream, not in this patch series. Do not patch dependency versions, Cargo.lock, Dockerfile, documentation, systemd units or unrelated TUN features. The sole manifest exception is the two-line opt-in local-routing-extension feature declaration, required to compile and isolate the routing hooks. The preparation script checks this scope before applying patches.
+The series is limited to additive routing extension modules, narrow opt-in hooks, embedding interfaces and regression tests. Silvroute owns its HTTP/SOCKS inbound implementation outside the patch series. The opt-in embedding constructor binds application listeners with the initialized per-listener routing context and exports the existing routed TCP tunnel operation. Do not modify upstream transport, crypto, service launchers, ACL storage or existing public API signatures. Independent bug fixes belong upstream, not in this patch series. Do not patch dependency versions, Cargo.lock, Dockerfile, documentation, systemd units or unrelated TUN features. The sole manifest exception is the two-line opt-in local-routing-extension feature declaration, required to compile and isolate the routing hooks. The preparation script checks this scope before applying patches.
 
 ## Build the selected version
 
@@ -45,8 +45,8 @@ by concern, and regenerate only the relevant patch with git diff --binary
 are added or removed. The generated .upstream/ checkout must not be committed.
 Move or remove it explicitly after saving local changes when inputs change.
 
-The tagged SR Windows release requires the full selected-version validation workflow to pass before packaging. It then verifies and compares independently generated
+The tagged Silvroute release requires the full selected-version validation workflow to pass before packaging. It then verifies and compares independently generated
 build receipts from every platform before creating one draft with client,
 patched service binaries, corresponding source, licenses and checksums. Linux packages contain the official, unmodified systemd unit templates.
 The upstream package version and wire protocol are not rewritten by patches.
-The core retains upstream MIT licensing; SR Windows is AGPL-3.0-only.
+The core retains upstream MIT licensing; Silvroute is AGPL-3.0-only.

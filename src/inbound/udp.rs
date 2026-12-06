@@ -31,10 +31,12 @@ struct Writer(Arc<UdpSocket>);
 impl UdpInboundWrite for Writer {
     async fn send_to(&self, peer: SocketAddr, remote: &Address, data: &[u8]) -> io::Result<()> {
         let address = match remote {
-            Address::SocketAddress(SocketAddr::V6(address)) => match address.ip().to_ipv4_mapped() {
-                Some(ip) => Address::SocketAddress(SocketAddr::new(ip.into(), address.port())),
-                None => remote.clone(),
-            },
+            Address::SocketAddress(SocketAddr::V6(address)) => {
+                match address.ip().to_ipv4_mapped() {
+                    Some(ip) => Address::SocketAddress(SocketAddr::new(ip.into(), address.port())),
+                    None => remote.clone(),
+                }
+            }
             _ => remote.clone(),
         };
         let header = UdpAssociateHeader::new(0, address);
@@ -69,9 +71,11 @@ async fn bind(context: &ServiceContext, local: SocketAddr) -> io::Result<UdpSock
     if first.local_addr()?.port() == local.port() {
         // TCP and UDP port namespaces are separate. Keep the first bound
         // while choosing a genuinely private relay endpoint.
-        Ok(shadowsocks::net::UdpSocket::listen_with_opts(&addr, context.accept_opts())
-            .await?
-            .into())
+        Ok(
+            shadowsocks::net::UdpSocket::listen_with_opts(&addr, context.accept_opts())
+                .await?
+                .into(),
+        )
     } else {
         Ok(first)
     }
@@ -103,7 +107,10 @@ pub(super) async fn associate(
     let (mut manager, interval, mut keepalive) =
         UdpAssociationManager::new(context, Writer(socket.clone()), None, None, balancer);
     let mut timer = time::interval(interval);
-    let mut expected = Peer { ip: peer.ip(), port };
+    let mut expected = Peer {
+        ip: peer.ip(),
+        port,
+    };
     let mut buffer = vec![0; MAXIMUM_UDP_PAYLOAD_SIZE];
     let mut control_byte = [0];
     loop {

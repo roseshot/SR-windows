@@ -11,7 +11,7 @@ use windows_sys::Win32::{
 pub struct Instance(HANDLE);
 
 pub fn acquire() -> Option<Instance> {
-    let name: Vec<u16> = "Local\\SR-Windows-Instance"
+    let name: Vec<u16> = "Local\\Silvroute-Instance"
         .encode_utf16()
         .chain(Some(0))
         .collect();
@@ -28,7 +28,7 @@ pub fn acquire() -> Option<Instance> {
             // SAFETY: This handle was opened successfully but is not owned.
             unsafe { CloseHandle(handle) };
             let message = if result == WAIT_TIMEOUT {
-                "SR Windows is already running. Open it from the system tray."
+                "Silvroute is already running. Open it from the system tray."
             } else {
                 "Unable to acquire the application instance lock."
             };
@@ -39,7 +39,7 @@ pub fn acquire() -> Option<Instance> {
 }
 
 fn notify(message: &str) {
-    let title: Vec<u16> = "SR Windows".encode_utf16().chain(Some(0)).collect();
+    let title: Vec<u16> = "Silvroute".encode_utf16().chain(Some(0)).collect();
     let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
     // SAFETY: Both strings remain valid for the synchronous message box.
     unsafe {

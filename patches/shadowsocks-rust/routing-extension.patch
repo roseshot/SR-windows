@@ -1054,7 +1054,7 @@ new file mode 100644
 +
 +type CacheKey = (String, SocketAddr, bool);
 +// Only a bounded decision bit is cached, not the alias names. ACL is immutable
-+// within the SR Windows service generation.
++// within the Silvroute service generation.
 +type Answer = Result<(Vec<IpAddr>, bool), DnsFailure>;
 +
 +pub(crate) struct ResolvedCandidates {

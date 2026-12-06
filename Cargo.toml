@@ -1,9 +1,9 @@
 [package]
-name = "sr-windows"
+name = "silvroute"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "A native Windows client for shadowsocks-rust"
+description = "A lightweight adaptive routing proxy with native HTTP and SOCKS5 ingress"
 license = "AGPL-3.0-only"
 publish = false
 

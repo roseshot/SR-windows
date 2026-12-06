@@ -1,7 +1,7 @@
 # Windows client memory validation
 
 Approximately 32 MB of private committed memory in representative steady-state
-operation is a soft reference for the entire SR Windows process, not a runtime
+operation is a soft reference for the entire Silvroute process, not a runtime
 limit or release criterion. Record actual samples, not model-size estimates.
 Working set and transient peaks are reported separately. Investigate sustained
 growth and regressions when useful.
@@ -12,7 +12,7 @@ Build an optimized Windows x64 client, prepare the selected upstream source, and
 run the executable on a real Windows desktop. Use a test profile and a controlled
 server and resource data set. Do not enable the system proxy merely to benchmark.
 
-In PowerShell, find the PID using `Get-Process sr-windows`, then run:
+In PowerShell, find the PID using `Get-Process silvroute`, then run:
 
 ```powershell
 ./scripts/measure-memory.ps1 -ProcessId 1234 -Phase idle -WarmupSeconds 15 -Samples 60

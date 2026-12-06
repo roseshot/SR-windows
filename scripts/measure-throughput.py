@@ -106,9 +106,9 @@ def trial(binary, folder, ports, target, enabled):
 
 def run(executable, server_executable, output):
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="sr-throughput-") as directory, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(prefix="silvroute-throughput-") as directory, ExitStack() as stack:
         folder = Path(directory)
-        binary = folder / "sr-windows.exe"
+        binary = folder / "silvroute.exe"
         shutil.copyfile(executable, binary)
         subprocess.run([
             sys.executable, str(Path(__file__).with_name("generate-geosite-fixture.py")),

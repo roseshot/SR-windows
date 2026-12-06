@@ -21,7 +21,7 @@ use windows_sys::Win32::{
 };
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
-const STATE_KEY: &str = r"Software\SR Windows\SystemProxy";
+const STATE_KEY: &str = r"Software\Silvroute\SystemProxy";
 const JOURNAL: &str = "Recovery";
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -42,7 +42,7 @@ struct Lock(HANDLE);
 
 impl Lock {
     fn acquire() -> Result<Self, String> {
-        let name: Vec<u16> = "Global\\SR-Windows-SystemProxy"
+        let name: Vec<u16> = "Global\\Silvroute-SystemProxy"
             .encode_utf16()
             .chain(Some(0))
             .collect();
