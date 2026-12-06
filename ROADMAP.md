@@ -72,8 +72,12 @@ intermediate commits, pull requests or development branches.
   generation DNS relay, independently of loopback DNS listener enablement;
   its selected upstream is never the arbitrary captured destination. The IP
   stack terminates TCP/UDP only; it does not own policy. Explicit physical-interface binding protects egress from capture.
-  Normalize IPv4-mapped UDP responses before matching the pinned IPv4 flow;
-  reject unrelated sources and responses from the other egress.
+  Native IPv6 TCP/UDP ingress is opt-in with MTU >= 1280 and operator-owned
+  IPv6 addresses/routes. Reject unsupported extension headers, fragments,
+  jumbograms and scoped link-local endpoints before stack dispatch.
+  Normalize IPv4-mapped UDP responses only into IPv4 pins; preserve native
+  IPv6 pins and reject cross-family, unrelated and wrong-egress replies.
+  DNS UDP truncation and reply limits account for the actual IP family.
   Linux automatic IPv4 capture is opt-in and owns a fresh nonpersistent TUN
   link, two add-only /1 routes and systemd-resolved per-link DNS. Closing the
   link removes its routes and DNS state; the physical default and other links
@@ -87,7 +91,7 @@ intermediate commits, pull requests or development branches.
   routing remains available on all three platforms. Linux privileged namespace
   tests cover acquisition, conflict rollback and repeated device lifetimes.
   Windows and macOS have unprivileged contract tests and opt-in privileged
-  disposable VM tests. Real desktop DNS validation, IPv6 system capture and
+  disposable VM tests. Real desktop DNS validation, automatic IPv6 system capture and
   driver packaging remain separate acceptance work. General IP-only GeoIP remains out of scope. No claim of
   DNS authenticity, full-system leak prevention or verified application success.
 - Existing configuration schema only; no legacy migration.

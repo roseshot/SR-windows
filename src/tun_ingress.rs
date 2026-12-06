@@ -16,6 +16,7 @@ pub struct Settings {
     pub mtu: u16,
     pub outbound_interface: String,
     pub automatic: bool,
+    pub ipv6: bool,
 }
 
 impl Default for Settings {
@@ -28,6 +29,7 @@ impl Default for Settings {
             mtu: 1500,
             outbound_interface: String::new(),
             automatic: false,
+            ipv6: false,
         }
     }
 }
@@ -66,6 +68,9 @@ impl Settings {
             return Err(
                 "Automatic TUN requires an unnamed 198.18.0.1/30 interface and MTU >= 576.".into(),
             );
+        }
+        if self.ipv6 && self.mtu < 1280 {
+            return Err("IPv6 TUN requires an MTU of at least 1280.".into());
         }
         let outbound = self.outbound_interface.trim();
         if outbound.is_empty()
@@ -125,7 +130,11 @@ mod plane {
     use netstack_smoltcp::{StackBuilder, TcpListener, UdpSocket, udp::WriteHalf};
     use shadowsocks::relay::Address;
     use shadowsocks_service::local::net::{UdpAssociationManager, UdpInboundWrite};
-    use std::{ffi::CString, net::SocketAddr, sync::OnceLock};
+    use std::{
+        ffi::CString,
+        net::{Ipv6Addr, SocketAddr},
+        sync::OnceLock,
+    };
     use tokio::{sync::Mutex, task::JoinSet, time};
     use tun::AbstractDevice;
     #[cfg(windows)]
@@ -215,8 +224,8 @@ mod plane {
             Some(device.tun_luid())
         };
         let mtu = device.mtu().map_err(io::Error::other)?;
-        if mtu < 68 {
-            return Err(io::Error::other("Invalid IPv4 device MTU"));
+        if mtu < 68 || (settings.ipv6 && mtu < 1280) {
+            return Err(io::Error::other("Invalid TUN device MTU"));
         }
         let (stack, runner, udp, tcp) = StackBuilder::default()
             .enable_tcp(true)
@@ -253,13 +262,14 @@ mod plane {
         } else {
             None
         };
+        let ipv6 = settings.ipv6;
         let device = device.into_framed();
         let run: ListenerRun = Box::pin(async move {
             #[cfg(any(windows, target_os = "macos"))]
             let _lease = lease;
             tokio::select! {
                 result = runner => result,
-                result = pump(device, stack) => result,
+                result = pump(device, stack, ipv6) => result,
                 result = tcp_flows(tcp, outbound.clone(), dns.clone()) => result,
                 result = udp_flows(udp, outbound, dns, mtu) => result,
             }
@@ -271,35 +281,65 @@ mod plane {
         })
     }
 
-    // The initial interface is IPv4. Reject malformed packets before entering
-    // the stack, including incomplete UDP/TCP headers that would close a
-    // datagram stream. Fragmentation and other IP protocols are not supported.
-    fn supported_packet(bytes: &[u8]) -> bool {
-        if bytes.len() < 20 || bytes[0] >> 4 != 4 {
+    // The upstream stack dispatches on the base IP header's protocol. Reject
+    // extension headers, fragments and jumbograms before stack dispatch.
+    // Malformed UDP must be dropped here rather than closing its stream.
+    fn supported_packet(bytes: &[u8], ipv6: bool) -> bool {
+        let Some(version) = bytes.first().map(|byte| byte >> 4) else {
             return false;
-        }
-        let header = usize::from(bytes[0] & 15) * 4;
-        let length = usize::from(u16::from_be_bytes([bytes[2], bytes[3]]));
-        if header < 20
-            || length != bytes.len()
-            || header > length
-            || u16::from_be_bytes([bytes[6], bytes[7]]) & 0x3fff != 0
-        {
-            return false;
-        }
-        let payload = &bytes[header..];
-        match bytes[9] {
+        };
+        let (protocol, payload) = match version {
+            4 if bytes.len() >= 20 => {
+                let header = usize::from(bytes[0] & 15) * 4;
+                let length = usize::from(u16::from_be_bytes([bytes[2], bytes[3]]));
+                if header < 20
+                    || length != bytes.len()
+                    || header > length
+                    || u16::from_be_bytes([bytes[6], bytes[7]]) & 0x3fff != 0
+                {
+                    return false;
+                }
+                (bytes[9], &bytes[header..])
+            }
+            6 if ipv6 && bytes.len() >= 40 => {
+                let length = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+                if length == 0 || length + 40 != bytes.len() {
+                    return false;
+                }
+                for field in [&bytes[8..24], &bytes[24..40]] {
+                    let ip = Ipv6Addr::from(<[u8; 16]>::try_from(field).unwrap());
+                    // Raw IP frames carry no link-local scope ID. Mapped
+                    // addresses are transport representations, not IPv6 flows.
+                    if ip.is_unicast_link_local()
+                        || ip.to_ipv4_mapped().is_some()
+                        || ip.is_unspecified()
+                        || ip.is_multicast()
+                    {
+                        return false;
+                    }
+                }
+                (bytes[6], &bytes[40..])
+            }
+            _ => return false,
+        };
+        match protocol {
             6 => netstack_smoltcp::smoltcp::wire::TcpPacket::new_checked(payload).is_ok(),
             17 => {
                 netstack_smoltcp::smoltcp::wire::UdpPacket::new_checked(payload).is_ok()
                     && payload.len() >= 8
                     && usize::from(u16::from_be_bytes([payload[4], payload[5]])) == payload.len()
+                    && (version == 4 || payload[6..8] != [0, 0])
             }
             _ => false,
         }
     }
 
-    async fn pump<D, S>(device: D, stack: S) -> io::Result<()>
+    fn udp_payload_limit(mtu: u16, address: SocketAddr) -> usize {
+        let header = if address.is_ipv4() { 20 } else { 40 };
+        usize::from(mtu).saturating_sub(header + 8)
+    }
+
+    async fn pump<D, S>(device: D, stack: S, ipv6: bool) -> io::Result<()>
     where
         D: Stream<Item = io::Result<Vec<u8>>> + Sink<Vec<u8>, Error = io::Error> + Unpin,
         S: Stream<Item = io::Result<Vec<u8>>> + Sink<Vec<u8>, Error = io::Error> + Unpin,
@@ -312,7 +352,7 @@ mod plane {
             result = async {
                 while let Some(packet) = device_rx.next().await {
                     let packet = packet?;
-                    if supported_packet(&packet) {
+                    if supported_packet(&packet, ipv6) {
                         stack_tx.send(packet).await?;
                     }
                 }
@@ -365,23 +405,26 @@ mod plane {
         direct: bool,
         pins: Pins,
         output: PacketWriter,
+        mtu: u16,
     }
 
     impl UdpInboundWrite for Writer {
         async fn send_to(&self, peer: SocketAddr, remote: &Address, data: &[u8]) -> io::Result<()> {
-            // The official dual-stack UDP transport can report IPv4 peers
-            // as mapped IPv6 addresses. Match the IPv4 flow before writing
-            // an IPv4 packet, and never inject a native IPv6 response.
-            let remote = match remote {
-                Address::SocketAddress(SocketAddr::V4(address)) => SocketAddr::V4(*address),
-                Address::SocketAddress(SocketAddr::V6(address)) => {
-                    let Some(ip) = address.ip().to_ipv4_mapped() else {
-                        return Ok(());
-                    };
-                    SocketAddr::new(ip.into(), address.port())
-                }
-                Address::DomainNameAddress(..) => return Ok(()),
+            // Normalize mapped IPv4 only into IPv4 flows. Native IPv6
+            // stays IPv6; no cross-family or unpinned replies may be injected.
+            let Address::SocketAddress(remote) = remote else {
+                return Ok(());
             };
+            let remote = match remote {
+                SocketAddr::V6(address) => match address.ip().to_ipv4_mapped() {
+                    Some(ip) => SocketAddr::new(ip.into(), address.port()),
+                    None => *remote,
+                },
+                SocketAddr::V4(_) => *remote,
+            };
+            if peer.is_ipv4() != remote.is_ipv4() || data.len() > udp_payload_limit(self.mtu, peer) {
+                return Ok(());
+            }
             let pins = self
                 .pins
                 .get()
@@ -409,13 +452,13 @@ mod plane {
         // its selected egress, expiring with the association's idle lifetime.
         let mut tasks = JoinSet::new();
         let pins = Arc::new(OnceLock::new());
-        let dns_limit = usize::from(mtu) - 20 - 8;
         let (mut proxied, interval, mut proxy_keepalive) = UdpAssociationManager::new(
             outbound.context.clone(),
             Writer {
                 direct: false,
                 pins: pins.clone(),
                 output: output.clone(),
+                mtu,
             },
             None,
             None,
@@ -427,6 +470,7 @@ mod plane {
                 direct: true,
                 pins: pins.clone(),
                 output: output.clone(),
+                mtu,
             },
             None,
             None,
@@ -447,7 +491,8 @@ mod plane {
                         let relay = dns.clone();
                         let output = output.clone();
                         tasks.spawn(async move {
-                            if let Ok(response) = relay.udp(&payload, dns_limit).await {
+                            let limit = udp_payload_limit(mtu, peer);
+                            if let Ok(response) = relay.udp(&payload, limit).await {
                                 let _ = output.lock().await.send((response, destination, peer)).await;
                             }
                         });
@@ -515,21 +560,105 @@ mod plane {
         fn rejects_malformed_and_fragmented_packets_without_stopping_stack() {
             let udp = [0, 1, 0, 53, 0, 8, 0, 0];
             let valid = packet(17, &udp);
-            assert!(supported_packet(&valid));
-            assert!(!supported_packet(&valid[..valid.len() - 1]));
-            assert!(!supported_packet(&packet(17, &udp[..7])));
+            assert!(supported_packet(&valid, true));
+            assert!(!supported_packet(&valid[..valid.len() - 1], true));
+            assert!(!supported_packet(&packet(17, &udp[..7]), true));
             let mut fragment = valid.clone();
             fragment[6] = 0x20;
-            assert!(!supported_packet(&fragment));
-            assert!(supported_packet(&valid));
+            assert!(!supported_packet(&fragment, true));
+            assert!(supported_packet(&valid, true));
+        }
+
+        fn packet_v6(
+            protocol: u8,
+            payload: &[u8],
+            source: Ipv6Addr,
+            destination: Ipv6Addr,
+        ) -> Vec<u8> {
+            let mut packet = vec![0; 40];
+            packet[0] = 0x60;
+            packet[4..6].copy_from_slice(&(payload.len() as u16).to_be_bytes());
+            packet[6] = protocol;
+            packet[7] = 64;
+            packet[8..24].copy_from_slice(&source.octets());
+            packet[24..40].copy_from_slice(&destination.octets());
+            packet.extend_from_slice(payload);
+            let mut pseudo = Vec::new();
+            pseudo.extend_from_slice(&source.octets());
+            pseudo.extend_from_slice(&destination.octets());
+            pseudo.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            pseudo.extend_from_slice(&[0, 0, 0, protocol]);
+            pseudo.extend_from_slice(payload);
+            let mut sum = 0u32;
+            for pair in pseudo.chunks(2) {
+                sum += u32::from(u16::from_be_bytes([pair[0], pair.get(1).copied().unwrap_or(0)]));
+            }
+            while sum > 0xffff {
+                sum = (sum & 0xffff) + (sum >> 16);
+            }
+            let checksum = !(sum as u16);
+            let checksum = if checksum == 0 { 0xffff } else { checksum };
+            let offset = if protocol == 17 { 46 } else { 56 };
+            packet[offset..offset + 2].copy_from_slice(&checksum.to_be_bytes());
+            packet
+        }
+
+        fn udp_datagram(port: u16, payload: &[u8]) -> Vec<u8> {
+            let mut datagram = vec![0x12, 0x34];
+            datagram.extend_from_slice(&port.to_be_bytes());
+            datagram.extend_from_slice(&(8 + payload.len() as u16).to_be_bytes());
+            datagram.extend_from_slice(&[0, 0]);
+            datagram.extend_from_slice(payload);
+            datagram
+        }
+
+        #[test]
+        fn ipv6_packet_validation_and_family_specific_mtu() {
+            let src = "fd00::1".parse().unwrap();
+            let dst = "2001:db8::1".parse().unwrap();
+            let udp = udp_datagram(53, b"dns");
+            let valid = packet_v6(17, &udp, src, dst);
+            assert!(supported_packet(&valid, true));
+            assert!(!supported_packet(&valid, false));
+            assert!(!supported_packet(&valid[..valid.len() - 1], true));
+            for next_header in [0, 43, 44, 50, 51, 58, 60] {
+                let mut unsupported = valid.clone();
+                unsupported[6] = next_header;
+                assert!(!supported_packet(&unsupported, true));
+            }
+            let mut malformed = valid.clone();
+            malformed[44..46].copy_from_slice(&8u16.to_be_bytes());
+            assert!(!supported_packet(&malformed, true));
+            malformed = valid.clone();
+            malformed[46..48].fill(0);
+            assert!(!supported_packet(&malformed, true));
+            malformed = valid.clone();
+            let mapped = "::ffff:192.0.2.1".parse::<Ipv6Addr>().unwrap();
+            malformed[24..40].copy_from_slice(&mapped.octets());
+            assert!(!supported_packet(&malformed, true));
+            assert_eq!(udp_payload_limit(1280, "[::1]:53".parse().unwrap()), 1232);
+            assert_eq!(udp_payload_limit(1280, "127.0.0.1:53".parse().unwrap()), 1252);
+            let mut tcp = [0; 20];
+            tcp[12] = 0x50;
+            let syn = packet_v6(6, &tcp, src, dst);
+            assert!(supported_packet(&syn, true));
+            let mut malformed = syn;
+            malformed[52] = 0x40;
+            assert!(!supported_packet(&malformed, true));
         }
 
         #[tokio::test]
         async fn tun_udp_uses_native_direct_route_without_a_local_proxy_hop() {
+            for bind in ["127.0.0.1:0", "[::1]:0"] {
+                direct_udp_roundtrip(bind).await;
+            }
+        }
+
+        async fn direct_udp_roundtrip(bind: &str) {
             use crate::config::{Profile, Secret, fixture_secret};
             use crate::routing::{DefaultRoute, Policy};
 
-            let echo = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let echo = tokio::net::UdpSocket::bind(bind).await.unwrap();
             let destination = echo.local_addr().unwrap();
             let profile = Profile {
                 address: "127.0.0.1:8388".into(),
@@ -554,13 +683,17 @@ mod plane {
             let relay = Relay::new(outbound.clone(), dns.direct, dns.remote);
             let worker = tokio::spawn(udp_flows(udp.unwrap(), outbound, relay, 1500));
             let payload = b"routed-tun-udp";
-            let mut datagram = vec![0x12, 0x34];
-            datagram.extend_from_slice(&destination.port().to_be_bytes());
-            datagram.extend_from_slice(&(8 + payload.len() as u16).to_be_bytes());
-            datagram.extend_from_slice(&[0, 0]);
-            datagram.extend_from_slice(payload);
-            let mut incoming = packet(17, &datagram);
-            incoming[16..20].copy_from_slice(&[127, 0, 0, 1]);
+            let datagram = udp_datagram(destination.port(), payload);
+            let source_v6 = "fd00::1".parse::<Ipv6Addr>().unwrap();
+            let incoming = match destination {
+                SocketAddr::V4(addr) => {
+                    let mut incoming = packet(17, &datagram);
+                    incoming[16..20].copy_from_slice(&addr.ip().octets());
+                    incoming
+                }
+                SocketAddr::V6(addr) => packet_v6(17, &datagram, source_v6, *addr.ip()),
+            };
+            assert!(supported_packet(&incoming, true));
             stack.send(incoming).await.unwrap();
             let mut buf = [0; 128];
             let deadline = std::time::Duration::from_secs(5);
@@ -575,11 +708,106 @@ mod plane {
                 .expect("Direct UDP response did not return to TUN")
                 .unwrap()
                 .unwrap();
-            assert_eq!(&reply[12..16], &[127, 0, 0, 1]);
-            assert_eq!(&reply[16..20], &[198, 18, 0, 1]);
+            match destination {
+                SocketAddr::V4(addr) => {
+                    assert_eq!(reply[0] >> 4, 4);
+                    assert_eq!(&reply[12..16], &addr.ip().octets());
+                    assert_eq!(&reply[16..20], &[198, 18, 0, 1]);
+                }
+                SocketAddr::V6(addr) => {
+                    assert_eq!(reply[0] >> 4, 6);
+                    assert_eq!(&reply[8..24], &addr.ip().octets());
+                    assert_eq!(&reply[24..40], &source_v6.octets());
+                }
+            }
             assert!(reply.ends_with(payload));
             worker.abort();
             let _ = worker.await;
+        }
+
+        fn tcp_segment(port: u16, seq: u32, ack: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+            let mut segment = vec![0; 20];
+            segment[..2].copy_from_slice(&0x1234u16.to_be_bytes());
+            segment[2..4].copy_from_slice(&port.to_be_bytes());
+            segment[4..8].copy_from_slice(&seq.to_be_bytes());
+            segment[8..12].copy_from_slice(&ack.to_be_bytes());
+            segment[12] = 0x50;
+            segment[13] = flags;
+            segment[14..16].copy_from_slice(&65535u16.to_be_bytes());
+            segment.extend_from_slice(payload);
+            segment
+        }
+
+        #[tokio::test]
+        async fn tun_ipv6_tcp_reaches_native_direct_transport() {
+            use crate::config::{Profile, Secret, fixture_secret};
+            use crate::routing::{DefaultRoute, Policy};
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let echo = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+            let port = echo.local_addr().unwrap().port();
+            let profile = Profile {
+                address: "127.0.0.1:8388".into(),
+                password: Secret(fixture_secret()),
+                ..Profile::default()
+            };
+            let mut config = profile.build().unwrap();
+            let dns = crate::dns::Settings::default();
+            dns.apply(&mut config, 1080, 1081).unwrap();
+            let policy = Policy {
+                enabled: true,
+                default: DefaultRoute::Direct,
+                ..Policy::default()
+            };
+            let (mut config, _acl) = crate::routing::configure(config, &policy).unwrap();
+            let outbound = Outbound::new(&mut config, None, dns.ecs().unwrap())
+                .await
+                .unwrap();
+            let relay = Relay::new(outbound.clone(), dns.direct, dns.remote);
+            let (mut stack, runner, _, tcp) = StackBuilder::default()
+                .enable_tcp(true)
+                .mtu(1500)
+                .build()
+                .unwrap();
+            let mut tasks = JoinSet::new();
+            tasks.spawn(runner.unwrap());
+            tasks.spawn(tcp_flows(tcp.unwrap(), outbound, relay));
+
+            let src = "fd00::1".parse::<Ipv6Addr>().unwrap();
+            let dst = Ipv6Addr::LOCALHOST;
+            let syn = tcp_segment(port, 100, 0, 0x02, b"");
+            let frame = packet_v6(6, &syn, src, dst);
+            assert!(supported_packet(&frame, true));
+            stack.send(frame).await.unwrap();
+
+            time::timeout(std::time::Duration::from_secs(10), async {
+                let reply = stack.next().await.unwrap().unwrap();
+                assert_eq!(reply[0] >> 4, 6);
+                assert_eq!(&reply[8..24], &dst.octets());
+                assert_eq!(&reply[24..40], &src.octets());
+                assert_eq!(reply[53] & 0x12, 0x12);
+                let ack = u32::from_be_bytes(reply[44..48].try_into().unwrap()).wrapping_add(1);
+                let data = tcp_segment(port, 101, ack, 0x18, b"ping");
+                stack.send(packet_v6(6, &data, src, dst)).await.unwrap();
+
+                let (mut stream, _) = echo.accept().await.unwrap();
+                let mut input = [0; 4];
+                stream.read_exact(&mut input).await.unwrap();
+                assert_eq!(&input, b"ping");
+                stream.write_all(b"pong").await.unwrap();
+                loop {
+                    let reply = stack.next().await.unwrap().unwrap();
+                    assert_eq!(reply[0] >> 4, 6);
+                    assert_eq!(&reply[8..24], &dst.octets());
+                    assert_eq!(&reply[24..40], &src.octets());
+                    if reply.ends_with(b"pong") {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            tasks.shutdown().await;
         }
 
         #[tokio::test]
@@ -617,7 +845,7 @@ mod plane {
             let relay = Relay::new(outbound.clone(), dns.direct, dns.remote);
             let fixture = tokio::spawn(async move {
                 let mut buffer = [0; 512];
-                for _ in 0..2 {
+                for _ in 0..3 {
                     let (n, peer) = upstream.recv_from(&mut buffer).await.unwrap();
                     let request = Message::from_vec(&buffer[..n]).unwrap();
                     assert_eq!(request.queries[0].name().to_ascii(), "captured.invalid.");
@@ -658,6 +886,19 @@ mod plane {
                 let response = Message::from_vec(&reply[28..]).unwrap();
                 assert_eq!(response.id, request.id);
                 assert_eq!(response.metadata.response_code, ResponseCode::NXDomain);
+                let src = "fd00::1".parse::<Ipv6Addr>().unwrap();
+                let dst = "2001:db8::53".parse::<Ipv6Addr>().unwrap();
+                let incoming = packet_v6(17, &datagram, src, dst);
+                assert!(supported_packet(&incoming, true));
+                stack.send(incoming).await.unwrap();
+                let reply = stack.next().await.unwrap().unwrap();
+                assert_eq!(reply[0] >> 4, 6);
+                assert_eq!(&reply[8..24], &dst.octets());
+                assert_eq!(&reply[24..40], &src.octets());
+                assert_eq!(&reply[40..44], &[0, 53, 0x12, 0x34]);
+                let response = Message::from_vec(&reply[48..]).unwrap();
+                assert_eq!(response.id, request.id);
+                assert_eq!(response.metadata.response_code, ResponseCode::NXDomain);
                 let response = stream_query(&mut client, &request).await.unwrap();
                 assert_eq!(response.id, request.id);
                 assert_eq!(response.metadata.response_code, ResponseCode::NXDomain);
@@ -679,12 +920,16 @@ mod plane {
             let mapped = Address::SocketAddress("[::ffff:192.0.2.1]:443".parse().unwrap());
             let mut cache = LruCache::with_expiry_duration(std::time::Duration::from_secs(60));
             cache.insert((peer, remote), true);
+            let peer_v6: SocketAddr = "[fd00::1]:4660".parse().unwrap();
+            let remote_v6: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+            cache.insert((peer_v6, remote_v6), true);
             let pins = Arc::new(OnceLock::new());
             assert!(pins.set(Mutex::new(cache)).is_ok());
             let writer = Writer {
                 direct: true,
                 pins,
                 output: Arc::new(Mutex::new(output)),
+                mtu: 1500,
             };
             let wrong_egress = Writer {
                 direct: false,
@@ -704,6 +949,29 @@ mod plane {
             let domain = Address::DomainNameAddress("example.invalid".into(), 443);
             writer.send_to(peer, &domain, b"domain").await.unwrap();
             assert!(stack.next().now_or_never().is_none());
+
+            writer
+                .send_to(peer_v6, &mapped, b"wrong family")
+                .await
+                .unwrap();
+            wrong_egress
+                .send_to(peer_v6, &ipv6, b"wrong route")
+                .await
+                .unwrap();
+            writer.send_to(peer_v6, &ipv6, &[0; 1453]).await.unwrap();
+            assert!(stack.next().now_or_never().is_none());
+            writer.send_to(peer_v6, &ipv6, b"valid v6").await.unwrap();
+            let reply = time::timeout(std::time::Duration::from_secs(1), stack.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply[0] >> 4, 6);
+            let src = "2001:db8::1".parse::<Ipv6Addr>().unwrap();
+            let dst = "fd00::1".parse::<Ipv6Addr>().unwrap();
+            assert_eq!(&reply[8..24], &src.octets());
+            assert_eq!(&reply[24..40], &dst.octets());
+            assert!(reply.ends_with(b"valid v6"));
 
             for address in [Address::SocketAddress(remote), mapped] {
                 writer.send_to(peer, &address, b"valid").await.unwrap();
@@ -773,6 +1041,20 @@ mod tests {
         settings.name.clear();
         settings.prefix = 31;
         assert!(settings.validate(false).is_err());
+    }
+
+    #[test]
+    fn ipv6_requires_minimum_link_mtu() {
+        let mut settings = Settings {
+            enabled: true,
+            ipv6: true,
+            outbound_interface: "physical-test".into(),
+            mtu: 1279,
+            ..Settings::default()
+        };
+        assert!(settings.validate(false).is_err());
+        settings.mtu = 1280;
+        assert!(settings.validate(false).is_ok());
     }
 
     #[test]

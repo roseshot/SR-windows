@@ -24,6 +24,8 @@ enabled = false
 # Linux requires iproute2 and systemd-resolved; Windows requires signed Wintun.
 # Requires an empty name, default address/prefix and MTU >= 576.
 automatic = false
+# Native IPv6 data plane; MTU >= 1280. Configure IPv6 addresses/routes manually.
+ipv6 = false
 # Leave the name empty for the platform default (Silvroute, silvroute0 or utun).
 name = ""
 address = "198.18.0.1"

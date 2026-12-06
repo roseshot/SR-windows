@@ -274,7 +274,9 @@ mod tests {
                 .netmask("255.255.255.252".parse::<std::net::IpAddr>().unwrap())
                 .layer(tun::Layer::L3)
                 .up();
-            config.platform_config(|platform| platform.enable_routing(false));
+            config.platform_config(|platform| {
+                platform.enable_routing(false);
+            });
             let device = tun::create(&config).unwrap();
             let name = device.tun_name().unwrap();
             let lease = acquire(&name, &physical).unwrap();

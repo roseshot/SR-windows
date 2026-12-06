@@ -54,6 +54,7 @@ pub enum Message {
     DnsEnabled(bool),
     TunEnabled(bool),
     TunAutomatic(bool),
+    TunIpv6(bool),
     TunOutboundInterface(String),
     DirectEcs(String),
     ProxyEcs(String),
@@ -512,6 +513,17 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
+            Message::TunIpv6(ipv6) if self.worker.is_none() => {
+                let mut staged = self.proxies.clone();
+                staged.tun.ipv6 = ipv6;
+                match staged.validate() {
+                    Ok(()) => {
+                        self.proxies = staged;
+                        self.changed("TUN IPv6 data plane setting updated.");
+                    }
+                    Err(error) => self.notice = error,
+                }
+            }
             Message::DnsEnabled(enabled) if self.worker.is_none() => {
                 let mut staged = self.proxies.clone();
                 staged.dns.enabled = enabled;
@@ -965,6 +977,13 @@ impl App {
                 (editable && cfg!(any(windows, target_os = "linux", target_os = "macos")))
                     .then_some(Message::TunAutomatic(!self.proxies.tun.automatic)),
             ),
+            button(if self.proxies.tun.ipv6 {
+                "Disable IPv6 data plane"
+            } else {
+                "Enable IPv6 data plane (manual IPv6 routes)"
+            })
+            .on_press_maybe(editable.then_some(Message::TunIpv6(!self.proxies.tun.ipv6))),
+            text("IPv6 requires MTU >= 1280; configure IPv6 addresses and routes manually. Automatic mode installs IPv4 routes only.").size(13),
             text("Requires administrator/root privileges. Automatic mode supports Windows, Linux and macOS; Linux requires iproute2 and systemd-resolved. Windows requires a trusted wintun.dll beside the executable. Not a kill switch.").size(13),
         ]
         .spacing(8);

@@ -310,6 +310,16 @@ does not select an arbitrary upstream resolver. The loopback listener toggle
 only controls binding of its local TCP/UDP port. Other DNS transports (such
 as DoH or DoT) remain ordinary routed traffic.
 
+Opt in to `[tun].ipv6 = true` to accept native IPv6 TCP/UDP packets with
+MTU at least 1280. Configure IPv6 interface addresses and routes manually;
+automatic mode still installs IPv4 routes only. IPv6 UDP uses the same pinned
+routing policy and preserves native IPv6 endpoints; mapped IPv4 replies are
+accepted only for IPv4 pins. DNS reply limits account for the actual IP
+header (20 bytes for IPv4, 40 for IPv6) and UDP header. Oversized UDP replies
+are dropped rather than fragmented. IPv6 extension headers, jumbograms,
+link-local scoped endpoints and packets with a zero UDP checksum are not
+supported. IPv6 multicast and unspecified endpoints are excluded.
+
 Set `outbound_interface` to the actual physical egress interface (not the
 TUN interface). Administrator/root privileges are required. Windows requires
 an official signed x64 `wintun.dll` installed beside the executable; it is not
@@ -357,7 +367,7 @@ No automatic fallback to manual mode.
 
 System proxy mode and TUN mode are mutually exclusive. Non-TCP/UDP traffic,
 fragmentation, zero-length UDP responses (the IP stack currently omits them),
-IPv6 system capture and Windows driver packaging remain outside this stage.
+automatic IPv6 system capture and Windows driver packaging remain outside this stage.
 Linux CI exercises real IPv4 route ownership in a disposable network namespace
 and unit-tests the per-link DNS command sequence. Desktop systemd-resolved
 integration and privileged Windows/macOS device operation still require
