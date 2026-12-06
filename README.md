@@ -1,4 +1,4 @@
-# Silvroute
+# Silvroute V1
 
 A lightweight cross-platform adaptive routing proxy with native HTTP/SOCKS5 ingress, independent DNS routing, [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust) transport, and an [Iced](https://github.com/iced-rs/iced) desktop interface.
 
@@ -37,39 +37,37 @@ Native validation targets Windows x64, Linux x64/ARM64 and macOS ARM64. Platform
 
 ## Build
 
-Git, Python 3 and the pinned Rust toolchain are required on all platforms. On Windows 10/11 use MSVC and Visual Studio Build Tools with the Desktop development with C++ workload.
+Git and the pinned Rust toolchain are required on all platforms. Python 3 is needed for validation fixtures and release packaging, not ordinary client builds. On Windows 10/11 use MSVC and Visual Studio Build Tools with the Desktop development with C++ workload.
 
-    python scripts/prepare-core.py
     cargo build --release --target x86_64-pc-windows-msvc
 
 The executable is produced at:
 
     target/x86_64-pc-windows-msvc/release/silvroute.exe
 
-On Linux install a native C toolchain and the desktop development libraries (fontconfig, XKB and X11; see Platform Validation). On macOS install Xcode Command Line Tools. Use the native target on either platform:
+On Linux install a native C toolchain and the desktop development libraries (fontconfig, XKB including libxkbcommon-x11, and X11; see Platform Validation). On macOS install Xcode Command Line Tools. Use the native target on either platform:
 
-    python3 scripts/prepare-core.py
     cargo build --locked --release
 
 The native executable is `target/release/silvroute`. Keep the executable in a writable portable directory alongside its configuration and resources.
 
 The MSVC C runtime is configured for static linking. Tokio and the GUI renderer are linked into the application; they do not require a separately installed runtime. Verify native DLL dependencies with dumpbin /DEPENDENTS and test the release on a clean Windows VM before distribution.
 
-The build materializes the [selected official shadowsocks-rust tag](upstream/shadowsocks-rust.json), verifies its commit, and applies the version-independent repository-owned patch series before Cargo resolves local path dependencies. The resulting tree and patch hashes are recorded in a build receipt, not fixed in the patch series. No fork is fetched during builds. Patches are restricted to additive routing modules and narrow opt-in hooks, with regression tests and one opt-in Cargo feature declaration. Upstream transport, crypto, ACL storage, service launchers and existing public APIs remain unchanged; the opt-in embedding API supplies the native inbound frontend with the configured routing context and outbound tunnel primitive; upstream dependency versions, systemd units and packaging files remain unchanged. Candidate tags can be validated via Platform Validation's upstream_tag input; a weekly run checks the latest official stable release. Successful candidates can be promoted by updating the selected tag, commit and reviewed lockfiles without rewriting compatible patches. See [patch maintenance](patches/shadowsocks-rust/README.md). Selected-version CI and release builds use the committed exact Rust toolchain; candidate checks use current stable. The manifest records the current minimum supported compiler version.
+Silvroute V1 depends directly on the unmodified official Shadowsocks git revision selected in Cargo.toml, Cargo.lock and [upstream/shadowsocks-rust.json](upstream/shadowsocks-rust.json). No patches, source overrides, separate fork, compatibility layer or source preparation are used for client builds. Silvroute owns the service generation, inbound listeners, route decisions, DNS/ECS, candidate resolution, provenance and passive observation; it explicitly invokes official public transport and session APIs. Candidate tags can be validated via Platform Validation's upstream_tag input; a weekly run checks the latest official stable release. Promote a tested candidate by updating both Cargo dependency revisions, the selector and the reviewed application lockfile together. The fixture and release workflows use scripts/fetch-official-source.py only to verify and check out pristine official standalone server source and record its identity. Selected-version CI and release builds use the pinned Rust toolchain; candidate checks use current stable.
 
-The [Platform Validation workflow](.github/workflows/platform-validation.yml) checks formatting, runs Clippy and tests, and verifies standalone executable linking in the debug profile. The Windows job uses x86_64-pc-windows-msvc, while Linux x64/ARM64 and macOS ARM64 jobs compile and test the same application natively. Linux exercises the loopback regression under Xvfb; macOS currently checks native linking and shared tests. Optimized Windows release compilation also runs on main for controlled performance and memory checks. Each platform reconstructs the upstream core independently and checks the canonical receipt hash; no Actions artifacts are used. The tests exercise configuration replacement, resource generation activation, and the worker lifecycle with ephemeral loopback listeners. The worker test does not modify Windows proxy or DNS settings or require a remote Shadowsocks server. The existing optimized-client loopback integration regression separately counts Direct DNS, Proxy DNS relay, and standalone-server hostname DNS. It verifies named SOCKS5 TCP/UDP, HTTP CONNECT and ordinary HTTP origin forwarding (including Host rewriting, proxy credential removal and hop-by-hop header handling) under explicit/default rules, independent ECS settings, shared and separate proxy ports with authentication enabled or disabled, rejected missing/wrong credentials and closed UDP control connections, and server-stop isolation (Direct continues, Proxy fails without fallback). The fixture uses only loopback and reserved synthetic names. The committed client Cargo.lock is required for selected-version validation and tagged builds.
+The [Platform Validation workflow](.github/workflows/platform-validation.yml) checks formatting, runs Clippy and tests, and verifies standalone executable linking in the debug profile. The Windows job uses x86_64-pc-windows-msvc, while Linux x64/ARM64 and macOS ARM64 jobs compile and test the same application natively. Linux exercises the loopback regression under Xvfb; macOS currently checks native linking and shared tests. Optimized Windows release compilation also runs on main for controlled performance and memory checks. Each platform verifies the pristine official source independently and checks the canonical receipt hash; no Actions artifacts are used. The tests exercise configuration replacement, resource generation activation, and the worker lifecycle with ephemeral loopback listeners. The worker test does not modify Windows proxy or DNS settings or require a remote Shadowsocks server. The existing optimized-client loopback integration regression separately counts Direct DNS, Proxy DNS relay, and standalone-server hostname DNS. It verifies named SOCKS5 TCP/UDP, HTTP CONNECT and ordinary HTTP origin forwarding (including Host rewriting, proxy credential removal and hop-by-hop header handling) under explicit/default rules, independent ECS settings, shared and separate proxy ports with authentication enabled or disabled, rejected missing/wrong credentials and closed UDP control connections, and server-stop isolation (Direct continues, Proxy fails without fallback). The fixture uses only loopback and reserved synthetic names. The committed client Cargo.lock is required for selected-version validation and tagged builds.
 
 ## Releases
 
-Version tags matching `v*` trigger the [Release Packaging workflow](.github/workflows/release-packaging.yml). The same verified patched upstream tree is used for the Silvroute client and standalone Shadowsocks programs. After selected-version validation succeeds, the workflow creates an explicitly incomplete draft GitHub Release. Each platform builds and uploads its release files directly to that draft; a final job checks the complete asset set, matching core receipts, archive contents, PE/ELF/Mach-O target architectures, upstream licenses and unchanged systemd templates before generating checksums and marking the draft complete. It never publishes automatically. The completed draft contains:
+Version tags matching `v*` trigger the [Release Packaging workflow](.github/workflows/release-packaging.yml). The same exact official unmodified Shadowsocks revision is used for the client dependency and the standalone programs. After selected-version validation succeeds, the workflow creates an explicitly incomplete draft GitHub Release. Each platform builds and uploads its release files directly to that draft; a final job checks the complete asset set, matching core receipts, archive contents, PE/ELF/Mach-O target architectures, upstream licenses and unchanged systemd templates before generating checksums and marking the draft complete. It never publishes automatically. The completed draft contains:
 
 - `silvroute.exe` (Windows x64 client).
 - `silvroute-linux-x64.tar.gz`, `silvroute-linux-arm64.tar.gz` and `silvroute-macos-arm64.tar.gz` (native desktop clients with licenses, example configuration and core receipt; the macOS package is a portable executable, not a signed/notarized app bundle).
-- `shadowsocks-rust-patched-windows-x64.zip` (`ssserver.exe`, `ssservice.exe`, `sswinservice.exe`).
-- `shadowsocks-rust-patched-linux-x64.tar.gz` and `shadowsocks-rust-patched-linux-arm64.tar.gz` (`ssserver`, `ssservice`, unmodified upstream systemd templates; native glibc builds, not universal static binaries).
-- `shadowsocks-rust-patched-source.tar.gz`, `UPSTREAM.json`, licenses and `SHA256SUMS.txt`.
+- `shadowsocks-rust-official-windows-x64.zip` (`ssserver.exe`, `ssservice.exe`, `sswinservice.exe`).
+- `shadowsocks-rust-official-linux-x64.tar.gz` and `shadowsocks-rust-official-linux-arm64.tar.gz` (`ssserver`, `ssservice`, unmodified upstream systemd templates; native glibc builds, not universal static binaries).
+- `shadowsocks-rust-official-source.tar.gz`, `UPSTREAM.json`, licenses and `SHA256SUMS.txt`.
 
-GitHub Actions artifact storage is prohibited. Independent validation jobs reconstruct the core from the selected tag and compare the canonical receipt SHA-256 using small job outputs. A moving candidate tag or independently resolved lockfile mismatch fails validation rather than mixing sources. Platform packages are sent only to the draft GitHub Release as release assets; a failed packaging run leaves an incomplete, unpublished draft for review and cleanup. The CLI programs use explicit AEAD/AEAD-2022 and service features; the Silvroute-specific routing extension is enabled only in the embedding client. Standalone server/services use the upstream implementation and do not require a modified server protocol. Review binaries and complete third-party license materials before publishing the draft. The application and upstream Cargo.lock files are committed; update them deliberately when changing dependencies or the selected upstream. The release workflow enforces both lockfiles. Selected-version CI and release packaging install the exact Rust version in upstream/rust-toolchain.txt; candidate validation can use current stable.
+GitHub Actions artifact storage is prohibited. Independent jobs verify the official tag, exact commit, tree and upstream lockfile hash. A moving tag or mismatched receipt fails validation. Platform packages are uploaded directly to an incomplete draft GitHub Release, which remains unpublished if any packaging or verification job fails. Standalone server and service programs are built from pristine upstream source with explicit AEAD/AEAD-2022 and service features. They do not contain Silvroute routing logic and do not require a modified wire protocol. Review binaries and third-party licenses before publishing. The committed application Cargo.lock and official upstream's own committed Cargo.lock are both enforced. Selected validation and packaging use the exact Rust version in upstream/rust-toolchain.txt; candidate validation may use current stable.
 
 Published downloads will be available under [Releases](https://github.com/roseshot/Silvroute/releases).
 
@@ -134,7 +132,7 @@ password = "your-password"
 method = "aes-256-gcm"
 ```
 
-IDs are unique within the list and selection is independent of order. All proxies share the local ports. An empty list omits selected. Invalid selections, duplicate IDs, unknown fields and missing required settings are rejected. This pre-release application uses only the current configuration schema; there is no migration or legacy configuration support. Passwords, subscription URLs and server information are stored in plain text. Keep config.toml private. Saves replace the file atomically and may reformat or remove comments. The executable directory must be writable.
+IDs are unique within the list and selection is independent of order. All proxies share the local ports. An empty list omits selected. Invalid selections, duplicate IDs, unknown fields and missing required settings are rejected. V1 uses only the current configuration schema; there is no migration or legacy configuration support. Passwords, subscription URLs and server information are stored in plain text. Keep config.toml private. Saves replace the file atomically and may reformat or remove comments. The executable directory must be writable.
 
 ## GeoSite routing
 
@@ -169,7 +167,7 @@ See [ROADMAP.md](ROADMAP.md) for implementation scope and release criteria.
 
 ## Adaptive routing (experimental)
 
-Shadowsocks package versions follow the selected official tag without local version rewrites; the wire protocol is retained. Dependencies use the official selected tag plus the independent patch series in this repository. Silvroute explicitly enables the `local-routing-extension` feature and uses the extension constructor even when adaptive learning is disabled. The patched core's normal `Server::new` path retains its pre-extension ACL and DNS behavior.
+Adaptive routing is implemented entirely in Silvroute. The official Shadowsocks packages remain unmodified and the wire protocol is unchanged. The native routing engine always selects the egress before issuing a DNS query or invoking a transport connector, even when adaptive learning is disabled.
 Enable routing with a proxy default and set `[routing.adaptive]` `enabled = true` in config.toml.
 Existing explicit domain ACL rules take precedence over learned decisions. The optional Direct-domain GeoIP policy is independent of learning.
 By default unknown destinations remain proxied. `allow_direct_unknown = true` explicitly permits
@@ -200,7 +198,7 @@ DNS relay provenance is bounded to 4096 IPs and at most 300 seconds of answer TT
 
 ## DNS relay
 
-The `[dns]` direct endpoint configures local name resolution for direct connections and server bootstrap even when the optional relay is disabled. Enable DNS relay before starting the service. The optional loopback listener uses the upstream shadowsocks-rust DNS relay and shares the configured ACL and active server balancer. Queries use exactly one resolver selected before sending the query; response-based joint lookup and cross-resolver fallback are disabled. Without an ACL, queries use the proxied resolver except for upstream server bootstrap lookups. The example endpoints are explicit, configurable IP:port values; use resolvers appropriate to your network and trust preferences.
+The `[dns]` direct endpoint configures local name resolution for direct connections and server bootstrap even when the optional relay is disabled. Enable DNS relay before starting the service. The optional native loopback DNS listener uses the same routing engine, Direct resolver and official transport context as the other inbounds. Proxy DNS uses the official encrypted UDP association transport and retries TCP only at the same configured remote resolver. Queries use exactly one resolver selected before sending the query; response-based joint lookup and cross-resolver fallback are disabled. Without an ACL, queries use the proxied resolver except for upstream server bootstrap lookups. The example endpoints are explicit, configurable IP:port values; use resolvers appropriate to your network and trust preferences.
 
 Direct DNS and Proxy DNS have independent optional EDNS Client Subnet (ECS) overrides in the GUI and TOML: `direct_ecs` and `proxy_ecs`. Leave either empty to send no ECS option and retain that resolver's default behavior; enter an IPv4 or IPv6 CIDR (for example `192.0.2.0/24` or `2001:db8::/56`) to send the specified subnet instead. Host bits are masked, scope prefix is zero, and UDP/TCP retries retain the selected source's override. Apply while stopped; the next start uses the saved settings. Direct ECS also applies to local named-target and bootstrap lookups. Proxy ECS applies to requests sent through the proxy to the configured remote DNS relay resolver, not to the Shadowsocks server's independent hostname resolution. ECS can disclose the configured network prefix to upstream DNS servers; it does not alter the source IP or routing decision. No automatic subnet detection is performed.
 
@@ -210,7 +208,7 @@ QUIC v1/v2 client Initial observation uses rustls's existing public Initial key 
 
 ## Native inbound architecture
 
-The application owns `src/inbound/`: loopback listener binding, mixed protocol dispatch, HTTP semantics, SOCKS5 negotiation, local credentials and UDP association lifetime. Hyper parses and frames HTTP; the official SOCKS address and response codecs are reused. The opt-in core constructor binds native listeners with the same per-listener ServiceContext and PingBalancer as DNS relay. TCP CONNECT hands the original accepted socket to the existing route-aware, encryption-aware copy primitive with passive SNI/Host feedback; ordinary HTTP reuses the outbound HTTP client and separate HTTP/HTTPS connection pools. UDP ASSOCIATE owns one relay and the existing UDP association manager in the TCP control task. No second local proxy, IPC, extra process or loopback forwarding hop is introduced. Standalone upstream services keep their ordinary listeners and constructor. Local credentials never enter the upstream service configuration. The old upstream HTTP/SOCKS listener patches are removed.
+The application owns `src/inbound/`: loopback binding, mixed protocol dispatch, HTTP semantics, SOCKS5 negotiation, local credentials and UDP association lifetime. Hyper handles HTTP framing and the official SOCKS codecs are reused. A Silvroute-owned generation initializes the public Shadowsocks context and balancers, binds every listener before readiness, and runs them on one Tokio runtime. The native routing engine selects the egress and target before TCP or UDP transport is invoked. TCP CONNECT uses the official encryption-aware copy primitive with a native server-first handshake and passive SNI/Host feedback. Ordinary HTTP and HTTPS use separate native Hyper connection pools and the official TLS stream wrapper. UDP ASSOCIATE owns one private relay and two explicit egress association managers, with native destination pins; the official managers retain AEAD-2022 session and packet handling. DNS relay is native. No extra process, IPC, local forwarding hop, fork, patch, migration or compatibility implementation is used.
 
 HTTP Basic authentication scheme matching is case-insensitive and the challenge includes a realm. Proxy credentials and hop-by-hop headers are removed before origin forwarding, and absolute-form authority determines Host. SOCKS5 supports CONNECT and UDP ASSOCIATE, not BIND or GSSAPI; FRAG reassembly and HTTP CONNECT-UDP/MASQUE are not implemented. This is a documented protocol subset, not a claim of complete RFC conformance. Performance and memory must be remeasured after the frontend change. UDP now owns a socket and receive buffer per live control association rather than sharing a listener across unauthenticated clients; this is a deliberate resource-lifetime tradeoff for RFC semantics, not an extra forwarding hop.
 
@@ -256,7 +254,7 @@ Only one Silvroute instance may run per interactive Windows session. A second la
 
 - src/app.rs: Iced message-driven UI and lifecycle state.
 - src/config.rs: validation and translation into upstream service configuration.
-- src/service.rs: dedicated Tokio runtime, cancellation, and lifecycle events.
+- src/service.rs and src/generation.rs: dedicated Tokio runtime, listener readiness, cancellation, and lifecycle events.
 - src/tray.rs: native Windows tray integration.
 - src/proxy.rs: proxy identity, selection, ordering, and batch import.
 - src/storage.rs: executable-relative TOML configuration persistence and validation.
@@ -268,7 +266,10 @@ Only one Silvroute instance may run per interactive Windows session. A second la
 - src/traffic.rs: shared upstream traffic counters and rate sampling.
 - src/memory.rs: Windows process memory diagnostics.
 - src/probe.rs: bounded encrypted tunnel connectivity timing.
-- src/dns.rs: optional upstream DNS relay configuration.
+- src/dns.rs and src/dns_engine/: independent DNS configuration, transport, relay, ECS, CNAME validation, cache and provenance.
+- src/routing_engine.rs and src/route_policy.rs: native route selection, typed plans and feedback.
+- src/outbound/: explicit Direct/Proxy transport, TCP tunnel and HTTP pools over public upstream APIs.
+- src/observe/: passive TLS, HTTP Host and QUIC Initial observation.
 - src/resources.rs: atomic geodata generation activation.
 
 The UI owns the active worker and allows edits only while it is stopped. A dedicated runtime isolates networking from the GUI, and shutdown disposes of the runtime before another worker can start. Local listeners are loopback-only by design.
@@ -279,7 +280,6 @@ Dependabot checks Cargo and GitHub Actions dependencies every Tuesday at 05:00 U
 
 ## Development
 
-    python scripts/prepare-core.py
     cargo fmt --package silvroute
     cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings
     cargo test --target x86_64-pc-windows-msvc --all-targets
@@ -289,7 +289,7 @@ Use English for source code, comments, documentation, and commit messages. Comme
 
 ## Scope
 
-This is the initial client implementation. It does not yet support TUN. Those features require additional Windows integration and testing.
+This is the native V1 client architecture. It does not yet support TUN. Those features require additional Windows integration and testing.
 
 ## License
 

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use shadowsocks::relay::Address;
-use shadowsocks_service::local::adaptive::{AdaptiveRouter, DnsFailure};
+use crate::route_policy::{AdaptiveRouter, DnsFailure};
 
 const DIMENSIONS: usize = 4096;
 const MAX_HISTORY: usize = 2048;

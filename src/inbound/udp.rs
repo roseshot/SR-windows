@@ -14,7 +14,6 @@ use shadowsocks::relay::{
 };
 use shadowsocks_service::local::{
     context::ServiceContext,
-    loadbalancing::PingBalancer,
     net::{UdpAssociationManager, UdpInboundWrite},
 };
 use tokio::{
@@ -24,6 +23,8 @@ use tokio::{
 };
 
 use super::socks::reply;
+use crate::outbound::Outbound;
+use lru_time_cache::LruCache;
 
 #[derive(Clone)]
 struct Writer(Arc<UdpSocket>);
@@ -85,8 +86,7 @@ pub(super) async fn associate(
     mut control: TcpStream,
     peer: SocketAddr,
     requested: Address,
-    context: Arc<ServiceContext>,
-    balancer: PingBalancer,
+    outbound: Arc<Outbound>,
 ) -> io::Result<()> {
     let local = control.local_addr()?;
     let failure = SocketAddr::new(local.ip(), 0);
@@ -99,13 +99,14 @@ pub(super) async fn associate(
         Address::DomainNameAddress(_, port) => port,
         _ => return reply(&mut control, Reply::ConnectionNotAllowed, failure).await,
     };
-    let socket = match bind(&context, local).await {
+    let socket = match bind(&outbound.context, local).await {
         Ok(socket) => Arc::new(socket),
         Err(_) => return reply(&mut control, Reply::GeneralFailure, failure).await,
     };
     reply(&mut control, Reply::Succeeded, socket.local_addr()?).await?;
-    let (mut manager, interval, mut keepalive) =
-        UdpAssociationManager::new(context, Writer(socket.clone()), None, None, balancer);
+    let (mut proxied, interval, mut proxy_keepalive) = UdpAssociationManager::new(outbound.context.clone(), Writer(socket.clone()), None, None, outbound.proxy.clone());
+    let (mut direct, _, mut direct_keepalive) = UdpAssociationManager::new(outbound.context.clone(), Writer(socket.clone()), None, None, outbound.direct.clone());
+    let mut pins = LruCache::<Address, (bool, Address)>::with_expiry_duration(interval);
     let mut timer = time::interval(interval);
     let mut expected = Peer {
         ip: peer.ip(),
@@ -120,12 +121,13 @@ pub(super) async fn associate(
                 // A SOCKS5 UDP control stream has no further commands.
                 return result.map(|_| ());
             }
-            _ = timer.tick() => manager.cleanup_expired().await,
-            source = keepalive.recv() => {
-                if let Some(source) = source {
-                    manager.keep_alive(&source).await;
-                }
+            _ = timer.tick() => {
+                proxied.cleanup_expired().await;
+                direct.cleanup_expired().await;
+                pins.iter();
             }
+            source = proxy_keepalive.recv() => { if let Some(source) = source { proxied.keep_alive(&source).await; } }
+            source = direct_keepalive.recv() => { if let Some(source) = source { direct.keep_alive(&source).await; } }
             result = socket.recv_from(&mut buffer) => {
                 let (length, source) = result?;
                 if !expected.accepts(source) || length < 3 || buffer[..3] != [0, 0, 0] {
@@ -137,7 +139,15 @@ pub(super) async fn associate(
                 };
                 expected.pin(source);
                 let payload = &buffer[cursor.position() as usize..length];
-                let _ = manager.send_to(source, header.address, payload).await;
+                let (bypass, destination) = if let Some(pin) = pins.get(&header.address) { pin.clone() } else {
+                    let Ok(plan) = outbound.engine.plan(&header.address, false, outbound.context.connect_opts_ref()).await else { continue; };
+                    let Some(target) = plan.targets.into_iter().next() else { continue; };
+                    let pin = (plan.decision.is_direct(), target);
+                    pins.insert(header.address.clone(), pin.clone());
+                    pin
+                };
+                outbound.engine.observe_quic(&header.address, bypass, payload);
+                if bypass { let _ = direct.send_to(source, destination, payload).await; } else { let _ = proxied.send_to(source, destination, payload).await; }
             }
         }
     }

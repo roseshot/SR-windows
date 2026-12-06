@@ -1,4 +1,4 @@
-//! Validate UI input before constructing the upstream local service configuration.
+//! Validate UI input before constructing the native generation's configuration.
 
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};

@@ -127,14 +127,14 @@ def verify(dist, core, client_license):
     with executable.open("rb") as stream:
         binary_header(stream, "pe", 0x8664, executable.name)
     common = {"LICENSE.txt": license_bytes, "UPSTREAM.json": receipt}
-    verify_zip(dist / "shadowsocks-rust-patched-windows-x64.zip", {
+    verify_zip(dist / "shadowsocks-rust-official-windows-x64.zip", {
         **common, **{f"{name}.exe": ("pe", 0x8664) for name in ("ssserver", "ssservice", "sswinservice")},
     })
     templates = {f"systemd/{path.name}": path.read_bytes()
                  for path in (core / "debian").glob("shadowsocks-rust*.service")}
     require(bool(templates), "Missing upstream systemd templates")
     for arch, machine in (("x64", 62), ("arm64", 183)):
-        verify_tar(dist / f"shadowsocks-rust-patched-linux-{arch}.tar.gz", {
+        verify_tar(dist / f"shadowsocks-rust-official-linux-{arch}.tar.gz", {
             **common, **templates, "ssserver": ("elf", machine), "ssservice": ("elf", machine),
         })
     client_common = {

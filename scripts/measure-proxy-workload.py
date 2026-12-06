@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure a release client under concurrent encrypted loopback TCP/UDP traffic.
 
-The server is a standalone ssserver from the same prepared upstream tree.
+The server is a standalone ssserver from the same verified official upstream revision.
 Only synthetic payloads and numeric loopback addresses are used.
 """
 import argparse

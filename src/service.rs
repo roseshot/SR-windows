@@ -1,4 +1,4 @@
-//! Own the upstream service on a dedicated runtime and report lifecycle events to the UI.
+//! Own the native service on a dedicated runtime and report lifecycle events to the UI.
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use shadowsocks_service::{
     config::{Config, ServerInstanceConfig},
-    local::Server,
     net::FlowStat,
 };
 use tokio::sync::{mpsc as async_mpsc, oneshot};
@@ -40,7 +39,7 @@ impl Worker {
     pub fn start(
         config: Config,
         local_auth: crate::config::LocalAuth,
-        ecs: shadowsocks_service::local::adaptive::DnsEcs,
+        ecs: crate::dns_engine::DnsEcs,
         policy: crate::routing::Policy,
         system_proxy_port: Option<u16>,
     ) -> Result<Self, String> {
@@ -85,7 +84,7 @@ impl Worker {
                         if let Some(stats) = &generation_routes {
                             stats.reset();
                         }
-                        let (generation_config, _acl_file) =
+                        let (mut generation_config, _acl_file) =
                             crate::routing::configure(config.clone(), &policy)?;
                         let router = {
                             use shadowsocks_service::{config::DnsConfig, local::dns::NameServerAddr};
@@ -132,22 +131,15 @@ impl Worker {
                         let exit = runtime.block_on(async {
                             let reset_router = router.clone();
                             let auth = local_auth.clone();
-                            let factory: shadowsocks_service::local::InboundFactory =
-                                Box::new(move |config, context, balancer| {
-                                    crate::inbound::build(config, context, balancer, auth.clone())
-                                });
-                            let server = tokio::select! {
+                            let generation = tokio::select! {
                                 biased;
                                 _ = &mut cancellation => return Ok(GenerationExit::Stop),
                                 result = tokio::time::timeout(
                                     Duration::from_secs(15),
-                                    Server::new_with_inbound(generation_config, router, ecs, factory),
+                                    crate::generation::Generation::bind(&mut generation_config, router, ecs, auth),
                                 ) => match result {
                                     Ok(Ok(server)) => server,
-                                    Ok(Err(_)) => return Err(
-                                        "Unable to start the local proxy. Check the ports and configuration."
-                                            .to_owned(),
-                                    ),
+                                    Ok(Err(_)) => return Err("Unable to start the local proxy. Check the ports and configuration.".to_owned()),
                                     Err(_) => return Err("Local proxy startup timed out.".to_owned()),
                                 },
                             };
@@ -161,7 +153,7 @@ impl Worker {
                                     .transpose()?;
                             }
 
-                            let flow = server.server_balancer().context().flow_stat();
+                            let flow = generation.outbound.context.flow_stat();
                             let event = if first {
                                 Event::Ready(flow)
                             } else {
@@ -184,7 +176,7 @@ impl Worker {
 
                             // Pin both long-lived futures once. Handling a reset
                             // must not cancel/recreate the server or network watcher.
-                            let server_run = server.run();
+                            let server_run = generation.run();
                             tokio::pin!(server_run, network_change);
                             loop {
                                 let reset = reset_requests.recv();

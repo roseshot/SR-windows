@@ -4,8 +4,10 @@ mod adaptive;
 mod app;
 mod config;
 mod dns;
+mod dns_engine;
 mod downloads;
 mod geoip;
+mod generation;
 mod inbound;
 #[cfg(windows)]
 mod instance;
@@ -13,11 +15,15 @@ mod instance;
 mod memory;
 #[cfg(windows)]
 mod network;
+mod observe;
+mod outbound;
 mod probe;
 mod proxy;
 mod resources;
+mod route_policy;
 mod route_stats;
 mod routing;
+mod routing_engine;
 mod service;
 #[cfg(windows)]
 mod startup;

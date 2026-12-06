@@ -414,7 +414,7 @@ def forward(ports, target, name, protocol, credentials=None):
                 udp.send(header + data)
                 response = udp.recv(65535)
                 # The SOCKS reply may identify the numeric sender or retain
-                # the original domain, depending on the upstream relay.
+                # the original domain, depending on the selected numeric egress target.
                 if response not in (response_header + data, header + data):
                     raise AssertionError(f"UDP response address or payload mismatch: {name}")
     else:

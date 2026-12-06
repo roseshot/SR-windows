@@ -7,9 +7,7 @@ use shadowsocks::relay::socks5::{
     Address, HandshakeRequest, HandshakeResponse, PasswdAuthRequest, PasswdAuthResponse, Reply,
     TcpResponseHeader,
 };
-use shadowsocks_service::local::{
-    adaptive::OutboundTunnel, context::ServiceContext, loadbalancing::PingBalancer,
-};
+use crate::outbound::{Outbound, Tunnel};
 use tokio::{io::AsyncReadExt, net::TcpStream};
 
 use crate::config::LocalAuth;
@@ -48,8 +46,7 @@ pub(super) async fn reply(
 pub(super) async fn serve(
     mut stream: TcpStream,
     peer: SocketAddr,
-    context: Arc<ServiceContext>,
-    balancer: PingBalancer,
+    outbound: Arc<Outbound>,
     auth: Arc<LocalAuth>,
     udp: bool,
 ) -> io::Result<()> {
@@ -68,7 +65,7 @@ pub(super) async fn serve(
     };
     match header[1] {
         1 => {
-            let tunnel = match OutboundTunnel::connect(context, &balancer, target).await {
+            let tunnel = match Tunnel::connect(&outbound, target).await {
                 Ok(tunnel) => tunnel,
                 Err(error) => {
                     let status = match error.kind() {
@@ -80,9 +77,9 @@ pub(super) async fn serve(
                 }
             };
             reply(&mut stream, Reply::Succeeded, tunnel.local_addr()?).await?;
-            tunnel.relay(stream, peer).await
+            tunnel.relay(stream).await
         }
-        3 if udp => super::udp::associate(stream, peer, target, context, balancer).await,
+        3 if udp => super::udp::associate(stream, peer, target, outbound).await,
         _ => reply(&mut stream, Reply::CommandNotSupported, failure).await,
     }
 }

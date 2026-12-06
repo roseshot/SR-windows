@@ -1,46 +1,77 @@
-# Development roadmap
+# Silvroute V1 — native architecture
 
-Silvroute is pre-release. Milestones are implementation/verification order, not staged releases. Keep the original upstream version and wire protocol. Commit and push coherent work packages directly to Silvroute. The core is sourced from an independently selected official upstream tag and a repository-owned patch series. Validate candidate releases using the unchanged series and record the resulting build tree; promote only tested selections. Do not maintain a separate fork dependency. Patch only additive routing modules, narrow explicit opt-in hooks and regression tests; the only manifest exception is the opt-in routing feature. Do not change existing upstream implementations or public signatures for unrelated fixes. Leave upstream dependency versions, deployment units and unrelated packaging unchanged. Validate the pinned core before considering a package complete. Do not add legacy Silvroute configuration migration or dead configuration fields.
+The single V1 delivery goal is zero upstream modifications. Silvroute owns the
+routing engine, resolution, DNS relay, inbound protocol handling, egress
+selection, observation and service lifecycle. Use unmodified official
+Shadowsocks protocol, cryptography, transport and session primitives through
+public APIs. Never apply source patches, dependency overrides, forks or
+Silvroute-specific upstream features. Do not maintain legacy execution,
+migration or compatibility layers. Deliver the coherent V1 implementation,
+tests, documentation and build changes in one direct main commit, without
+intermediate commits, pull requests or development branches.
 
-## Platform scope
+## Architecture
 
-Windows, Linux and macOS are first-class desktop targets. Shared code includes configuration, subscriptions, native HTTP/SOCKS5 ingress, routing, DNS/ECS, learning statistics, worker lifecycle and GUI. Build and test Windows x64, Linux x64/ARM64 and macOS ARM64 natively; Linux additionally runs the named forwarding fixture under Xvfb. The Windows-only system integration (WinINet lease, tray, login registration, process memory and network identity) is not simulated on other platforms. Until equivalent network identity is available, the existing unknown-network policy prevents learned direct promotion without altering explicit routing. The initial Linux desktop backend is X11/XWayland. Follow-up: native Wayland, Linux/macOS network change detection and desktop integration, interactive verification and platform performance measurements. Release packaging includes native Linux x64/ARM64 and macOS ARM64 portable client archives with architecture, license and receipt checks. No new OS-specific routing implementation.
+- One application crate, one process, one active networking runtime and one
+  service generation. Bind all listeners before reporting readiness. Node
+  changes and network identity changes discard the old runtime and its tasks.
+- Native HTTP, SOCKS5 and DNS loopback ingress. Local authentication and UDP
+  control connection ownership stay within Silvroute.
+- Native routing decisions and explicit egress transport. Reuse official
+  encrypted TCP copy, UDP association/session handling and flow counters,
+  without an extra forwarding hop.
+- Native DNS candidate resolver, ECS, CNAME validation, cache, relay and
+  provenance. Bootstrap uses the selected Direct resolver independently.
+- Native passive TLS ClientHello, first HTTP Host and QUIC Initial observation.
+  Adaptive feedback uses generation and epoch checks. No packet rewriting,
+  TLS termination, application decryption, payload retention or telemetry.
+- Native Hyper HTTP connection pools with official TLS transport.
 
 ## Invariants
 
-- The general-purpose core retains its pre-extension behavior when the feature or runtime extension is not enabled. The patch set exposes opt-in generic hooks; the application owns learning and product policy.
-- Select the DNS source before DNS. No dual-source lookup, cross-source DNS racing or automatic cross-source retry for a resolution. Direct uses the configured local source, proxy preserves the target hostname for server resolution, except opt-in explicit Direct domain GeoIP refinement which uses a numerical candidate from Direct DNS for either outbound. A/AAAA requests and retries to the same source are allowed. Bootstrap is separate from target resolution.
-- DNS answers are not assumed authentic, including DoH/DoT answers. A difference between CDN addresses is not evidence of hijacking.
-- No TLS termination, root certificate installation, ECH downgrade, application payload decryption or replay. Passive metadata only.
-- General IP-only GeoIP belongs to a future TUN inbound. Optional explicit Direct domain GeoIP refinement is limited to named SOCKS/HTTP destinations and the CN category; DNS relay source selection and IP-only routing remain unchanged. GeoSite is optional.
-- Local bounded learning only; no external ML runtime, telemetry upload or persistent hostname history by default.
+- Decide before DNS; no joint lookup, racing DNS sources, or cross-source
+  retry. Direct A/AAAA and retries use only the configured Direct endpoint.
+  Initially proxied domains remain names for the remote server to resolve.
+  Authorized Direct candidate lookups may produce a numeric proxy target
+  through explicit Proxy CNAME aliases or the optional GeoIP CN gate.
+- Rule priority is explicit domain rules, conservative IP provenance, then
+  authorized TCP adaptive decision or default. Explicit Proxy aliases
+  override Direct candidates; DNS observations cannot authorize Direct.
+- UDP uses immutable route pins for live association destinations. No TCP
+  learner decisions for UDP or DNS relay. Official AEAD-2022 session and packet
+  controls remain in the transport library.
+- Unknown network identity never authorizes learned Direct access. Models,
+  DNS caches, UDP pins and observations are scoped to the active generation.
+  Retain Windows system proxy lease continuity and rollback on errors.
+- General IP-only GeoIP, TUN and system-wide DNS interception are out of scope.
+  No claim of DNS authenticity, leak prevention or verified application success.
+- Existing configuration schema only; no legacy migration.
 
-## Implementation and acceptance
+## V1 acceptance
 
-| Workstream | State | Acceptance |
-| --- | --- | --- |
-| M0 Core compatibility | Verified at previous baseline | Original constructor and ACL behavior with feature off/on; minimal local build and Windows tests. Re-run on every pinned core revision. |
-| M1 Routing and DNS ownership | In progress | Typed per-connection decision and reason, consistent default policy, unified DNS endpoint configuration, idle-expiring per-destination UDP egress pin. Conservative TTL-bounded DNS provenance now prevents direct promotion by shared IP; adaptive candidate unavailability and numeric TCP failure are separate signals. Remaining: authenticated flow identity is unavailable, detailed DNS outcomes and route diagnostics. |
-| M2 Passive metadata | Partial | TLS ClientHello across TCP segments/records up to protocol field-length bounds, early buffer release, ECH exclusion and parser tests implemented. First cleartext HTTP/1.x origin-form Host is observed in SOCKS5 and HTTP CONNECT tunnels using streaming header recognition without retaining unrelated values, request paths or bodies. SNI/Host mismatches restrict learned direct access even with no reply; no mismatch reward is trained. QUIC v1/v2 public Initial packet inspection now shares the TLS ClientHello parser, reconstructs CRYPTO frames within one packet, suppresses ECH SNI and reports aggregate egress/visible-host/mismatch counters without training TCP models or changing UDP routing. Remaining: cross-packet reassembly if real workloads justify it, and empirical feedback evaluation. QUIC parser regressions pending CI. First-connection sniffing only with a documented handshake contract; never rewrite a destination silently. |
-| M3 Single-source resolver | Partial | Adaptive direct path now has resolver-scoped singleflight slots, all eligible A/AAAA candidates, DNS TTL-positive cache, short failure suppression, typed failures and bounded same-source pre-payload dials. Ordinary direct and candidate resolution share correlated CNAME answer validation and distinguish NXDOMAIN, server errors, malformed responses, empty answers and policy filtering. Full candidate cache replaces inactive entries or resolves without retention when all entries are active. No global DNS query-count or candidate-count quota. Candidate, ordinary local and Direct relay queries now share one correlated UDP/TCP transport; Proxy relay validates the selected remote response and retries TCP only at the same endpoint. Existing candidate caching remains policy-specific; no new shared answer cache is introduced. Direct and Proxy DNS have independent optional manual ECS CIDR overrides, applied after source selection; no automatic subnet detection. Loopback regression covers both overrides, either alone, and both empty. The 28-case DNS Relay/ECS regression passed at d54a3dc and 59f2ecf. Extended the same regression to named SOCKS5 TCP/UDP and HTTP CONNECT for explicit/default routing with all ECS combinations; independently counted standalone-server DNS verifies it does not inherit Proxy Relay ECS. Server-stop isolation checks Direct remains usable and Proxy cannot fall back. New forwarding integration pending Windows CI. Remaining: evaluate cache reuse and negative caching from actual workloads; DNS authenticity is not inferred. |
-| M4 Local adaptive policy | Previous baseline CI verified; epoch regressions pending | Separate 4096-weight AdaGrad logistic models, exact host/port LRU history with TTL and aging epochs, bounded fractional Bayesian reward evidence, direct dial EWMA, evidence-gated rate-limited exploration, SNI/HTTP Host mismatch restriction, DNS/transport separation. Model/history allocation is lazy and disabled entirely when exploration is unauthorized. Manual reset and automatic 30-minute aging share the feedback epoch; stale DNS, dial and tunnel outcomes are rejected under the learner lock before any model or diagnostic update. Aging releases the model without eager reallocation; current observations allocate lazily. The TCP observer is now installed only for learning-eligible canonical names; numeric and ineligible targets use unwrapped forwarding. Shared retained hostname storage and stack feature extraction remove per-touch hostname duplication and feature-vector allocations; feature equivalence and eligibility regressions pending. Remaining: empirical calibration and representative workload benchmarks. |
-| M5 Network lifecycle | CI verified | Best-effort local Windows adapter fingerprint, unknown-network direct-learning gate, one active runtime/model generation, full cache/UDP/observer disposal on network or node change, system proxy lease continuity, UI flow reset. Remaining: real network transition and memory benchmarks, finer identity detection. Existing connections must reconnect; no inactive models retained. |
-| M6 TUN / GeoIP | Optional scope, not implemented | Dedicated TUN inbound, routing loop prevention, IPv4/IPv6, DNS handling and rollback, privilege/driver/distribution review. Do not add general IP-only GeoIP before TUN. |
-| M7 UI / diagnostics | Partial | Silvroute-owned inbound frontend replaces the upstream HTTP/SOCKS listeners in the desktop client. Mixed/separate loopback TCP ports, global local credentials, HTTP Basic case-insensitive scheme and realm, HTTP header handling and per-control UDP relay lifetime in both authentication modes. Core routing, DNS, TLS/QUIC metadata and outbound copying remain shared; no additional forwarding hop. Native frontend regressions cover ordinary HTTP origin requests and both UDP authentication modes; execution pending.  QUIC Initial packet counts by egress, visible SNI and named-target mismatches are generation-scoped, not flow or success counts.  Process private bytes, sampled private peak, working set and OS peak; aggregate adaptive decisions and DNS/dial/two-way feedback counters; generation-reset traffic display. Added generation-scoped route selection/reason, DNS relay source, candidate-cache hit/miss and rejection counters for routing-enabled clients; no-server shortcuts excluded. Added worker-serialized manual learning reset with feedback epoch isolation, no listener rebuild and regressions. Added full release named encrypted feedback workload (2,304 unique warmup names plus eight ongoing workers, separate counted DNS sources, eighth memory phase); actual named-workload occupancy and measurements pending. Pace fixture connections to reduce Windows ephemeral-port pressure. Added live GUI history size (0–2,048) and independent optimized Worker lifecycle memory benchmark (6 starts/stops, 18 switches, 6 resets); harness measurements do not replace full GUI or live-network transitions. Added six paired AB/BA release-client TCP echo throughput trials (routing off/on, 64 MiB per direction, four streams) as a diagnostic of incremental overhead; 1% target not yet demonstrated, unpatched baseline and production throughput remain open. Remaining: actual named occupancy verification and full-process lifecycle memory. Numeric throughput tests measure routing overhead without an unused TCP observer; named workloads remain separate. |
-| M8 Release validation | Not complete | Expanded existing loopback release-client validation to cover named TCP/UDP forwarding and proxy-server failure isolation; no additional release gate. Coordinated tagged release of Windows/Linux/macOS clients, patched Windows/Linux services and exact patched source;  Real-network DNS interference/CDN/ECH/QUIC/IPv6 tests, compatibility matrix, throughput and memory benchmarks, packaging/security review. |
+The architecture is complete only when the source tree contains no upstream
+patches or source overrides; Cargo resolves the exact official dependency and
+the official checkout used by fixture and packaging jobs remains clean.
+Preserve native Windows x64, Linux x64/ARM64 and macOS ARM64 builds and tests.
+Run formatting, Clippy, shared unit tests, native linking and named loopback
+HTTP/SOCKS5 TCP/UDP/DNS regressions, including independent ECS, authentication,
+CNAME, same-source retries, server-stop isolation and association lifetime.
+Re-run memory and throughput diagnostics on the new architecture; earlier
+patched-core measurements are historical and do not establish V1 performance.
 
-## Current architecture boundary
+Linux/macOS network identity and desktop integration remain conservative where
+not implemented; X11/XWayland is the initial Linux backend. macOS desktop
+behavior still needs interactive testing. Future features must extend native
+modules without reintroducing upstream source changes.
 
-TCP learns only on explicitly enabled policy; UDP uses rules/default with an association-local egress pin. DNS relay resolves by rule/default, not a port-specific exploratory model. A separate application DNS request cannot currently be reliably tied to a subsequent IP-only connection. Extension mode no longer uses the legacy last-answer reverse IP hint. TTL-bounded provenance only tightens routing to proxy for a remote or ambiguous answer; it does not authorize direct access or recover a hostname. Explicit IP rules still take precedence. Expired or absent hints fall back to configured policy. This is not a guarantee of DNS-to-flow identity or DNS authenticity. No DNS authenticity or application success can be inferred solely from transport observations.
+## Official dependency and release
 
-## Engineering targets (not release criteria)
-
-- Local decision P99 <= 100 microseconds, cache hit <= 1 microsecond.
-- Aim for approximately 32 MB of private committed memory in representative steady-state operation, including GUI, embedded core, routing resources, models, caches and connection buffers. Report actual private bytes and working set separately. This is a soft design reference, not a runtime limit or release gate.
-- Retain the current 64 KiB model/optimizer footprint as a baseline; prefer compact indexes, lazy allocation, shared immutable data, bounded caches and prompt buffer release. Use measurements to investigate unnecessary retention and sustained growth. Choose straightforward designs that preserve correctness and routing/privacy invariants rather than optimizing to a fixed memory number.
-- Measure memory as useful at idle, after rules load, during representative concurrent TCP/UDP traffic, after network/node switches, and after repeated start/stop cycles. Record workload, duration, steady-state and peak values; investigate sustained growth and bound per-connection/per-network retained state. TUN requires separate workload measurements when implemented. Standalone server/service programs are measured separately.
-- Steady-state forwarding throughput loss <= 1%.
-- Zero cross-source DNS lookups per resolution, zero non-TUN GeoIP loading unless explicit Direct domain refinement is enabled, zero MITM/replay.
-- CI: formatting, Clippy, tests, Windows x64 link and opt-in/default core isolation.
-
-Current focus: M4/M5/M7 passed full CI at 9b83dce. Measure release GUI/core idle and synthetic TCP/UDP baselines through optional manual diagnostics. The mixed workload verifies server dependency with a server-stop negative control. The compiler reads GeoSite by category rather than materializing the whole database. Recorded release idle Private Bytes maxima at c074ff6: GUI 7,798,784, core 8,646,656 (both within budget). Synthetic 100,000-domain GeoSite fixture with 20,000 selected rules and repeated generation ownership regression are now in CI. Representative rules/traffic and transition peaks remain unmeasured. Continue memory profiling and M1/M3 integration. Added release-client DNS relay regression with independently counted direct and encrypted remote loopback fixtures: 16 explicit/default A/AAAA, TCP/UDP, error and delayed-response cases; zero cross-source queries required. Pending CI. Continue M1/M3 resolver and diagnostics integration without cross-source lookups. Direct domain GeoIP: feature-on real TCP DNS selection regression, numerical target pinning and a 10,000-prefix synthetic idle memory phase are added; actual public-network forwarding and memory results pending. AEAD-2022 AES-256-GCM combined loaded-feature memory test and bounded single-path CNAME response validation added. Baseline 53e3616 passed all 50 client tests, five memory phases (maximum 11,259,904 private bytes), and encrypted TCP/UDP negative control. New GeoIP and AEAD-2022 workloads still require CI. Validated CNAME alias ACL matching now participates in explicit Direct GeoIP and adaptive direct outbound selection; Proxy wins, numeric target retained, relay provenance may only tighten. CNAME-aware candidate resolution now covers explicitly Direct domains with GeoIP disabled; local unicast remains direct-eligible, proxy aliases cannot export private IPs, direct TCP retries numeric candidates, separate cache modes and alias-only TTL are bounded. Default-direct unmatched domains now participate in CNAME matching without the explicit-domain GeoIP gate; UDP-first resolution with bounded same-endpoint TCP fallback and transport fixtures are added. Synthetic memory and throughput workloads are available for manual diagnosis; the exclusive DNS source regression remains part of normal main and tagged validation. No separate evidence gate or numerical performance threshold blocks packaging. Actions artifact storage is prohibited. Build identity is logged and the client lockfile is committed after matching two successful independent CI logs; independent validation jobs compare core receipt hashes, and tagged builds require committed Cargo.lock and pass functional validation. Platform packages go directly to an incomplete draft release, finalized only after asset verification including native architecture, exact archive contents, embedded receipt, license and unmodified systemd checks. Synthetic archive regressions run in regular CI. Selected validation and packaging pin Rust 1.100.1; candidate upstream validation still uses current stable. Added optimized adaptive decision P99 and history-cache touch benchmark at maximum history capacity, reported in job logs only. Local decision/cache P99 met both targets in two independent optimized CI runs (known 0.9/0.5 us, history touch 0.4/0.3 us); whole-route/throughput and production acceptance remain open. The 484-package client lockfile is committed after byte-identical recovery and SHA-256 verification from two passing no-artifact CI runs; selected validation enforces it. TUN is not assumed mandatory for the first release.
+The exact official tag/commit is recorded in the manifest, lockfile and
+upstream selector. Candidate validation uses an isolated checkout and can
+update only the disposable client manifest/lockfile; never modify official
+source. Promote candidates deliberately after testing. Tagged packaging requires
+the full validation workflow, exact receipts, matching archive metadata and
+PE/ELF/Mach-O architecture checks. Standalone servers/services use unmodified
+official source and the standard wire protocol. No Actions artifacts are
+stored; upload only to an incomplete draft release and never publish
+automatically.

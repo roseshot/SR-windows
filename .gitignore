@@ -33,11 +33,11 @@ resources/*.sha256sum
 resources/current
 resources/set-*/
 
-# Generated, verified official Shadowsocks source
-/.upstream/
+# Unmodified official source for fixture and release builds
+/official-upstream/
 /dist/
 /core-package/
 
-/core-input/
+/official-receipt/
 
 /memory-results/

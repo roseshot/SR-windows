@@ -1,5 +1,5 @@
 //! HTTP/1.x proxy semantics owned by Silvroute; Hyper handles message framing and
-//! upgrades. Reuse the core's outbound HTTP connection pool and TCP tunnel.
+//! upgrades. Use the native outbound HTTP pool and routed TCP tunnel.
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -19,10 +19,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use shadowsocks::relay::socks5::Address;
-use shadowsocks_service::local::{
-    adaptive::OutboundTunnel, context::ServiceContext, http::HttpClient,
-    loadbalancing::PingBalancer,
-};
+use crate::outbound::{Outbound, Tunnel, http::Client};
 use tokio::net::TcpStream;
 
 use crate::config::LocalAuth;
@@ -31,36 +28,33 @@ type Body = BoxBody<Bytes, hyper::Error>;
 
 #[derive(Clone)]
 pub(super) struct Proxy {
-    context: Arc<ServiceContext>,
-    balancer: PingBalancer,
+    outbound: Arc<Outbound>,
     auth: Arc<LocalAuth>,
-    http: HttpClient<Incoming>,
-    https: HttpClient<Incoming>,
+    http: Client,
+    https: Client,
 }
 
 impl Proxy {
     pub(super) fn new(
-        context: Arc<ServiceContext>,
-        balancer: PingBalancer,
+        outbound: Arc<Outbound>,
         auth: Arc<LocalAuth>,
     ) -> Self {
         Self {
-            context,
-            balancer,
+            outbound,
             auth,
-            http: HttpClient::new(),
-            https: HttpClient::new(),
+            http: Client::new(),
+            https: Client::new(),
         }
     }
 
-    pub(super) async fn serve(self, stream: TcpStream, peer: SocketAddr) -> hyper::Result<()> {
+    pub(super) async fn serve(self, stream: TcpStream) -> hyper::Result<()> {
         http1::Builder::new()
             .keep_alive(true)
             .title_case_headers(true)
             .preserve_header_case(true)
             .serve_connection(
                 TokioIo::new(stream),
-                service_fn(move |request| self.clone().request(request, peer)),
+                service_fn(move |request| self.clone().request(request)),
             )
             .with_upgrades()
             .await
@@ -69,7 +63,6 @@ impl Proxy {
     async fn request(
         self,
         mut request: Request<Incoming>,
-        peer: SocketAddr,
     ) -> hyper::Result<Response<Body>> {
         if self.auth.required() && !authorized(request.headers(), &self.auth) {
             let mut response = empty(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
@@ -92,13 +85,13 @@ impl Proxy {
             else {
                 return Ok(empty(StatusCode::BAD_REQUEST));
             };
-            let tunnel = match OutboundTunnel::connect(self.context, &self.balancer, target).await {
+            let tunnel = match Tunnel::connect(&self.outbound, target).await {
                 Ok(tunnel) => tunnel,
                 Err(_) => return Ok(empty(StatusCode::BAD_GATEWAY)),
             };
             drop(tokio::spawn(async move {
                 if let Ok(stream) = hyper::upgrade::on(request).await {
-                    let _ = tunnel.relay(TokioIo::new(stream), peer).await;
+                    let _ = tunnel.relay(TokioIo::new(stream)).await;
                 }
             }));
             return Ok(empty(StatusCode::OK));
@@ -111,6 +104,8 @@ impl Proxy {
         let Ok(host) = HeaderValue::from_str(authority.as_str()) else {
             return Ok(empty(StatusCode::BAD_REQUEST));
         };
+        let default_port = if uri.scheme_str() == Some("https") { 443 } else { 80 };
+        let Some(target) = address(authority, Some(default_port)) else { return Ok(empty(StatusCode::BAD_REQUEST)); };
         let client = if uri.scheme_str() == Some("https") {
             self.https
         } else {
@@ -123,7 +118,7 @@ impl Proxy {
         request.headers_mut().insert(header::HOST, host);
         request.headers_mut().append(header::VIA, via(version));
         match client
-            .send_request(self.context, request, Some(&self.balancer))
+            .send_request(&self.outbound, target, request)
             .await
         {
             Ok(mut response) => {

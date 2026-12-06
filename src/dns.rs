@@ -1,12 +1,13 @@
-//! Configure the upstream loopback DNS relay without changing system DNS.
+//! Configure the native loopback DNS relay without changing system DNS.
 
 use std::net::{Ipv4Addr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
+use crate::dns_engine::DnsEcs;
 use shadowsocks::config::Mode;
 use shadowsocks_service::{
     config::{Config, DnsConfig, LocalConfig, LocalInstanceConfig, ProtocolType},
-    local::{adaptive::DnsEcs, dns::NameServerAddr},
+    local::dns::NameServerAddr,
 };
 
 #[derive(Clone, Deserialize, Serialize)]

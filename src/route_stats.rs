@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use shadowsocks_service::local::adaptive::{
+use crate::route_policy::{
     CandidateCacheEvent, DecisionReason, Route, RouteDecision,
 };
 

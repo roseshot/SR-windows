@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use prost::Message;
 use shadowsocks::relay::Address;
-use shadowsocks_service::local::adaptive::{
+use crate::route_policy::{
     AdaptiveRouter, CandidateCacheEvent, DnsFailure, RouteDecision,
 };
 

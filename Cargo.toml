@@ -1,6 +1,6 @@
 [package]
 name = "silvroute"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.100"
 description = "A lightweight adaptive routing proxy with native HTTP and SOCKS5 ingress"
@@ -9,14 +9,18 @@ publish = false
 
 [dependencies]
 iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "tokio"] }
-shadowsocks = { path = ".upstream/shadowsocks-rust/crates/shadowsocks", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
-shadowsocks-service = { path = ".upstream/shadowsocks-rust/crates/shadowsocks-service", default-features = false, features = ["local-routing-extension", "local-http-rustls", "aead-cipher", "aead-cipher-2022"] }
+shadowsocks = { git = "https://github.com/shadowsocks/shadowsocks-rust.git", rev = "ab388c7466d21f979430e33cc9ef10e22fb05955", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
+shadowsocks-service = { git = "https://github.com/shadowsocks/shadowsocks-rust.git", rev = "ab388c7466d21f979430e33cc9ef10e22fb05955", default-features = false, features = ["local-dns", "local-http-rustls", "aead-cipher", "aead-cipher-2022"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
 base64 = "0.22"
 bytes = "1"
-hyper = { version = "1", features = ["server", "http1"] }
+hyper = { version = "1", features = ["server", "client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
+hickory-resolver = { version = "0.26", features = ["serde"] }
+rand = "0.10"
+lru_time_cache = "0.11"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 
 prost = "0.14"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }

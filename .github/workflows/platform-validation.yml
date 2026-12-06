@@ -29,11 +29,12 @@ permissions:
 
 jobs:
   prepare:
-    name: Resolve and validate upstream patch application
+    name: Resolve official Shadowsocks revision
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       candidate_tag: ${{ steps.resolve.outputs.candidate_tag }}
+      commit: ${{ steps.resolve.outputs.commit }}
       receipt_sha256: ${{ steps.resolve.outputs.receipt_sha256 }}
       toolchain: ${{ steps.resolve.outputs.toolchain }}
     steps:
@@ -61,14 +62,32 @@ jobs:
           fi
           toolchain=$(rustc --version | cut -d' ' -f2)
           if [ -n "$CANDIDATE_TAG" ]; then
-            python3 scripts/prepare-core.py --tag "$CANDIDATE_TAG" --output core-input
+            python3 scripts/fetch-official-source.py --tag "$CANDIDATE_TAG"
           else
-            python3 scripts/prepare-core.py --output core-input
+            python3 scripts/fetch-official-source.py
           fi
-          cat core-input/UPSTREAM.json
+          cat official-receipt/UPSTREAM.json
           echo "candidate_tag=$CANDIDATE_TAG" >> "$GITHUB_OUTPUT"
-          echo "receipt_sha256=$(sha256sum core-input/UPSTREAM.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(python3 -c 'import json; print(json.load(open("official-receipt/UPSTREAM.json"))["commit"])')" >> "$GITHUB_OUTPUT"
+          echo "receipt_sha256=$(sha256sum official-receipt/UPSTREAM.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+
+  formatting:
+    name: Check Rust formatting
+    needs: prepare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install pinned formatter
+        env:
+          TOOLCHAIN: ${{ needs.prepare.outputs.toolchain }}
+        run: rustup toolchain install "$TOOLCHAIN" --profile minimal --component rustfmt
+      - name: Verify Rust formatting independently of compilation
+        env:
+          TOOLCHAIN: ${{ needs.prepare.outputs.toolchain }}
+        run: cargo +"$TOOLCHAIN" fmt --package silvroute -- --check
 
   validate:
     needs: prepare
@@ -88,19 +107,20 @@ jobs:
           rustup default $env:TOOLCHAIN
           rustc --version
           cargo --version
-      - name: Prepare and verify upstream independently
+      - name: Fetch and verify unmodified official source
         env:
           CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
           RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt_sha256 }}
+          UPSTREAM_COMMIT: ${{ needs.prepare.outputs.commit }}
         run: |
-          $arguments = @('--output', 'core-input')
-          if ($env:CANDIDATE_TAG) { $arguments += @('--tag', $env:CANDIDATE_TAG) }
-          python scripts/prepare-core.py @arguments
-          if ($LASTEXITCODE -ne 0) { throw "Core preparation failed." }
-          if ((Get-FileHash core-input/UPSTREAM.json -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:RECEIPT_SHA256) {
-            throw "Independently prepared core differs from validation receipt."
+          $arguments = @('--commit', $env:UPSTREAM_COMMIT)
+          if ($env:CANDIDATE_TAG) { $arguments += @('--tag', $env:CANDIDATE_TAG, '--candidate-client') }
+          python scripts/fetch-official-source.py @arguments
+          if ($LASTEXITCODE -ne 0) { throw "Official source verification failed." }
+          if ((Get-FileHash official-receipt/UPSTREAM.json -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:RECEIPT_SHA256) {
+            throw "Official source differs from validation receipt."
           }
-          Get-Content core-input/UPSTREAM.json
+          Get-Content official-receipt/UPSTREAM.json
       - name: Verify committed client lockfile or resolve candidate
         env:
           CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
@@ -113,8 +133,6 @@ jobs:
           }
           cargo metadata --locked --no-deps --format-version 1 | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "Client lockfile does not match the selected source." }
-      - name: Verify Rust formatting
-        run: cargo fmt --package silvroute -- --check
       - name: Lint all targets with Clippy
         run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
       - name: Run all target tests
@@ -130,9 +148,9 @@ jobs:
       - name: Build optimized client for loopback validation
         if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || inputs.memory_baseline == true }}
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
-      - name: Build standalone server fixture from the verified core
+      - name: Build standalone official server fixture
         if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || inputs.memory_baseline == true }}
-        run: cargo build --locked --manifest-path .upstream/shadowsocks-rust/Cargo.toml --target-dir target/workload-server --target x86_64-pc-windows-msvc --no-default-features --features server,hickory-dns,aead-cipher,aead-cipher-2022 --bin ssserver
+        run: cargo build --locked --manifest-path official-upstream/Cargo.toml --target-dir target/workload-server --target x86_64-pc-windows-msvc --no-default-features --features server,hickory-dns,aead-cipher,aead-cipher-2022 --bin ssserver
       - name: Validate exclusive DNS and named TCP/UDP forwarding
         if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || inputs.memory_baseline == true }}
         run: python scripts/validate-dns-sources.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
@@ -192,6 +210,9 @@ jobs:
       - name: Verify selected client lockfile stayed unchanged
         if: ${{ always() && needs.prepare.outputs.candidate_tag == '' }}
         run: git diff --exit-code -- Cargo.lock
+      - name: Verify official source stayed unchanged
+        if: ${{ always() }}
+        run: git -C official-upstream diff --exit-code
 
   unix-client:
     needs: prepare
@@ -216,23 +237,24 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth
       - name: Install resolved Rust toolchain
         env:
           TOOLCHAIN: ${{ needs.prepare.outputs.toolchain }}
         run: |
           rustup toolchain install "$TOOLCHAIN" --profile minimal --component clippy
           rustup default "$TOOLCHAIN"
-      - name: Prepare and verify upstream independently
+      - name: Fetch and verify unmodified official source
         env:
           CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
           RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt_sha256 }}
+          UPSTREAM_COMMIT: ${{ needs.prepare.outputs.commit }}
         run: |
           set -euo pipefail
-          args=(--output core-input)
-          if [ -n "$CANDIDATE_TAG" ]; then args+=(--tag "$CANDIDATE_TAG"); fi
-          python3 scripts/prepare-core.py "${args[@]}"
-          echo "$RECEIPT_SHA256  core-input/UPSTREAM.json" | shasum -a 256 -c
+          args=(--commit "$UPSTREAM_COMMIT")
+          if [ -n "$CANDIDATE_TAG" ]; then args+=(--tag "$CANDIDATE_TAG" --candidate-client); fi
+          python3 scripts/fetch-official-source.py "${args[@]}"
+          echo "$RECEIPT_SHA256  official-receipt/UPSTREAM.json" | shasum -a 256 -c
           if [ -n "$CANDIDATE_TAG" ]; then cargo generate-lockfile; fi
       - name: Lint native client
         run: cargo clippy --locked --all-targets -- -D warnings
@@ -242,17 +264,20 @@ jobs:
         run: cargo build --locked
       - name: Build loopback fixture server
         if: runner.os == 'Linux'
-        run: cargo build --locked --manifest-path .upstream/shadowsocks-rust/Cargo.toml --target-dir target/workload-server --no-default-features --features server,hickory-dns,aead-cipher,aead-cipher-2022 --bin ssserver
+        run: cargo build --locked --manifest-path official-upstream/Cargo.toml --target-dir target/workload-server --no-default-features --features server,hickory-dns,aead-cipher,aead-cipher-2022 --bin ssserver
       - name: Exercise native Linux client under Xvfb
         if: runner.os == 'Linux'
         run: xvfb-run -a python3 scripts/validate-dns-sources.py --executable target/debug/silvroute --server target/workload-server/debug/ssserver
       - name: Verify selected lockfile
         if: ${{ always() && needs.prepare.outputs.candidate_tag == '' }}
         run: git diff --exit-code -- Cargo.lock
+      - name: Verify official source stayed unchanged
+        if: ${{ always() }}
+        run: git -C official-upstream diff --exit-code
 
-  core-compatibility:
+  windows-server:
     needs: prepare
-    name: Verify patched core routing feature isolation
+    name: Check official Windows server and service programs
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -266,50 +291,27 @@ jobs:
         run: |
           rustup toolchain install $env:TOOLCHAIN --profile minimal
           rustup default $env:TOOLCHAIN
-      - name: Prepare and verify upstream independently
+      - name: Fetch and verify unmodified official source
         env:
           CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
           RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt_sha256 }}
+          UPSTREAM_COMMIT: ${{ needs.prepare.outputs.commit }}
         run: |
-          $arguments = @('--output', 'core-input')
-          if ($env:CANDIDATE_TAG) { $arguments += @('--tag', $env:CANDIDATE_TAG) }
-          python scripts/prepare-core.py @arguments
-          if ($LASTEXITCODE -ne 0) { throw "Core preparation failed." }
-          if ((Get-FileHash core-input/UPSTREAM.json -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:RECEIPT_SHA256) {
-            throw "Independently prepared core differs from validation receipt."
+          $arguments = @('--commit', $env:UPSTREAM_COMMIT)
+          if ($env:CANDIDATE_TAG) { $arguments += @('--tag', $env:CANDIDATE_TAG, '--candidate-client') }
+          python scripts/fetch-official-source.py @arguments
+          if ($LASTEXITCODE -ne 0) { throw "Official source verification failed." }
+          if ((Get-FileHash official-receipt/UPSTREAM.json -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:RECEIPT_SHA256) {
+            throw "Official source differs from validation receipt."
           }
-          Get-Content core-input/UPSTREAM.json
-      - name: Check minimal local core without extension
-        working-directory: .upstream/shadowsocks-rust
-        run: cargo check --locked -p shadowsocks-service --no-default-features --features local,aead-cipher
-      - name: Test legacy ACL with DNS and HTTP
-        working-directory: .upstream/shadowsocks-rust
-        run: cargo test --locked -p shadowsocks-service --no-default-features --features local-dns,local-http-rustls,aead-cipher --lib routing_extension_tests
-      - name: Test legacy ACL and opt-in routing in the same build
-        working-directory: .upstream/shadowsocks-rust
-        run: cargo test --locked -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib routing_extension_tests
-      - name: Verify extension DNS address-family preservation
-        working-directory: .upstream/shadowsocks-rust
-        run: cargo test --locked -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib extension_keeps_first_family_when_second_answer_is_empty
-      - name: Verify bounded DNS provenance
-        working-directory: .upstream/shadowsocks-rust
-        run: cargo test --locked -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib provenance_tests
-      - name: Verify single-source candidate cache and filtering
-        working-directory: .upstream/shadowsocks-rust
-        run: cargo test --locked -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib candidate_tests
-      - name: Verify explicit direct domain GeoIP and numerical target selection
-        working-directory: .upstream/shadowsocks-rust
-        run: cargo test --locked -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib explicit_geoip_tests
-      - name: Verify bounded fragmented ClientHello parser
-        working-directory: .upstream/shadowsocks-rust
-        run: cargo test --locked -p shadowsocks-service --no-default-features --features local-routing-extension,local-http-rustls,aead-cipher --lib sniffing_tests
-      - name: Check patched Windows server and service programs
-        working-directory: .upstream/shadowsocks-rust
+          Get-Content official-receipt/UPSTREAM.json
+      - name: Check official Windows server and service programs
+        working-directory: official-upstream
         run: cargo check --locked --no-default-features --features service,winservice,logging,hickory-dns,dns-over-tls,dns-over-https,local-http-rustls,local-dns,multi-threaded,aead-cipher,aead-cipher-2022 --bin ssserver --bin ssservice --bin sswinservice
 
   linux-core:
     needs: prepare
-    name: Check patched Linux server and services (${{ matrix.arch }})
+    name: Check official Linux server and services (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -330,23 +332,24 @@ jobs:
         run: |
           rustup toolchain install "$TOOLCHAIN" --profile minimal
           rustup default "$TOOLCHAIN"
-      - name: Prepare and verify upstream independently
+      - name: Fetch and verify unmodified official source
         env:
           CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
           RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt_sha256 }}
+          UPSTREAM_COMMIT: ${{ needs.prepare.outputs.commit }}
         run: |
           set -euo pipefail
-          args=(--output core-input)
-          if [ -n "$CANDIDATE_TAG" ]; then args+=(--tag "$CANDIDATE_TAG"); fi
-          python3 scripts/prepare-core.py "${args[@]}"
-          echo "$RECEIPT_SHA256  core-input/UPSTREAM.json" | sha256sum --check
-          cat core-input/UPSTREAM.json
-      - name: Check patched server and services
-        working-directory: .upstream/shadowsocks-rust
+          args=(--commit "$UPSTREAM_COMMIT")
+          if [ -n "$CANDIDATE_TAG" ]; then args+=(--tag "$CANDIDATE_TAG" --candidate-client); fi
+          python3 scripts/fetch-official-source.py "${args[@]}"
+          echo "$RECEIPT_SHA256  official-receipt/UPSTREAM.json" | sha256sum --check
+          cat official-receipt/UPSTREAM.json
+      - name: Check official server and services
+        working-directory: official-upstream
         run: cargo check --locked --no-default-features --features service,logging,hickory-dns,dns-over-tls,dns-over-https,local-http-rustls,local-dns,multi-threaded,aead-cipher,aead-cipher-2022 --bin ssserver --bin ssservice
       - name: Test upstream AEAD transport
-        working-directory: .upstream/shadowsocks-rust
+        working-directory: official-upstream
         run: cargo test --locked -p shadowsocks --no-default-features --features aead-cipher,aead-cipher-2022 --lib
       - name: Test upstream TCP integration
-        working-directory: .upstream/shadowsocks-rust
+        working-directory: official-upstream
         run: cargo test --locked -p shadowsocks --no-default-features --features aead-cipher,aead-cipher-2022 --test tcp

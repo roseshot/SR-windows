@@ -1,0 +1,82 @@
+//! Native HTTP connection pool. Hyper handles framing; upstream handles TLS.
+use std::{io, sync::Arc, time::Duration};
+use hyper::{Request, Response, Uri, Version, body::Incoming, client::conn::{http1, http2, TrySendError}};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use lru_time_cache::LruCache;
+use shadowsocks::relay::Address;
+use shadowsocks_service::net::http_stream::ProxyHttpStream;
+use tokio::sync::Mutex;
+use super::{Outbound, Tunnel};
+
+enum Sender {
+    H1(http1::SendRequest<Incoming>),
+    H2(http2::SendRequest<Incoming>),
+}
+impl Sender {
+    fn is_ready(&self) -> bool { match self { Self::H1(s) => s.is_ready(), Self::H2(s) => s.is_ready() } }
+    async fn ready(&mut self) -> Result<(), hyper::Error> { match self { Self::H1(s) => s.ready().await, Self::H2(s) => s.ready().await } }
+    async fn send(&mut self, mut request: Request<Incoming>) -> Result<Response<Incoming>, TrySendError<Request<Incoming>>> {
+        match self {
+            Self::H1(sender) => {
+                let path = request.uri().path_and_query().map_or("/", |path| path.as_str());
+                *request.uri_mut() = path.parse::<Uri>().expect("validated origin-form path");
+                if !matches!(request.version(), Version::HTTP_10 | Version::HTTP_11) { *request.version_mut() = Version::HTTP_11; }
+                sender.try_send_request(request).await
+            }
+            Self::H2(sender) => { *request.version_mut() = Version::HTTP_2; sender.try_send_request(request).await }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Client {
+    pool: Arc<Mutex<LruCache<Address, Sender>>>,
+}
+impl Client {
+    pub(crate) fn new() -> Self {
+        Self { pool: Arc::new(Mutex::new(LruCache::with_expiry_duration_and_capacity(Duration::from_secs(20), 256))) }
+    }
+    async fn connect(outbound: &Outbound, target: Address, https: bool) -> io::Result<Sender> {
+        let host = match &target { Address::DomainNameAddress(host, _) => host.clone(), Address::SocketAddress(addr) => addr.ip().to_string() };
+        let transport = Tunnel::connect(outbound, target).await?.into_stream();
+        let stream = if https { ProxyHttpStream::connect_https(transport, &host).await? } else { ProxyHttpStream::connect_http(transport) };
+        if stream.negotiated_http2() {
+            let (sender, connection) = http2::Builder::new(TokioExecutor::new()).handshake(TokioIo::new(stream)).await.map_err(io::Error::other)?;
+            drop(tokio::spawn(async move { let _ = connection.await; }));
+            Ok(Sender::H2(sender))
+        } else {
+            let (sender, connection) = http1::Builder::new().preserve_header_case(true).title_case_headers(true).handshake(TokioIo::new(stream)).await.map_err(io::Error::other)?;
+            drop(tokio::spawn(async move { let _ = connection.await; }));
+            Ok(Sender::H1(sender))
+        }
+    }
+    pub(crate) async fn send_request(&self, outbound: &Outbound, target: Address, mut request: Request<Incoming>) -> io::Result<Response<Incoming>> {
+        let https = request.uri().scheme_str() == Some("https");
+        let uri = request.uri().clone();
+        let version = request.version();
+        let cached = self.pool.lock().await.remove(&target).filter(Sender::is_ready);
+        let (mut sender, response) = if let Some(mut sender) = cached {
+            match sender.send(request).await {
+                Ok(response) => (sender, response),
+                Err(mut error) => {
+                    // Hyper returns the original request only if it was not started.
+                    request = error.take_message().ok_or_else(|| io::Error::other("Origin connection failed after request start"))?;
+                    *request.uri_mut() = uri;
+                    *request.version_mut() = version;
+                    let mut sender = Self::connect(outbound, target.clone(), https).await?;
+                    let response = sender.send(request).await.map_err(|error| io::Error::other(error.into_error()))?;
+                    (sender, response)
+                }
+            }
+        } else {
+            let mut sender = Self::connect(outbound, target.clone(), https).await?;
+            let response = sender.send(request).await.map_err(|error| io::Error::other(error.into_error()))?;
+            (sender, response)
+        };
+        let pool = self.pool.clone();
+        drop(tokio::spawn(async move {
+            if sender.ready().await.is_ok() { pool.lock().await.insert(target, sender); }
+        }));
+        Ok(response)
+    }
+}

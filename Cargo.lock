@@ -3537,6 +3537,7 @@ dependencies = [
 [[package]]
 name = "shadowsocks"
 version = "1.25.0"
+source = "git+https://github.com/shadowsocks/shadowsocks-rust.git?rev=ab388c7466d21f979430e33cc9ef10e22fb05955#ab388c7466d21f979430e33cc9ef10e22fb05955"
 dependencies = [
  "aes",
  "arc-swap",
@@ -3593,6 +3594,7 @@ dependencies = [
 [[package]]
 name = "shadowsocks-service"
 version = "1.25.0"
+source = "git+https://github.com/shadowsocks/shadowsocks-rust.git?rev=ab388c7466d21f979430e33cc9ef10e22fb05955#ab388c7466d21f979430e33cc9ef10e22fb05955"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -3650,15 +3652,18 @@ dependencies = [
 
 [[package]]
 name = "silvroute"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "hickory-resolver",
  "http-body-util",
  "hyper",
  "hyper-util",
  "iced",
+ "lru_time_cache",
  "prost",
+ "rand",
  "regex",
  "reqwest",
  "serde",
@@ -3668,6 +3673,7 @@ dependencies = [
  "shadowsocks-service",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "toml 1.2.3+spec-1.1.0",
  "tray-icon",
  "windows-sys 0.61.2",

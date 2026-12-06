@@ -370,7 +370,7 @@ pub fn configure(
     } else {
         std::path::PathBuf::new()
     };
-    // General IP-only GeoIP is not part of the native ACL.
+    // General IP-only GeoIP is not part of the domain policy.
     let acl = compile(&directory, policy)?;
     config.acl = Some(
         AccessControl::load_from_file(acl.path()).map_err(|_| "Unable to compile routing ACL.")?,

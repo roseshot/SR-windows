@@ -8,7 +8,7 @@ growth and regressions when useful.
 
 ## Procedure
 
-Build an optimized Windows x64 client, prepare the selected upstream source, and
+Build an optimized Windows x64 client, fetch pristine official standalone server source with scripts/fetch-official-source.py, and
 run the executable on a real Windows desktop. Use a test profile and a controlled
 server and resource data set. Do not enable the system proxy merely to benchmark.
 
@@ -154,7 +154,7 @@ hashed to ea4f7406fb3177d293db7be5d36bcbead826dbb83dc7c10f8c9387428fd37dff.
 It contains 484 package entries. Selected CI and release builds require it
 and use --locked; candidate upstream checks may resolve a new lockfile only
 in their isolated checkout. No automatic lockfile changes on main. GitHub Actions artifacts are not used. Each validation
-job independently prepares the upstream tree and compares its receipt hash
+job independently verifies the unmodified official upstream tree and compares its receipt hash
 against the prepare job output. Candidate dependency resolution differences
 cause a failure, not silent divergence.
 
@@ -215,7 +215,7 @@ completed relay lookups by selected DNS source, positive and negative
 candidate-cache hits, misses and candidate rejections. Counts represent
 selection or lookup completion, not successful destination connections or
 individual DNS packets. UDP counts new target pins, not packets; no-server
-direct shortcuts outside the extension connector are not counted. Candidate
+direct shortcuts outside the native routing engine are not counted. Candidate
 misses are counted before acquisition of the query permit; busy failures
 before cache lookup are reflected only in rejections. The existing ML
 counters remain separate from final route selection. Counters reset at worker
@@ -322,7 +322,7 @@ routing cost only. The shared debug server, Python echo and localhost may
 limit throughput; repeated echo is not one-way saturation, and numeric
 targets do not exercise DNS or adaptive named-target selection. Neither
 this paired median nor a single shared-runner result is evidence of
-sub-1% overhead relative to unpatched upstream or real traffic. Do not
+sub-1% overhead relative to the official standalone upstream client or real traffic. Do not
 enforce the noisy performance threshold as a hard gate. Diagnostic failures
 are reported without blocking release packaging. First measurements pending. The previous lifecycle
 benchmark's exact service.rs rustfmt difference is corrected.
