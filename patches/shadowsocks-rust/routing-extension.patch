@@ -1833,7 +1833,40 @@ index 0000000000000000000000000000000000000000..89dce09cdd667a02c1f4ce3c273f1b52
 diff --git a/crates/shadowsocks-service/src/local/http/http_service.rs b/crates/shadowsocks-service/src/local/http/http_service.rs
 --- a/crates/shadowsocks-service/src/local/http/http_service.rs
 +++ b/crates/shadowsocks-service/src/local/http/http_service.rs
-@@ -118,6 +118,8 @@ impl HttpService {
+@@ -55,7 +55,7 @@
+         self,
+         mut req: Request<body::Incoming>,
+     ) -> hyper::Result<Response<BoxBody<Bytes, hyper::Error>>> {
+-        trace!("request {} {:?}", self.peer_addr, req);
++        trace!("HTTP request {} {} {}", self.peer_addr, req.method(), req.uri());
+ 
+         if self.http_auth.auth_required() {
+             // Only support Basic authentication for now
+@@ -63,21 +63,11 @@
+                 Some(header_value) => {
+                     if let Ok(header_str) = header_value.to_str() {
+                         if !self.http_auth.verify_basic_auth(header_str) {
+-                            error!(
+-                                "HTTP {} URI {} invalid proxy-authorization: {}",
+-                                req.method(),
+-                                req.uri(),
+-                                header_str
+-                            );
++                            error!("HTTP {} URI {} invalid proxy-authorization", req.method(), req.uri());
+                             return make_proxy_authentication_required();
+                         }
+                     } else {
+-                        error!(
+-                            "HTTP {} URI {} invalid proxy-authorization header encoding: {:?}",
+-                            req.method(),
+-                            req.uri(),
+-                            header_value
+-                        );
++                        error!("HTTP {} URI {} invalid proxy-authorization header encoding", req.method(), req.uri());
+                         return make_proxy_authentication_required();
+                     }
+                 }
+@@ -118,6 +108,8 @@
              // Connect to Shadowsocks' remote
              //
              // FIXME: What STATUS should I return for connection error?
@@ -1842,7 +1875,7 @@ diff --git a/crates/shadowsocks-service/src/local/http/http_service.rs b/crates/
              let (mut stream, server_opt) = match connect_host(self.context, &host, Some(&self.balancer)).await {
                  Ok(s) => s,
                  Err(err) => {
-@@ -139,6 +141,21 @@ impl HttpService {
+@@ -139,6 +131,21 @@
                      Ok(upgraded) => {
                          trace!("CONNECT tunnel upgrade success, {} <-> {}", client_addr, host);
  
@@ -1937,7 +1970,36 @@ diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crate
 diff --git a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs b/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
 --- a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
 +++ b/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
-@@ -233,6 +233,8 @@ impl Socks5TcpHandler {
+@@ -139,10 +139,7 @@
+         };
+ 
+         if self.auth.passwd.check_user(user_name, password) {
+-            trace!(
+-                "socks5 authenticated with Username/Password method, user: {}, password: {}",
+-                user_name, password
+-            );
++            trace!("socks5 authenticated with Username/Password method");
+ 
+             let rsp = PasswdAuthResponse::new(0);
+             rsp.write_to(stream).await?;
+@@ -152,14 +149,8 @@
+             let rsp = PasswdAuthResponse::new(PASSWORD_AUTH_STATUS_FAILURE);
+             rsp.write_to(stream).await?;
+ 
+-            error!(
+-                "socks5 rejected Username/Password user: {}, password: {}",
+-                user_name, password
+-            );
+-
+-            Err(Error::other(format!(
+-                "Username/Password Authentication failed, user: {user_name}, password: {password}"
+-            )))
++            error!("socks5 rejected Username/Password authentication");
++            Err(Error::other("Username/Password Authentication failed"))
+         }
+     }
+ 
+@@ -233,6 +224,8 @@
              return Ok(());
          }
  
@@ -1946,7 +2008,7 @@ diff --git a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.r
          let mut server_opt = None;
          let remote_result = if self.balancer.is_empty() {
              AutoProxyClientStream::connect_bypassed(self.context.clone(), &target_addr).await
-@@ -277,6 +279,21 @@ impl Socks5TcpHandler {
+@@ -277,6 +270,21 @@
              }
          };
  
@@ -1968,6 +2030,36 @@ diff --git a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.r
          match server_opt {
              Some(server) => {
                  let svr_cfg = server.server_config();
+@@ -296,6 +304,29 @@
+             return Ok(());
+         }
+ 
++        #[cfg(feature = "local-routing-extension")]
++        let _udp_lease = if let Some(peers) = self.auth.udp_peers() {
++            // In an authenticated relay, accepting wildcard source ports would
++            // authorize unrelated local processes sharing the loopback IP.
++            let peer = stream.peer_addr()?;
++            let lease = match &client_addr {
++                Address::SocketAddress(address)
++                    if address.port() != 0 && (address.ip().is_unspecified() || address.ip() == peer.ip()) =>
++                {
++                    peers.authorize(SocketAddr::new(peer.ip(), address.port()))
++                }
++                _ => None,
++            };
++            let Some(lease) = lease else {
++                let rh = TcpResponseHeader::new(Reply::ConnectionNotAllowed, client_addr);
++                rh.write_to(&mut stream).await?;
++                return Ok(());
++            };
++            Some(lease)
++        } else {
++            None
++        };
++
+         // shadowsocks accepts both TCP and UDP from the same address
+ 
+         let rh = TcpResponseHeader::new(socks5::Reply::Succeeded, self.udp_associate_addr.as_ref().into());
 diff --git a/crates/shadowsocks-service/src/acl/mod.rs b/crates/shadowsocks-service/src/acl/mod.rs
 --- a/crates/shadowsocks-service/src/acl/mod.rs
 +++ b/crates/shadowsocks-service/src/acl/mod.rs
@@ -3014,3 +3106,283 @@ new file mode 100644
 +        }
 +    }
 +}
+diff --git a/crates/shadowsocks-service/src/local/socks/config.rs b/crates/shadowsocks-service/src/local/socks/config.rs
+--- a/crates/shadowsocks-service/src/local/socks/config.rs
++++ b/crates/shadowsocks-service/src/local/socks/config.rs
+@@ -31,6 +31,8 @@
+ #[derive(Debug, Clone)]
+ pub struct Socks5AuthConfig {
+     pub passwd: Socks5AuthPasswdConfig,
++    #[cfg(feature = "local-routing-extension")]
++    udp_peers: std::sync::Arc<UdpPeers>,
+ }
+ 
+ impl Socks5AuthConfig {
+@@ -38,6 +40,8 @@
+     pub fn new() -> Self {
+         Self {
+             passwd: Socks5AuthPasswdConfig::new(),
++            #[cfg(feature = "local-routing-extension")]
++            udp_peers: Default::default(),
+         }
+     }
+ 
+@@ -78,9 +82,19 @@
+             }
+         }
+ 
+-        Ok(Self { passwd })
++        Ok(Self {
++            passwd,
++            #[cfg(feature = "local-routing-extension")]
++            udp_peers: Default::default(),
++        })
+     }
+ 
++    /// Share the per-listener set of authenticated UDP source endpoints.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn udp_peers(&self) -> Option<std::sync::Arc<UdpPeers>> {
++        self.auth_required().then(|| self.udp_peers.clone())
++    }
++
+     /// Check if authentication is required
+     pub fn auth_required(&self) -> bool {
+         self.passwd.total_users() > 0
+@@ -96,11 +110,17 @@
+ /// SOCKS5 server User/Password Authentication configuration
+ ///
+ /// RFC1929 https://datatracker.ietf.org/doc/html/rfc1929
+-#[derive(Debug, Clone)]
++#[derive(Clone)]
+ pub struct Socks5AuthPasswdConfig {
+     passwd: HashMap<String, String>,
+ }
+ 
++impl std::fmt::Debug for Socks5AuthPasswdConfig {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("Socks5AuthPasswdConfig").field("users", &self.total_users()).finish()
++    }
++}
++
+ impl Socks5AuthPasswdConfig {
+     /// Create an empty `Passwd` configuration
+     pub fn new() -> Self {
+@@ -139,3 +159,58 @@
+         Self::new()
+     }
+ }
++
++// Each authenticated UDP association owns one exact source endpoint for the
++// lifetime of its authenticated TCP control connection.
++#[cfg(feature = "local-routing-extension")]
++#[derive(Debug, Default)]
++pub(crate) struct UdpPeers(std::sync::Mutex<std::collections::HashSet<std::net::SocketAddr>>);
++
++#[cfg(feature = "local-routing-extension")]
++impl UdpPeers {
++    pub(crate) fn authorize(self: &std::sync::Arc<Self>, peer: std::net::SocketAddr) -> Option<UdpLease> {
++        if peer.port() == 0 || !self.0.lock().ok()?.insert(peer) { return None; }
++        Some(UdpLease { peers: self.clone(), peer })
++    }
++
++    pub(crate) fn contains(&self, peer: &std::net::SocketAddr) -> bool {
++        self.0.lock().is_ok_and(|peers| peers.contains(peer))
++    }
++}
++
++#[cfg(feature = "local-routing-extension")]
++pub(crate) struct UdpLease {
++    peers: std::sync::Arc<UdpPeers>,
++    peer: std::net::SocketAddr,
++}
++
++#[cfg(feature = "local-routing-extension")]
++impl Drop for UdpLease {
++    fn drop(&mut self) {
++        if let Ok(mut peers) = self.peers.0.lock() { peers.remove(&self.peer); }
++    }
++}
++
++#[cfg(all(test, feature = "local-routing-extension"))]
++mod routing_extension_tests {
++    use super::*;
++
++    #[test]
++    fn authenticated_udp_peer_is_exact_and_expires_with_control_connection() {
++        let mut auth = Socks5AuthConfig::default();
++        assert!(auth.udp_peers().is_none());
++        auth.passwd.add_user("user", "password");
++        let peers = auth.udp_peers().unwrap();
++        let other = auth.clone().udp_peers().unwrap();
++        let peer = "127.0.0.1:32001".parse().unwrap();
++        assert!(!other.contains(&peer));
++        assert!(peers.authorize("127.0.0.1:0".parse().unwrap()).is_none());
++        let lease = peers.authorize(peer).unwrap();
++        assert!(other.contains(&peer));
++        assert!(!other.contains(&"127.0.0.1:32002".parse().unwrap()));
++        assert!(other.authorize(peer).is_none());
++        drop(lease);
++        assert!(!other.contains(&peer));
++        assert!(other.authorize(peer).is_some());
++    }
++}
+diff --git a/crates/shadowsocks-service/src/local/http/config.rs b/crates/shadowsocks-service/src/local/http/config.rs
+--- a/crates/shadowsocks-service/src/local/http/config.rs
++++ b/crates/shadowsocks-service/src/local/http/config.rs
+@@ -127,11 +127,17 @@
+ /// HTTP server User/Password Authentication configuration
+ ///
+ /// RFC9110 https://httpwg.org/specs/rfc9110.html#auth.client.proxy
+-#[derive(Debug, Clone)]
++#[derive(Clone)]
+ pub struct HttpAuthBasicConfig {
+     users: HashMap<String, String>,
+ }
+ 
++impl std::fmt::Debug for HttpAuthBasicConfig {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("HttpAuthBasicConfig").field("users", &self.total_users()).finish()
++    }
++}
++
+ impl HttpAuthBasicConfig {
+     /// Create an empty `Passwd` configuration
+     pub fn new() -> Self {
+diff --git a/crates/shadowsocks-service/src/local/http/server.rs b/crates/shadowsocks-service/src/local/http/server.rs
+--- a/crates/shadowsocks-service/src/local/http/server.rs
++++ b/crates/shadowsocks-service/src/local/http/server.rs
+@@ -157,6 +157,11 @@
+         }
+     }
+ 
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn auth_required(&self) -> bool {
++        self.http_auth.auth_required()
++    }
++
+     /// Handle a TCP HTTP connection
+     pub async fn serve_connection<S>(self, stream: S, peer_addr: SocketAddr) -> hyper::Result<()>
+     where
+diff --git a/crates/shadowsocks-service/src/local/socks/server/server.rs b/crates/shadowsocks-service/src/local/socks/server/server.rs
+--- a/crates/shadowsocks-service/src/local/socks/server/server.rs
++++ b/crates/shadowsocks-service/src/local/socks/server/server.rs
+@@ -210,8 +210,11 @@
+ 
+             #[cfg(feature = "local-http")]
+             b'G' | b'g' | b'H' | b'h' | b'P' | b'p' | b'D' | b'd' | b'C' | b'c' | b'O' | b'o' | b'T' | b't' => {
+-                if self.socks5_auth.auth_required() {
+-                    error!("HTTP disabled when authentication is configured");
++                let http_allowed = !self.socks5_auth.auth_required();
++                #[cfg(feature = "local-routing-extension")]
++                let http_allowed = http_allowed || self.http_handler.auth_required();
++                if !http_allowed {
++                    error!("HTTP disabled when SOCKS authentication is configured without HTTP authentication");
+                     Err(io::Error::other("HTTP unsupported"))
+                 } else {
+                     // GET, HEAD, POST, PUT, DELETE, CONNECT, OPTIONS, TRACE, PATCH
+diff --git a/crates/shadowsocks-service/src/local/socks/server/mod.rs b/crates/shadowsocks-service/src/local/socks/server/mod.rs
+--- a/crates/shadowsocks-service/src/local/socks/server/mod.rs
++++ b/crates/shadowsocks-service/src/local/socks/server/mod.rs
+@@ -142,6 +142,8 @@
+                 builder.set_launchd_socket_name(s);
+             }
+ 
++            #[cfg(feature = "local-routing-extension")]
++            builder.set_udp_peers(self.socks5_auth.udp_peers());
+             let server = builder.build().await?;
+             udp_server = Some(server);
+         }
+diff --git a/crates/shadowsocks-service/src/local/socks/server/socks5/udprelay.rs b/crates/shadowsocks-service/src/local/socks/server/socks5/udprelay.rs
+--- a/crates/shadowsocks-service/src/local/socks/server/socks5/udprelay.rs
++++ b/crates/shadowsocks-service/src/local/socks/server/socks5/udprelay.rs
+@@ -28,7 +28,12 @@
+     net::utils::to_ipv4_mapped,
+ };
+ 
++#[cfg(feature = "local-routing-extension")]
++use crate::local::socks::config::UdpPeers;
++
+ pub struct Socks5UdpServerBuilder {
++    #[cfg(feature = "local-routing-extension")]
++    peers: Option<Arc<UdpPeers>>,
+     context: Arc<ServiceContext>,
+     client_config: ServerAddr,
+     time_to_live: Option<Duration>,
+@@ -47,6 +52,8 @@
+         balancer: PingBalancer,
+     ) -> Self {
+         Self {
++            #[cfg(feature = "local-routing-extension")]
++            peers: None,
+             context,
+             client_config,
+             time_to_live,
+@@ -57,6 +64,11 @@
+         }
+     }
+ 
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn set_udp_peers(&mut self, peers: Option<Arc<UdpPeers>>) {
++        self.peers = peers;
++    }
++
+     /// macOS launchd activate socket
+     #[cfg(target_os = "macos")]
+     pub fn set_launchd_socket_name(&mut self, n: String) {
+@@ -83,6 +95,8 @@
+         }
+ 
+         Ok(Socks5UdpServer {
++            #[cfg(feature = "local-routing-extension")]
++            peers: self.peers,
+             context: self.context,
+             time_to_live: self.time_to_live,
+             capacity: self.capacity,
+@@ -94,11 +108,17 @@
+ 
+ #[derive(Clone)]
+ struct Socks5UdpInboundWriter {
++    #[cfg(feature = "local-routing-extension")]
++    peers: Option<Arc<UdpPeers>>,
+     inbound: Arc<UdpSocket>,
+ }
+ 
+ impl UdpInboundWrite for Socks5UdpInboundWriter {
+     async fn send_to(&self, peer_addr: SocketAddr, remote_addr: &Address, data: &[u8]) -> io::Result<()> {
++        #[cfg(feature = "local-routing-extension")]
++        if self.peers.as_ref().is_some_and(|peers| !peers.contains(&peer_addr)) {
++            return Ok(());
++        }
+         let remote_addr = match remote_addr {
+             Address::SocketAddress(sa) => {
+                 // Try to convert IPv4 mapped IPv6 address if server is running on dual-stack mode
+@@ -129,6 +149,8 @@
+ 
+ /// SOCKS5 UDP server instance
+ pub struct Socks5UdpServer {
++    #[cfg(feature = "local-routing-extension")]
++    peers: Option<Arc<UdpPeers>>,
+     context: Arc<ServiceContext>,
+     time_to_live: Option<Duration>,
+     capacity: Option<usize>,
+@@ -149,6 +171,8 @@
+         let (mut manager, cleanup_interval, mut keepalive_rx) = UdpAssociationManager::new(
+             self.context.clone(),
+             Socks5UdpInboundWriter {
++                #[cfg(feature = "local-routing-extension")]
++                peers: self.peers.clone(),
+                 inbound: self.listener.clone(),
+             },
+             self.time_to_live,
+@@ -181,6 +205,11 @@
+                         }
+                     };
+ 
++                    #[cfg(feature = "local-routing-extension")]
++                    if self.peers.as_ref().is_some_and(|peers| !peers.contains(&peer_addr)) {
++                        continue;
++                    }
++
+                     let data = &buffer[..n];
+ 
+                     // PKT = UdpAssociateHeader + PAYLOAD

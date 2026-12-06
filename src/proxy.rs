@@ -2,7 +2,7 @@
 
 #[cfg(windows)]
 use crate::config::Secret;
-use crate::config::{Profile, parse_port};
+use crate::config::{LocalAuth, Profile, parse_port};
 
 #[derive(Clone)]
 pub struct Proxy {
@@ -19,6 +19,7 @@ pub struct ProxyList {
     pub selected: Option<u64>,
     pub socks_port: String,
     pub http_port: String,
+    pub local_auth: LocalAuth,
     #[cfg(windows)]
     pub routing: crate::routing::Policy,
     #[cfg(windows)]
@@ -38,6 +39,7 @@ impl Default for ProxyList {
             selected: None,
             socks_port: "1080".into(),
             http_port: "1081".into(),
+            local_auth: LocalAuth::default(),
             #[cfg(windows)]
             routing: crate::routing::Policy::default(),
             #[cfg(windows)]
@@ -69,12 +71,18 @@ impl ProxyList {
         }
     }
 
+    pub fn build(&self, profile: &Profile) -> Result<shadowsocks_service::config::Config, String> {
+        let mut config = self.with_ports(profile).build()?;
+        self.local_auth.apply(&mut config)?;
+        Ok(config)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let socks = parse_port(&self.socks_port, "SOCKS5")?;
         let http = parse_port(&self.http_port, "HTTP")?;
-        if socks == http {
-            return Err("SOCKS5 and HTTP ports must be different.".into());
-        }
+        self.local_auth.validate()?;
+        #[cfg(not(windows))]
+        let _ = (socks, http);
         #[cfg(windows)]
         {
             self.routing.validate()?;

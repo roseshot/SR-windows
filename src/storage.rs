@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::Builder;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::config::{METHODS, Profile, Secret};
+use crate::config::{LocalAuth, METHODS, Profile, Secret};
 use crate::proxy::{Proxy, ProxyList};
 
 const CONFIG_FILE: &str = "config.toml";
@@ -20,6 +20,8 @@ struct Selection {
     selected: Option<u64>,
     socks_port: u16,
     http_port: u16,
+    #[serde(default)]
+    local_auth: LocalAuth,
     system_proxy: bool,
     start_minimized: bool,
     start_proxy_on_login: bool,
@@ -80,6 +82,7 @@ fn decode(contents: &str) -> Result<ProxyList, String> {
         selected: stored.proxy.selected,
         socks_port: stored.proxy.socks_port.to_string(),
         http_port: stored.proxy.http_port.to_string(),
+        local_auth: stored.proxy.local_auth,
         routing: stored.routing,
         dns: stored.dns,
         system_proxy: stored.proxy.system_proxy,
@@ -135,6 +138,7 @@ fn save_to(path: &Path, list: &ProxyList) -> Result<(), String> {
                 selected: list.selected,
                 socks_port: crate::config::parse_port(&list.socks_port, "SOCKS5")?,
                 http_port: crate::config::parse_port(&list.http_port, "HTTP")?,
+                local_auth: list.local_auth.clone(),
                 system_proxy: list.system_proxy,
                 start_minimized: list.start_minimized,
                 start_proxy_on_login: list.start_proxy_on_login,
@@ -256,11 +260,19 @@ method = "aes-256-gcm"
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(CONFIG_FILE);
         let mut list = decode(EXAMPLE).unwrap();
+        list.http_port = list.socks_port.clone();
+        list.local_auth = LocalAuth {
+            username: "local-user".into(),
+            password: Secret("local-test-only".into()),
+        };
         let profile = list.active().unwrap().profile.clone();
         list.add("Second", &profile).unwrap();
         save_to(&path, &list).unwrap();
         let loaded = load_from(&path).unwrap().unwrap();
         assert_eq!(loaded.selected, list.selected);
+        assert_eq!(loaded.http_port, loaded.socks_port);
+        assert_eq!(loaded.local_auth.username, "local-user");
+        assert_eq!(loaded.local_auth.password.0, "local-test-only");
         assert_eq!(loaded.proxies.len(), 2);
         assert_eq!(loaded.active().unwrap().profile.password.0, "test-only");
         assert!(loaded.routing.enabled);

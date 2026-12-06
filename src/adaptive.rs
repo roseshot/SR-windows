@@ -759,7 +759,9 @@ mod tests {
         // allocation. Recency must retain the stored key, not the lookup.
         let lookup = target("example.com");
         assert!(!Arc::ptr_eq(&lookup.host, &stored.host));
-        history.touch(&lookup, now + Duration::from_secs(1)).unwrap();
+        history
+            .touch(&lookup, now + Duration::from_secs(1))
+            .unwrap();
         let stored = history.entries.keys().next().unwrap();
         let (_, recent) = history.recency.first().unwrap();
         assert!(Arc::ptr_eq(&stored.host, &recent.host));

@@ -7,6 +7,7 @@ server-stop isolation. No external DNS or system proxy modification.
 """
 from contextlib import ExitStack
 import argparse
+import base64
 import ipaddress
 import json
 from pathlib import Path
@@ -21,7 +22,7 @@ import time
 
 from memory_fixture import (
     Echo, EchoServer, UdpEcho, connect_socks, exchange, read_exact, reserve_ports,
-    stop_process, udp_associate,
+    stop_process, udp_associate, authenticate_socks,
 )
 
 
@@ -261,23 +262,23 @@ def category(code, *suffixes):
     ))
 
 
-def wait_listener(client, socks):
+def wait_listener(client, socks, credentials=None):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         if client.poll() is not None:
             raise RuntimeError("Client exited before DNS test")
         try:
             with socket.create_connection(("127.0.0.1", socks), timeout=1) as stream:
-                stream.sendall(bytes([5, 1, 0]))
-                if read_exact(stream, 2) == bytes([5, 0]):
-                    return
+                authenticate_socks(stream, credentials)
+                return
         except OSError:
             time.sleep(0.5)
     raise RuntimeError("SOCKS listener not ready")
 
 
-def config(folder, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs):
+def config(folder, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs, credentials):
     socks, http, dns = ports
+    username, password = credentials or ("", "")
     (folder / "config.toml").write_text(f'''[proxy]
 selected = 1
 socks_port = {socks}
@@ -285,6 +286,10 @@ http_port = {http}
 system_proxy = false
 start_minimized = false
 start_proxy_on_login = true
+
+[proxy.local_auth]
+username = "{username}"
+password = "{password}"
 
 [routing]
 enabled = true
@@ -313,28 +318,38 @@ method = "aes-256-gcm"
 ''', encoding="utf-8")
 
 
-def forward(ports, target, name, protocol):
+def http_connect(stream, target, name, credentials=None):
+    authority = f"{name}:{target}"
+    auth = ""
+    if credentials:
+        encoded = base64.b64encode(":".join(credentials).encode("utf-8")).decode("ascii")
+        auth = f"Proxy-Authorization: Basic {encoded}\r\n"
+    stream.sendall(
+        f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n{auth}\r\n".encode("ascii")
+    )
+    header = bytearray()
+    while not header.endswith(b"\r\n\r\n"):
+        header.extend(read_exact(stream, 1))
+    status = bytes(header).split(b"\r\n", 1)[0].split()
+    if len(status) < 2:
+        raise AssertionError("Invalid CONNECT response")
+    return status[1]
+
+
+def forward(ports, target, name, protocol, credentials=None):
     """Check real payload delivery, not just a successful proxy handshake."""
     if protocol == "socks-tcp":
-        with connect_socks(ports[0], target, host=name) as stream:
+        with connect_socks(ports[0], target, host=name, credentials=credentials) as stream:
             exchange(stream)
     elif protocol == "http-connect":
         with socket.create_connection(("127.0.0.1", ports[1]), timeout=5) as stream:
-            authority = f"{name}:{target}"
-            stream.sendall(
-                f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode("ascii")
-            )
-            # Read exactly the CONNECT response, without consuming tunnel bytes.
-            header = bytearray()
-            while not header.endswith(b"\r\n\r\n"):
-                header.extend(read_exact(stream, 1))
-            status = bytes(header).split(b"\r\n", 1)[0].split()
-            if len(status) < 2 or status[1] != b"200":
+            status = http_connect(stream, target, name, credentials)
+            if status != b"200":
                 raise ConnectionError(f"HTTP CONNECT rejected: {status}")
             exchange(stream)
     elif protocol == "socks-udp":
         with ExitStack() as stack:
-            _, udp, response_header = udp_associate(stack, ports[0], target)
+            _, udp, response_header = udp_associate(stack, ports[0], target, credentials)
             encoded = name.encode("ascii")
             header = bytes([0, 0, 0, 3, len(encoded)]) + encoded + struct.pack("!H", target)
             payload = f"SR-named-UDP:{name}".encode("ascii")
@@ -372,12 +387,78 @@ def check_forwarding_dns(row, resolvers):
     }
 
 
-def expect_forwarding_failure(ports, target, name, protocol):
+def expect_forwarding_failure(ports, target, name, protocol, credentials=None):
     try:
-        forward(ports, target, name, protocol)
+        forward(ports, target, name, protocol, credentials)
     except OSError:
         return
     raise AssertionError(f"Proxy traffic survived server stop: {name}")
+
+
+def check_local_auth(ports, target, scenario, credentials, resolvers):
+    """Verify explicit protocol rejections and that unauthenticated UDP cannot reach DNS."""
+    socks, http, _ = ports
+    rejected = []
+    wrong = (credentials[0], "wrong-password")
+    with socket.create_connection(("127.0.0.1", socks), timeout=5) as stream:
+        stream.sendall(bytes([5, 1, 0]))
+        if read_exact(stream, 2) != bytes([5, 255]):
+            raise AssertionError("SOCKS accepted unauthenticated method")
+    with socket.create_connection(("127.0.0.1", socks), timeout=5) as stream:
+        stream.sendall(bytes([5, 1, 2]))
+        if read_exact(stream, 2) != bytes([5, 2]):
+            raise AssertionError("SOCKS password method unavailable")
+        username, password = (value.encode("utf-8") for value in wrong)
+        stream.sendall(bytes([1, len(username)]) + username + bytes([len(password)]) + password)
+        version, status = read_exact(stream, 2)
+        if version != 1 or status == 0:
+            raise AssertionError("SOCKS accepted incorrect credentials")
+    for port in sorted({http, socks}):
+        for index, auth in enumerate((None, wrong)):
+            name = f"target-rejected-{scenario}-{port}-{index}.direct.example.com"
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as stream:
+                if http_connect(stream, target, name, auth) != b"407":
+                    raise AssertionError("HTTP did not require valid proxy credentials")
+            rejected.append(name)
+        # Also exercise HTTP on the SOCKS port in separate-port mode.
+        name = f"target-auth-http-{scenario}-{port}.direct.example.com"
+        forward((socks, port, ports[2]), target, name, "http-connect", credentials)
+    with socket.create_connection(("127.0.0.1", socks), timeout=5) as stream:
+        authenticate_socks(stream, credentials)
+        stream.sendall(bytes([5, 3, 0, 1, 0, 0, 0, 0, 0, 0]))
+        if read_exact(stream, 4) != bytes([5, 2, 0, 1]):
+            raise AssertionError("Authenticated wildcard UDP source was not rejected")
+
+    def denied_udp(udp, name):
+        encoded = name.encode("ascii")
+        header = bytes([0, 0, 0, 3, len(encoded)]) + encoded + struct.pack("!H", target)
+        udp.settimeout(1)
+        udp.send(header + b"unauthorized")
+        try:
+            udp.recv(65535)
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("Unauthenticated UDP was forwarded")
+        rejected.append(name)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.bind(("127.0.0.1", 0))
+        udp.connect(("127.0.0.1", socks))
+        denied_udp(udp, f"target-rejected-{scenario}-udp.direct.example.com")
+    with ExitStack() as stack:
+        control, udp, header = udp_associate(stack, socks, target, credentials)
+        udp.send(header + b"authorized")
+        if udp.recv(65535) != header + b"authorized":
+            raise AssertionError("Authenticated UDP echo failed")
+        control.shutdown(socket.SHUT_WR)
+        if control.recv(1) != b"":
+            raise AssertionError("UDP control connection did not close")
+        denied_udp(udp, f"target-rejected-{scenario}-closed.direct.example.com")
+    for name in rejected:
+        if any(resolver.observations(name) for resolver in resolvers.values()):
+            raise AssertionError(f"Rejected request reached DNS: {name}")
+    return rejected
 
 
 def run(executable, server_executable, output):
@@ -385,6 +466,8 @@ def run(executable, server_executable, output):
     results = []
     forwarding = []
     stopped = []
+    rejected = []
+    auth_cases = []
     with tempfile.TemporaryDirectory(prefix="sr-dns-") as directory, ExitStack() as stack:
         folder = Path(directory)
         binary = folder / "sr-windows.exe"
@@ -404,7 +487,7 @@ def run(executable, server_executable, output):
         udp_echo = stack.enter_context(UdpResolver(("127.0.0.1", target), UdpEcho))
         serve(stack, tcp_echo)
         serve(stack, udp_echo)
-        server_port, *ports = reserve_ports(4)
+        server_port, *separate_ports = reserve_ports(4)
         server_config = folder / "server.json"
         server_config.write_text(json.dumps({
             "server": "127.0.0.1", "server_port": server_port,
@@ -413,17 +496,20 @@ def run(executable, server_executable, output):
         }), encoding="utf-8")
         server = subprocess.Popen([str(server_executable), "-c", str(server_config)], cwd=folder)
         stack.callback(stop_process, server)
-        for scenario, default, direct_ecs, proxy_ecs in (
-            ("both", "proxy", "192.0.2.255/25", "2001:db8:ffff:ffff::1/57"),
-            ("none", "direct", "", ""),
-            ("direct-only", "proxy", "2001:db8:abcd::/56", ""),
-            ("proxy-only", "direct", "", "198.51.100.1/24"),
+        local_credentials = ("ci-local", "local:fixture-password")
+        for scenario, default, direct_ecs, proxy_ecs, mixed, credentials in (
+            ("both", "proxy", "192.0.2.255/25", "2001:db8:ffff:ffff::1/57", False, None),
+            ("none", "direct", "", "", True, None),
+            ("direct-only", "proxy", "2001:db8:abcd::/56", "", False, local_credentials),
+            ("proxy-only", "direct", "", "198.51.100.1/24", True, local_credentials),
         ):
-            config(folder, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs)
+            socks, http, dns = separate_ports
+            ports = (socks, socks if mixed else http, dns)
+            config(folder, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs, credentials)
             with ExitStack() as client_stack:
                 client = subprocess.Popen([str(binary), "--startup"], cwd=folder)
                 client_stack.callback(stop_process, client)
-                wait_listener(client, ports[0])
+                wait_listener(client, ports[0], credentials)
                 if server.poll() is not None:
                     raise RuntimeError("ssserver exited")
                 cases = [
@@ -479,7 +565,7 @@ def run(executable, server_executable, output):
                         # Hickory handles .invalid locally as NXDOMAIN. Use
                         # reserved example.com names for real server DNS lookups.
                         name = f"target-{scenario}-{protocol}.{rule}.example.com"
-                        forward(ports, target, name, protocol)
+                        forward(ports, target, name, protocol, credentials)
                         row = {
                             "name": name, "ecs_scenario": scenario, "protocol": protocol,
                             "rule": rule, "source": source,
@@ -487,6 +573,12 @@ def run(executable, server_executable, output):
                         }
                         check_forwarding_dns(row, resolvers)
                         forwarding.append(row)
+                if credentials:
+                    rejected.extend(check_local_auth(ports, target, scenario, credentials, resolvers))
+                auth_cases.append({
+                    "scenario": scenario, "mixed_port": mixed,
+                    "authentication": bool(credentials), "status": "passed",
+                })
                 if scenario == "proxy-only":
                     # Both echo listeners stay up. Stop only the encrypted
                     # server, then use fresh names to avoid cached resolutions.
@@ -494,7 +586,7 @@ def run(executable, server_executable, output):
                     for protocol in ("socks-tcp", "http-connect", "socks-udp"):
                         direct_name = f"target-stopped-{protocol}.direct.example.com"
                         proxy_name = f"target-stopped-{protocol}.proxy.example.com"
-                        forward(ports, target, direct_name, protocol)
+                        forward(ports, target, direct_name, protocol, credentials)
                         row = {
                             "name": direct_name, "ecs_scenario": scenario,
                             "protocol": protocol, "rule": "direct", "source": "direct",
@@ -502,7 +594,7 @@ def run(executable, server_executable, output):
                         }
                         check_forwarding_dns(row, resolvers)
                         forwarding.append(row)
-                        expect_forwarding_failure(ports, target, proxy_name, protocol)
+                        expect_forwarding_failure(ports, target, proxy_name, protocol, credentials)
                         stopped.append({"protocol": protocol, "name": proxy_name})
                     if client.poll() is not None:
                         raise RuntimeError("Client exited during server-stop isolation")
@@ -518,12 +610,13 @@ def run(executable, server_executable, output):
                 raise AssertionError(f"Missing relay query: {row['name']}")
         for row in forwarding:
             check_forwarding_dns(row, resolvers)
-        for row in stopped:
-            if any(resolver.observations(row["name"]) for resolver in resolvers.values()):
-                raise AssertionError(f"Unexpected resolution after server stop: {row['name']}")
+        for name in rejected + [row["name"] for row in stopped]:
+            if any(resolver.observations(name) for resolver in resolvers.values()):
+                raise AssertionError(f"Unexpected resolution of rejected request: {name}")
     report = {
         "cases": results, "named_forwarding": forwarding,
         "server_stop_negative_control": stopped,
+        "local_authentication": auth_cases,
         "cross_source_queries": 0, "status": "passed",
     }
     (output / "dns-source-validation.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

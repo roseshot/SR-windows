@@ -51,11 +51,21 @@ def reserve_ports(count):
             stream.close()
 
 
-def negotiate_socks(stream, target, host=None):
-    """Negotiate CONNECT on an already established local SOCKS connection."""
-    stream.sendall(bytes([5, 1, 0]))
-    if read_exact(stream, 2) != bytes([5, 0]):
+def authenticate_socks(stream, credentials=None):
+    method = 2 if credentials else 0
+    stream.sendall(bytes([5, 1, method]))
+    if read_exact(stream, 2) != bytes([5, method]):
         raise ConnectionError("SOCKS authentication negotiation failed")
+    if credentials:
+        username, password = (value.encode("utf-8") for value in credentials)
+        stream.sendall(bytes([1, len(username)]) + username + bytes([len(password)]) + password)
+        if read_exact(stream, 2) != bytes([1, 0]):
+            raise ConnectionError("SOCKS authentication rejected")
+
+
+def negotiate_socks(stream, target, host=None, credentials=None):
+    """Negotiate CONNECT on an already established local SOCKS connection."""
+    authenticate_socks(stream, credentials)
     if host is None:
         destination = bytes([1, 127, 0, 0, 1])
     else:
@@ -78,24 +88,22 @@ def negotiate_socks(stream, target, host=None):
     read_exact(stream, 2)
 
 
-def connect_socks(socks, target, host=None):
+def connect_socks(socks, target, host=None, credentials=None):
     stream = socket.create_connection(("127.0.0.1", socks), timeout=5)
     try:
-        negotiate_socks(stream, target, host)
+        negotiate_socks(stream, target, host, credentials)
         return stream
     except BaseException:
         stream.close()
         raise
 
 
-def udp_associate(stack, socks, target):
+def udp_associate(stack, socks, target, credentials=None):
     control = stack.enter_context(socket.create_connection(("127.0.0.1", socks), timeout=5))
     udp = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
     udp.bind(("127.0.0.1", 0))
     udp.settimeout(3)
-    control.sendall(bytes([5, 1, 0]))
-    if read_exact(control, 2) != bytes([5, 0]):
-        raise ConnectionError("UDP association authentication failed")
+    authenticate_socks(control, credentials)
     # RFC 1928: declare the UDP client's actual source address and port.
     control.sendall(bytes([5, 3, 0, 1, 127, 0, 0, 1]) + struct.pack("!H", udp.getsockname()[1]))
     if read_exact(control, 4) != bytes([5, 0, 0, 1]):

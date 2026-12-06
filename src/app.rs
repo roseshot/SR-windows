@@ -24,6 +24,9 @@ pub enum Message {
     Method(&'static str),
     SocksPort(String),
     HttpPort(String),
+    LocalUsername(String),
+    LocalPassword(Secret),
+    ApplyLocalAuth,
     ShareUrl(Secret),
     Import,
     Export,
@@ -101,6 +104,8 @@ pub struct App {
     profile: Profile,
     name: String,
     proxies: ProxyList,
+    local_username: String,
+    local_password: Secret,
     pending_switch: Option<u64>,
     #[cfg(windows)]
     auto_save: bool,
@@ -168,6 +173,8 @@ impl App {
     }
 
     fn sync_draft(&mut self) {
+        self.local_username.clone_from(&self.proxies.local_auth.username);
+        self.local_password = self.proxies.local_auth.password.clone();
         #[cfg(windows)]
         {
             self.direct_rules = self.proxies.routing.direct.join(", ");
@@ -206,7 +213,7 @@ impl App {
             .proxies
             .active()
             .ok_or_else(|| "Add or select a proxy first.".to_owned())
-            .and_then(|proxy| self.proxies.with_ports(&proxy.profile).build())
+            .and_then(|proxy| self.proxies.build(&proxy.profile))
             .and_then(|config| {
                 #[cfg(windows)]
                 {
@@ -274,8 +281,7 @@ impl App {
                 {
                     let result = self
                         .proxies
-                        .with_ports(&proxy.profile)
-                        .build()
+                        .build(&proxy.profile)
                         .and_then(|config| worker.switch(id, config));
                     match result {
                         Ok(()) => {
@@ -331,6 +337,21 @@ impl App {
             Message::Method(value) if self.worker.is_none() => self.profile.method = value,
             Message::SocksPort(value) if self.worker.is_none() => self.proxies.socks_port = value,
             Message::HttpPort(value) if self.worker.is_none() => self.proxies.http_port = value,
+            Message::LocalUsername(value) if self.worker.is_none() => self.local_username = value,
+            Message::LocalPassword(value) if self.worker.is_none() => self.local_password = value,
+            Message::ApplyLocalAuth if self.worker.is_none() => {
+                let auth = crate::config::LocalAuth {
+                    username: self.local_username.clone(),
+                    password: self.local_password.clone(),
+                };
+                match auth.validate() {
+                    Ok(()) => {
+                        self.proxies.local_auth = auth;
+                        self.changed("Local proxy authentication updated.");
+                    }
+                    Err(error) => self.notice = error,
+                }
+            }
             Message::ShareUrl(value) if self.worker.is_none() => self.share_url = value,
             Message::Import if self.worker.is_none() => {
                 match self.proxies.import(&self.share_url.0) {
@@ -1035,7 +1056,16 @@ impl App {
                 column![text("HTTP (TCP)"), http].spacing(6),
             ]
             .spacing(12),
-            text("Listeners bind to 127.0.0.1 only."),
+            text("Use equal ports for mixed HTTP/SOCKS5. Listeners bind to 127.0.0.1 only."),
+            text("Local proxy authentication (HTTP and SOCKS5)"),
+            text_input("Username (optional)", &self.local_username)
+                .on_input_maybe(editable.then_some(Message::LocalUsername)),
+            text_input("Password (optional)", &self.local_password.0)
+                .secure(true)
+                .on_input_maybe(editable.then_some(|value| Message::LocalPassword(Secret(value)))),
+            button("Apply local authentication")
+                .on_press_maybe(editable.then_some(Message::ApplyLocalAuth)),
+            text("Blank username and password disable authentication. SOCKS5 authenticated UDP requires a declared source port. Windows system proxy clients must supply credentials themselves.").size(13),
             dns_controls,
             startup_controls,
             system_proxy,

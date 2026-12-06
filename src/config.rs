@@ -19,11 +19,61 @@ pub const METHODS: &[&str] = &[
 
 /// Prevent credentials from appearing in derived debug output, including UI messages.
 #[derive(Clone, Default)]
+#[cfg_attr(windows, derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(windows, serde(transparent))]
 pub struct Secret(pub String);
 
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[redacted]")
+    }
+}
+
+/// Local proxy credentials, independent of the selected Shadowsocks server.
+#[derive(Clone, Default)]
+#[cfg_attr(windows, derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(windows, serde(deny_unknown_fields))]
+pub struct LocalAuth {
+    pub username: String,
+    pub password: Secret,
+}
+
+impl LocalAuth {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.username.is_empty() && self.password.0.is_empty() {
+            return Ok(());
+        }
+        // RFC 1929 uses a one-byte length for both fields. HTTP Basic uses
+        // the first colon as the username/password separator.
+        if self.username.is_empty()
+            || self.password.0.is_empty()
+            || self.username.len() > 255
+            || self.password.0.len() > 255
+            || self.username.contains(':')
+            || self.username.chars().any(char::is_control)
+            || self.password.0.chars().any(char::is_control)
+        {
+            return Err(
+                "Enter both local credentials (1–255 UTF-8 bytes; no control characters or colon in username)."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn apply(&self, config: &mut Config) -> Result<(), String> {
+        self.validate()?;
+        if !self.username.is_empty() {
+            for local in &mut config.local {
+                // Upstream SOCKS listeners also accept HTTP. Protect both
+                // protocol handlers on every local proxy listener.
+                let socks = &mut local.config.socks5_auth.passwd;
+                socks.add_user(self.username.clone(), self.password.0.clone());
+                let http = &mut local.config.http_auth.basic;
+                http.add_user(self.username.clone(), self.password.0.clone());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -97,9 +147,6 @@ impl Profile {
         }
         let socks_port = parse_port(&self.socks_port, "SOCKS5")?;
         let http_port = parse_port(&self.http_port, "HTTP")?;
-        if socks_port == http_port {
-            return Err("SOCKS5 and HTTP ports must be different.".into());
-        }
         let method = self
             .method
             .parse()
@@ -124,14 +171,18 @@ impl Profile {
             .local
             .push(LocalInstanceConfig::with_local_config(socks));
 
-        let mut http = LocalConfig::new_with_addr(
-            SocketAddr::from((Ipv4Addr::LOCALHOST, http_port)).into(),
-            ProtocolType::Http,
-        );
-        http.mode = Mode::TcpOnly;
-        config
-            .local
-            .push(LocalInstanceConfig::with_local_config(http));
+        // The upstream SOCKS listener already dispatches HTTP on the same
+        // TCP socket when local-http is enabled.
+        if http_port != socks_port {
+            let mut http = LocalConfig::new_with_addr(
+                SocketAddr::from((Ipv4Addr::LOCALHOST, http_port)).into(),
+                ProtocolType::Http,
+            );
+            http.mode = Mode::TcpOnly;
+            config
+                .local
+                .push(LocalInstanceConfig::with_local_config(http));
+        }
 
         config
             .check_integrity()
@@ -181,9 +232,54 @@ mod tests {
         for invalid in ["0", "65536", "-1", "abc", ""] {
             assert!(parse_port(invalid, "Test").is_err());
         }
+    }
+
+    #[test]
+    fn mixed_listener_and_authentication_config() {
         let mut profile = profile();
-        profile.http_port = profile.socks_port.clone();
-        assert!(profile.build().is_err());
+        let auth = LocalAuth {
+            username: "local-user".into(),
+            password: Secret("local:password".into()),
+        };
+        for mixed in [false, true] {
+            if mixed {
+                profile.http_port = profile.socks_port.clone();
+            }
+            let mut config = profile.build().unwrap();
+            assert_eq!(config.local.len(), if mixed { 1 } else { 2 });
+            assert!(config.local[0].config.mode.enable_udp());
+            auth.apply(&mut config).unwrap();
+            for local in &config.local {
+                assert!(local.config.socks5_auth.auth_required());
+                assert!(local.config.http_auth.auth_required());
+                let socks = &local.config.socks5_auth.passwd;
+                let http = &local.config.http_auth.basic;
+                assert!(socks.check_user("local-user", "local:password"));
+                assert!(http.check_user("local-user", "local:password"));
+            }
+        }
+    }
+
+    #[test]
+    fn local_credentials_validate_protocol_fields() {
+        assert!(LocalAuth::default().validate().is_ok());
+        for (username, password) in [
+            ("user", ""),
+            ("", "password"),
+            ("user:name", "password"),
+            ("user", "\npassword"),
+        ] {
+            let auth = LocalAuth {
+                username: username.into(),
+                password: Secret(password.into()),
+            };
+            assert!(auth.validate().is_err());
+        }
+        let auth = LocalAuth {
+            username: "u".repeat(256),
+            password: Secret("p".into()),
+        };
+        assert!(auth.validate().is_err());
     }
 
     #[test]
