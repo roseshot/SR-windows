@@ -127,11 +127,11 @@ impl Model {
 // Limit retained names and reject ambiguous/non-ASCII domain forms.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Target {
-    host: String,
+    host: Arc<str>,
     port: u16,
 }
 
-fn canonical_host(host: &str) -> Option<String> {
+fn canonical_host(host: &str) -> Option<&str> {
     let host = host.strip_suffix('.').unwrap_or(host);
     if host.is_empty()
         || host.len() > 253
@@ -149,7 +149,7 @@ fn canonical_host(host: &str) -> Option<String> {
     {
         return None;
     }
-    Some(host.to_ascii_lowercase())
+    Some(host)
 }
 
 impl Target {
@@ -157,18 +157,23 @@ impl Target {
         let Address::DomainNameAddress(host, port) = address else {
             return None;
         };
+        let host = canonical_host(host)?;
         Some(Self {
-            host: canonical_host(host)?,
+            host: if host.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                Arc::from(host.to_ascii_lowercase())
+            } else {
+                Arc::from(host)
+            },
             port: *port,
         })
     }
 
-    fn features(&self) -> Vec<usize> {
+    fn features<'a>(&self, buffer: &'a mut [usize; 6]) -> &'a [usize] {
         let suffix = self.host.rsplit_once('.').map_or("", |(_, suffix)| suffix);
         // A suffix feature, not a public-suffix/registrable-domain assertion.
         let parent = self.host.split_once('.').map_or("", |(_, rest)| rest);
         let index = |tag, value: &[u8]| 1 + (hash(tag, value) as usize % (DIMENSIONS - 1));
-        let mut features = vec![
+        *buffer = [
             0,
             index(1, self.host.as_bytes()),
             index(2, parent.as_bytes()),
@@ -176,9 +181,16 @@ impl Target {
             index(4, &self.port.to_be_bytes()),
             index(5, &[self.host.split('.').count() as u8]),
         ];
-        features.sort_unstable();
-        features.dedup();
-        features
+        buffer.sort_unstable();
+        // Deduplicate hash collisions just as the original vector did.
+        let mut used = 1;
+        for index in 1..buffer.len() {
+            if buffer[index] != buffer[used - 1] {
+                buffer[used] = buffer[index];
+                used += 1;
+            }
+        }
+        &buffer[..used]
     }
 }
 
@@ -282,9 +294,12 @@ impl HistoryCache {
             self.remove(target);
         }
         let history = self.entries.get_mut(target)?;
-        self.recency.remove(&(history.touched, target.clone()));
+        let (_, stored) = self
+            .recency
+            .take(&(history.touched, target.clone()))
+            .expect("retained history recency");
         history.touched = now;
-        self.recency.insert((now, target.clone()));
+        self.recency.insert((now, stored));
         Some(history)
     }
 
@@ -320,12 +335,13 @@ impl State {
         if history.blocked(now) {
             return false;
         }
-        let features = target.features();
         if history.direct.proven() {
+            let mut buffer = [0; 6];
+            let features = target.features(&mut buffer);
             // Only direct dial latency is observed. Do not invent proxy RTT.
             let latency_penalty = history.dial_ms.unwrap_or(0.0).min(2000.0) / 10000.0;
-            return self.direct.predict(&features) + 0.10
-                >= self.proxy.predict(&features) + latency_penalty;
+            return self.direct.predict(features) + 0.10
+                >= self.proxy.predict(features) + latency_penalty;
         }
         // No cold-start direct disclosure. An opted-in user allows a probe only
         // after observed proxy exchanges, with global and destination rate caps.
@@ -369,7 +385,7 @@ impl State {
         } else {
             history.direct.update(0.0);
             history.block(now, DIAL_COOLDOWN);
-            self.direct.update(&target.features(), 0.0);
+            self.direct.update(target.features(&mut [0; 6]), 0.0);
         }
     }
 
@@ -387,7 +403,7 @@ impl State {
             (&mut self.proxy, &mut history.proxy)
         };
         evidence.update(WEAK_SUCCESS);
-        model.update(&target.features(), WEAK_SUCCESS);
+        model.update(target.features(&mut [0; 6]), WEAK_SUCCESS);
     }
 }
 
@@ -447,6 +463,10 @@ impl Router {
 }
 
 impl AdaptiveRouter for Router {
+    fn observes_tunnel(&self, address: &Address) -> bool {
+        matches!(address, Address::DomainNameAddress(host, _) if canonical_host(host).is_some())
+    }
+
     fn learning_epoch(&self) -> u64 {
         self.state.lock().map_or(u64::MAX, |mut state| {
             state.refresh(Instant::now(), &self.stats);
@@ -538,8 +558,9 @@ impl AdaptiveRouter for Router {
             let two_way = up != 0 && down != 0;
             // An observed mismatch is meaningful even if the peer never replies.
             // No observed metadata or missing bytes are not negative rewards.
-            let observed = host.and_then(canonical_host);
-            let mismatch = host.is_some() && observed.as_ref() != Some(&target.host);
+            let mismatch = host.is_some_and(|name| {
+                canonical_host(name).is_none_or(|name| !name.eq_ignore_ascii_case(&target.host))
+            });
             self.feedback(epoch, |state, now| {
                 if two_way {
                     self.stats.two_way.fetch_add(1, Ordering::Relaxed);
@@ -704,6 +725,64 @@ mod tests {
     }
 
     #[test]
+    fn observer_eligibility_does_not_change_routing() {
+        let router = Settings {
+            enabled: true,
+            allow_direct_unknown: false,
+        }
+        .router("127.0.0.1:53".parse().unwrap(), None)
+        .unwrap();
+        for address in [
+            Address::SocketAddress("1.2.3.4:443".parse().unwrap()),
+            Address::DomainNameAddress("single".into(), 80),
+            Address::DomainNameAddress("bad..example.com".into(), 443),
+        ] {
+            assert!(!router.observes_tunnel(&address));
+            assert_eq!(router.bypass(&address), Some(false));
+        }
+        let named = Address::DomainNameAddress("Example.COM.".into(), 443);
+        assert!(router.observes_tunnel(&named));
+        assert_eq!(router.bypass(&named), Some(false));
+    }
+
+    #[test]
+    fn history_recency_shares_names_and_features_match_sorted_unique_indices() {
+        let now = Instant::now();
+        let key = target("Example.COM.");
+        let mut history = HistoryCache::default();
+        history.observe(&key, now);
+        let stored = history.entries.keys().next().unwrap();
+        assert!(Arc::ptr_eq(&key.host, &stored.host));
+        let (_, recent) = history.recency.first().unwrap();
+        assert!(Arc::ptr_eq(&stored.host, &recent.host));
+        // A fresh lookup has the same canonical identity but a distinct
+        // allocation. Recency must retain the stored key, not the lookup.
+        let lookup = target("example.com");
+        assert!(!Arc::ptr_eq(&lookup.host, &stored.host));
+        history.touch(&lookup, now + Duration::from_secs(1)).unwrap();
+        let stored = history.entries.keys().next().unwrap();
+        let (_, recent) = history.recency.first().unwrap();
+        assert!(Arc::ptr_eq(&stored.host, &recent.host));
+        // Compare to the previous heap-vector calculation over many inputs,
+        // including feature-hash collisions.
+        for index in 0..10_000 {
+            let key = target(&format!("{index}.example.com"));
+            let feature = |tag, value: &[u8]| 1 + (hash(tag, value) as usize % (DIMENSIONS - 1));
+            let mut expected = vec![
+                0,
+                feature(1, key.host.as_bytes()),
+                feature(2, b"example.com"),
+                feature(3, b"com"),
+                feature(4, &key.port.to_be_bytes()),
+                feature(5, &[3]),
+            ];
+            expected.sort_unstable();
+            expected.dedup();
+            assert_eq!(key.features(&mut [0; 6]), expected.as_slice());
+        }
+    }
+
+    #[test]
     fn exploration_requires_evidence_and_is_rate_limited() {
         let now = Instant::now();
         let mut state = State::default();
@@ -751,7 +830,7 @@ mod tests {
         let blocked = state.history.entries[&key].blocked_until;
         state.dns_failure(&key, DnsFailure::Busy, now);
         assert_eq!(state.history.entries[&key].blocked_until, blocked);
-        assert_eq!(state.direct.predict(&key.features()), 0.5);
+        assert_eq!(state.direct.predict(key.features(&mut [0; 6])), 0.5);
         assert_eq!(state.history.entries[&key].direct.count(), 0.0);
         assert!(!state.choose(&key, now));
         state.tunnel(&key, true, true, now);
@@ -790,7 +869,7 @@ mod tests {
         let state = state.model.as_ref().unwrap();
         assert!(state.history.entries[&target].blocked(Instant::now()));
         assert_eq!(state.history.entries[&target].direct.count(), 0.0);
-        assert_eq!(state.direct.predict(&target.features()), 0.5);
+        assert_eq!(state.direct.predict(target.features(&mut [0; 6])), 0.5);
         assert_eq!(router.stats.two_way.load(Ordering::Relaxed), 0);
         assert_eq!(router.stats.host_mismatches.load(Ordering::Relaxed), 1);
     }

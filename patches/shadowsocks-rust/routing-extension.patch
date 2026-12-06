@@ -2,7 +2,7 @@ diff --git a/crates/shadowsocks-service/src/local/adaptive.rs b/crates/shadowsoc
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/adaptive.rs
-@@ -0,0 +1,540 @@
+@@ -0,0 +1,546 @@
 +//! Optional, instance-scoped routing extension for v1 local services.
 +//!
 +//! Implementations must be nonblocking. Only passive TLS/QUIC SNI or HTTP Host metadata is exposed.
@@ -144,6 +144,12 @@ new file mode 100644
 +
 +    /// Whether this policy also performs adaptive routing and observation.
 +    fn adaptive_enabled(&self) -> bool { true }
++
++    /// Only wrap tunnels whose target can contribute feedback to this observer.
++    /// This is not a routing or admission decision.
++    fn observes_tunnel(&self, address: &Address) -> bool {
++        matches!(address, Address::DomainNameAddress(..))
++    }
 +
 +    /// Optional explicit-domain DNS source for a post-resolution IP policy.
 +    fn explicit_direct_dns_endpoint(&self) -> Option<std::net::SocketAddr> { None }
@@ -1827,19 +1833,16 @@ index 0000000000000000000000000000000000000000..89dce09cdd667a02c1f4ce3c273f1b52
 diff --git a/crates/shadowsocks-service/src/local/http/http_service.rs b/crates/shadowsocks-service/src/local/http/http_service.rs
 --- a/crates/shadowsocks-service/src/local/http/http_service.rs
 +++ b/crates/shadowsocks-service/src/local/http/http_service.rs
-@@ -118,6 +118,11 @@ impl HttpService {
+@@ -118,6 +118,8 @@ impl HttpService {
              // Connect to Shadowsocks' remote
              //
              // FIXME: What STATUS should I return for connection error?
 +            #[cfg(feature = "local-routing-extension")]
-+            let observer = self.context.adaptive_router().map(|router| {
-+                let epoch = router.learning_epoch();
-+                (router, epoch)
-+            });
++            let observer = self.context.tunnel_observer(&host);
              let (mut stream, server_opt) = match connect_host(self.context, &host, Some(&self.balancer)).await {
                  Ok(s) => s,
                  Err(err) => {
-@@ -139,6 +144,21 @@ impl HttpService {
+@@ -139,6 +141,21 @@ impl HttpService {
                      Ok(upgraded) => {
                          trace!("CONNECT tunnel upgrade success, {} <-> {}", client_addr, host);
  
@@ -1934,19 +1937,16 @@ diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crate
 diff --git a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs b/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
 --- a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
 +++ b/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
-@@ -233,6 +233,11 @@ impl Socks5TcpHandler {
+@@ -233,6 +233,8 @@ impl Socks5TcpHandler {
              return Ok(());
          }
  
 +        #[cfg(feature = "local-routing-extension")]
-+        let observer = self.context.adaptive_router().map(|router| {
-+            let epoch = router.learning_epoch();
-+            (router, epoch)
-+        });
++        let observer = self.context.tunnel_observer(&target_addr);
          let mut server_opt = None;
          let remote_result = if self.balancer.is_empty() {
              AutoProxyClientStream::connect_bypassed(self.context.clone(), &target_addr).await
-@@ -277,6 +282,21 @@ impl Socks5TcpHandler {
+@@ -277,6 +279,21 @@ impl Socks5TcpHandler {
              }
          };
  
@@ -2106,7 +2106,7 @@ diff --git a/crates/shadowsocks-service/src/local/context/extension.rs b/crates/
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/context/extension.rs
-@@ -0,0 +1,444 @@
+@@ -0,0 +1,451 @@
 +//! Instance-scoped routing extension. No state is allocated for the default path.
 +use std::{io, sync::Arc};
 +use shadowsocks::relay::socks5::Address;
@@ -2152,6 +2152,13 @@ new file mode 100644
 +    #[cfg(feature = "local-routing-extension")]
 +    pub(crate) fn adaptive_router(&self) -> Option<Arc<dyn adaptive::AdaptiveRouter>> {
 +        self.extension.as_ref()?.router.as_ref().filter(|router| router.adaptive_enabled()).cloned()
++    }
++
++    /// Avoid wrapping streams that cannot contribute learning feedback.
++    pub(crate) fn tunnel_observer(&self, address: &Address) -> Option<(Arc<dyn adaptive::AdaptiveRouter>, u64)> {
++        let router = self.extension.as_ref()?.router.as_ref()?;
++        if !router.adaptive_enabled() || !router.observes_tunnel(address) { return None; }
++        Some((router.clone(), router.learning_epoch()))
 +    }
 +
 +    pub(crate) fn observe_route(&self, decision: adaptive::RouteDecision) {

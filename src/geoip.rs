@@ -145,6 +145,12 @@ impl AdaptiveRouter for Policy {
         self.inner.is_some()
     }
 
+    fn observes_tunnel(&self, address: &Address) -> bool {
+        self.inner
+            .as_ref()
+            .is_some_and(|inner| inner.observes_tunnel(address))
+    }
+
     fn bypass(&self, address: &Address) -> Option<bool> {
         self.inner.as_ref()?.bypass(address)
     }
