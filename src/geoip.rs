@@ -37,16 +37,11 @@ struct Cidr {
 
 #[derive(Default)]
 struct China {
-    v4: Vec<(u128, u128)>,
+    v4: Vec<(u32, u32)>,
     v6: Vec<(u128, u128)>,
 }
 
-fn insert_range(
-    ranges: &mut Vec<(u128, u128)>,
-    address: u128,
-    prefix: u32,
-    bits: u32,
-) -> Result<(), String> {
+fn range(address: u128, prefix: u32, bits: u32) -> Result<(u128, u128), String> {
     if prefix > bits {
         return Err("Invalid GeoIP prefix.".into());
     }
@@ -57,16 +52,15 @@ fn insert_range(
         (1u128 << host_bits) - 1
     };
     let first = address & !host_mask;
-    ranges.push((first, first | host_mask));
-    Ok(())
+    Ok((first, first | host_mask))
 }
 
-fn merge(ranges: &mut Vec<(u128, u128)>) {
+fn merge<T: Copy + Ord>(ranges: &mut Vec<(T, T)>, successor: impl Fn(T) -> T) {
     ranges.sort_unstable();
     let mut used = 0usize;
     for index in 0..ranges.len() {
         let (first, last) = ranges[index];
-        if used > 0 && first <= ranges[used - 1].1.saturating_add(1) {
+        if used > 0 && first <= successor(ranges[used - 1].1) {
             ranges[used - 1].1 = ranges[used - 1].1.max(last);
         } else {
             ranges[used] = (first, last);
@@ -77,7 +71,7 @@ fn merge(ranges: &mut Vec<(u128, u128)>) {
     ranges.shrink_to_fit();
 }
 
-fn contains(ranges: &[(u128, u128)], address: u128) -> bool {
+fn contains<T: Copy + Ord>(ranges: &[(T, T)], address: T) -> bool {
     let index = ranges.partition_point(|&(first, _)| first <= address);
     index > 0 && address <= ranges[index - 1].1
 }
@@ -99,11 +93,12 @@ impl China {
                 match cidr.ip.len() {
                     4 => {
                         let ip = u32::from_be_bytes(cidr.ip.try_into().unwrap());
-                        insert_range(&mut china.v4, u128::from(ip), cidr.prefix, 32)?;
+                        let (first, last) = range(u128::from(ip), cidr.prefix, 32)?;
+                        china.v4.push((first as u32, last as u32));
                     }
                     16 => {
                         let ip = u128::from_be_bytes(cidr.ip.try_into().unwrap());
-                        insert_range(&mut china.v6, ip, cidr.prefix, 128)?;
+                        china.v6.push(range(ip, cidr.prefix, 128)?);
                     }
                     _ => return Err("Invalid GeoIP address length.".into()),
                 }
@@ -114,14 +109,14 @@ impl China {
         if !found {
             return Err("GeoIP database has no CN category.".into());
         }
-        merge(&mut china.v4);
-        merge(&mut china.v6);
+        merge(&mut china.v4, |last| last.saturating_add(1));
+        merge(&mut china.v6, |last| last.saturating_add(1));
         Ok(china)
     }
 
     fn matches(&self, ip: IpAddr) -> bool {
         match ip {
-            IpAddr::V4(ip) => contains(&self.v4, u128::from(u32::from(ip))),
+            IpAddr::V4(ip) => contains(&self.v4, u32::from(ip)),
             IpAddr::V6(ip) => contains(&self.v6, u128::from(ip)),
         }
     }
@@ -248,8 +243,8 @@ pub fn wrap(
 ) -> Result<Arc<dyn AdaptiveRouter>, String> {
     let china = if use_geoip {
         let directory = crate::resources::active(&crate::resources::root()?)?;
-        let file = File::open(directory.join("geoip.dat"))
-            .map_err(|_| "Missing geoip.dat. Update routing databases first.")?;
+        let file = File::open(directory.join("geoip-only-cn-private.dat"))
+            .map_err(|_| "Missing geoip-only-cn-private.dat. Update routing databases first.")?;
         Some(China::decode(BufReader::new(file))?)
     } else {
         None
@@ -299,6 +294,30 @@ mod tests {
         assert!(!china.matches("1.3.0.0".parse().unwrap()));
         assert!(china.matches("2400:3200::1".parse().unwrap()));
         assert!(!china.matches("2400:3201::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn compact_ranges_merge_and_match_at_address_boundaries() {
+        let mut v4 = vec![(u32::MAX, u32::MAX), (4, 7), (0, 3), (6, 9)];
+        merge(&mut v4, |last| last.saturating_add(1));
+        assert_eq!(v4, vec![(0, 9), (u32::MAX, u32::MAX)]);
+        for value in [0, 3, 4, 9, u32::MAX] {
+            assert!(contains(&v4, value));
+        }
+        for value in [10, u32::MAX - 1] {
+            assert!(!contains(&v4, value));
+        }
+        assert!(!contains::<u32>(&[], 0));
+
+        let mut v6 = vec![(u128::MAX, u128::MAX), (0, 1), (2, 3)];
+        merge(&mut v6, |last| last.saturating_add(1));
+        assert_eq!(v6, vec![(0, 3), (u128::MAX, u128::MAX)]);
+        assert!(contains(&v6, u128::MAX));
+        assert!(!contains(&v6, 4));
+        assert_eq!(range(1, 0, 32).unwrap(), (0, u128::from(u32::MAX)));
+        assert_eq!(range(1, 0, 128).unwrap(), (0, u128::MAX));
+        assert_eq!(range(u128::MAX, 128, 128).unwrap(), (u128::MAX, u128::MAX));
+        assert!(range(1, 129, 128).is_err());
     }
 
     #[test]

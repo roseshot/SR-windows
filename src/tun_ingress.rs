@@ -550,7 +550,10 @@ mod plane {
                 .await
                 .unwrap();
             let unrelated = Address::SocketAddress("192.0.2.2:443".parse().unwrap());
-            writer.send_to(peer, &unrelated, b"unrelated").await.unwrap();
+            writer
+                .send_to(peer, &unrelated, b"unrelated")
+                .await
+                .unwrap();
             let ipv6 = Address::SocketAddress("[2001:db8::1]:443".parse().unwrap());
             writer.send_to(peer, &ipv6, b"IPv6").await.unwrap();
             let domain = Address::DomainNameAddress("example.invalid".into(), 443);

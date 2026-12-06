@@ -9,9 +9,9 @@ use sha2::{Digest, Sha256};
 
 const MAX_DATABASE: u64 = 64 * 1024 * 1024;
 const MAX_SUBSCRIPTION: u64 = 1024 * 1024;
-const RELEASE_API: &str =
-    "https://api.github.com/repos/Loyalsoldier/v2ray-rules-dat/releases/latest";
-const RULES: &str = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download";
+const GEOSITE_REPOSITORY: &str = "Loyalsoldier/v2ray-rules-dat";
+const GEOIP_REPOSITORY: &str = "Loyalsoldier/geoip";
+const GEOIP_NAME: &str = "geoip-only-cn-private.dat";
 
 fn client() -> Result<Client, String> {
     Client::builder()
@@ -46,45 +46,47 @@ fn checksum_matches(bytes: &[u8], checksum: &str) -> bool {
     expected.len() == 64 && format!("{:x}", Sha256::digest(bytes)).eq_ignore_ascii_case(expected)
 }
 
-pub fn update_rules(include_geoip: bool) -> Result<(), String> {
-    let directory = crate::resources::root()?;
-    let staged = crate::resources::stage(&directory)?;
-    let client = client()?;
+fn download_rule(
+    client: &Client,
+    directory: &std::path::Path,
+    repository: &str,
+    name: &str,
+) -> Result<(), String> {
     #[derive(serde::Deserialize)]
     struct Release {
         tag_name: String,
     }
-    // Resolve latest once, so all files and checksums refer to one release.
-    let release: Release = serde_json::from_slice(&get(&client, RELEASE_API, MAX_SUBSCRIPTION)?)
+    let api = format!("https://api.github.com/repos/{repository}/releases/latest");
+    let release: Release = serde_json::from_slice(&get(client, &api, MAX_SUBSCRIPTION)?)
         .map_err(|_| "Unable to resolve routing database release.")?;
     let tag = release.tag_name;
     if tag.len() != 12 || !tag.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err("Unexpected routing database release tag.".into());
     }
-    let names = if include_geoip {
-        &["geosite.dat", "geoip.dat"][..]
+    // Pin each asset and its checksum to the same upstream release.
+    let url = format!("https://github.com/{repository}/releases/download/{tag}/{name}");
+    let bytes = get(client, &url, MAX_DATABASE)?;
+    let checksum = get(client, &format!("{url}.sha256sum"), 4096)?;
+    let checksum = std::str::from_utf8(&checksum).map_err(|_| "Invalid checksum file.")?;
+    if !checksum_matches(&bytes, checksum) {
+        return Err("Routing database checksum mismatch.".into());
+    }
+    if name == GEOIP_NAME {
+        crate::geoip::validate_data(&bytes)?;
     } else {
-        &["geosite.dat"][..]
-    };
-    for &name in names {
-        let url = format!("{RULES}/{tag}/{name}");
-        let bytes = get(&client, &url, MAX_DATABASE)?;
-        let checksum = get(&client, &format!("{url}.sha256sum"), 4096)?;
-        let checksum = std::str::from_utf8(&checksum).map_err(|_| "Invalid checksum file.")?;
-        if !checksum_matches(&bytes, checksum) {
-            return Err("Routing database checksum mismatch.".into());
-        }
-        if name == "geoip.dat" {
-            crate::geoip::validate_data(&bytes)?;
-        } else {
-            crate::routing::validate_data(name, &bytes)?;
-        }
-        crate::resources::write(staged.path(), name, &bytes)?;
-        crate::resources::write(
-            staged.path(),
-            &format!("{name}.sha256sum"),
-            checksum.as_bytes(),
-        )?;
+        crate::routing::validate_data(name, &bytes)?;
+    }
+    crate::resources::write(directory, name, &bytes)?;
+    crate::resources::write(directory, &format!("{name}.sha256sum"), checksum.as_bytes())
+}
+
+pub fn update_rules(include_geoip: bool) -> Result<(), String> {
+    let directory = crate::resources::root()?;
+    let staged = crate::resources::stage(&directory)?;
+    let client = client()?;
+    download_rule(&client, staged.path(), GEOSITE_REPOSITORY, "geosite.dat")?;
+    if include_geoip {
+        download_rule(&client, staged.path(), GEOIP_REPOSITORY, GEOIP_NAME)?;
     }
     crate::resources::activate(&directory, staged)
 }

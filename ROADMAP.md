@@ -52,7 +52,10 @@ intermediate commits, pull requests or development branches.
 - Keep DNS provenance TTL-managed without dropping live observations at a fixed
   IP count; expired records are reclaimed on access and update.
 - Rule priority is explicit domain rules, conservative IP provenance, then
-  authorized TCP adaptive decision or default. Explicit Proxy aliases
+  authorized TCP adaptive decision or default. The optional CN gate loads the
+  upstream compact DAT as merged IPv4 `u32` and IPv6 `u128` intervals and
+  uses allocation-free binary search; PRIVATE is not a Direct authorization.
+  Explicit Proxy aliases
   override Direct candidates; DNS observations cannot authorize Direct.
 - UDP uses immutable route pins for live association destinations. Closing
   the control stream cancels outstanding route resolution. DNS TCP and UDP

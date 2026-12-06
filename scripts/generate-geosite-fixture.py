@@ -73,7 +73,7 @@ def generate(destination, metadata):
         "unselected_domains": 80000,
         "selected_categories": ["geosite:direct", "geosite:proxy"],
     }
-    report.update(geoip_fixture(destination.with_name('geoip.dat')))
+    report.update(geoip_fixture(destination.with_name('geoip-only-cn-private.dat')))
     metadata.parent.mkdir(parents=True, exist_ok=True)
     metadata.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
