@@ -41,6 +41,8 @@ intermediate commits, pull requests or development branches.
   Initially proxied domains remain names for the remote server to resolve.
   Authorized Direct candidate lookups may produce a numeric proxy target
   through explicit Proxy CNAME aliases or the optional GeoIP CN gate.
+- Keep DNS provenance TTL-managed without dropping live observations at a fixed
+  IP count; expired records are reclaimed on access and update.
 - Rule priority is explicit domain rules, conservative IP provenance, then
   authorized TCP adaptive decision or default. Explicit Proxy aliases
   override Direct candidates; DNS observations cannot authorize Direct.

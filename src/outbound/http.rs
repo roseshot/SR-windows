@@ -57,7 +57,7 @@ impl Sender {
 }
 
 // A pooled transport is valid only for the current egress and target plan.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct PoolKey {
     original: Address,
     direct: bool,
@@ -191,14 +191,21 @@ mod tests {
             epoch: 0,
         };
         let original = PoolKey::new(name.clone(), &plan);
+        let mut cache = LruCache::with_expiry_duration(Duration::from_secs(20));
+        cache.insert(original.clone(), 1u8);
         assert_eq!(original, PoolKey::new(name.clone(), &plan));
         plan.decision = RouteDecision::from_proxy(true, DecisionReason::Cname);
-        assert_ne!(original, PoolKey::new(name.clone(), &plan));
+        let proxied = PoolKey::new(name.clone(), &plan);
+        assert_ne!(original, proxied);
+        assert_eq!(cache.remove(&proxied), None);
+        cache.insert(proxied.clone(), 2);
+        assert_eq!(cache.remove(&proxied), Some(2));
         plan.decision = RouteDecision::from_proxy(false, DecisionReason::ExplicitRule);
         plan.targets = vec![second];
         assert_ne!(original, PoolKey::new(name.clone(), &plan));
         plan.targets = vec![first];
         assert_eq!(original, PoolKey::new(name.clone(), &plan));
+        assert_eq!(cache.remove(&original), Some(1));
         let other = Address::DomainNameAddress("other.invalid".into(), 80);
         assert_ne!(original, PoolKey::new(other, &plan));
     }

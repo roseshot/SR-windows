@@ -318,6 +318,29 @@ mod tests {
         assert_eq!(decision.reason, DecisionReason::DnsHistory);
     }
 
+    #[tokio::test]
+    async fn new_proxy_provenance_remains_effective_after_many_observations() {
+        let engine = Engine::new(Some(acl("[bypass_all]\n")), None, DnsEcs::default(), false);
+        let name = hickory_resolver::proto::rr::Name::from_ascii("proxy.invalid.").unwrap();
+        let target = Address::SocketAddress("1.2.3.4:443".parse().unwrap());
+        let now = Instant::now();
+        assert_eq!(engine.decide(&target, true).await.route, Route::Direct);
+        {
+            let mut cache = engine.provenance.lock().await;
+            for n in 0..5000u32 {
+                cache.observe(std::net::Ipv4Addr::from(n).into(), &name, true, 60, now);
+            }
+            cache.observe("1.2.3.4".parse().unwrap(), &name, true, 60, now);
+        }
+        let plan = engine
+            .plan(&target, true, &ConnectOpts::default())
+            .await
+            .unwrap();
+        assert_eq!(plan.decision.route, Route::Proxy);
+        assert_eq!(plan.decision.reason, DecisionReason::DnsHistory);
+        assert_eq!(plan.targets, vec![target]);
+    }
+
     #[derive(Default)]
     struct Counts {
         routes: AtomicUsize,

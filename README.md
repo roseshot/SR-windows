@@ -194,7 +194,7 @@ Models and DNS caches are reset when the service stops, when the proxy node chan
 query, using explicit domain rules, bootstrap handling and the default route (proxy for unmatched
 names in adaptive mode). Cryptographic DNS validation and per-network persistent learning
 are not implemented.
-DNS relay provenance is bounded to 4096 IPs and at most 300 seconds of answer TTL. Remote or ambiguous shared-IP observations may tighten routing to proxy, but never authorize direct access or rewrite a destination. Missing/expired observations use configured policy; explicit IP rules take precedence. This is not proof of DNS-to-flow identity. No claim of DNS hijack protection is made.
+DNS relay provenance retains live IP observations according to answer TTL (with the existing 300-second advisory lifetime ceiling), without dropping new observations at a fixed entry count. An expiration index removes stale records on access and update. Remote or ambiguous shared-IP observations may tighten routing to proxy, but never authorize direct access or rewrite a destination. Missing/expired observations use configured policy; explicit IP rules take precedence. This is not proof of DNS-to-flow identity. No claim of DNS hijack protection is made.
 
 ## DNS relay
 
