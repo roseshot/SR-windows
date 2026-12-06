@@ -5,12 +5,12 @@ use std::{
     time::Duration,
 };
 
-#[cfg(windows)]
-#[path = "network_windows.rs"]
-mod windows;
 #[cfg(unix)]
 #[path = "network_unix.rs"]
 mod unix;
+#[cfg(windows)]
+#[path = "network_windows.rs"]
+mod windows;
 
 #[cfg(unix)]
 pub(crate) use unix::snapshot_excluding;

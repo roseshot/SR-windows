@@ -15,6 +15,8 @@ pub enum Event {
     Ready(Arc<FlowStat>),
     Reconnected(Arc<FlowStat>),
     Reconnecting(String),
+    #[cfg(target_os = "linux")]
+    Blocked(String),
     Switched(u64, Result<(), String>),
     LearningReset(bool),
     Finished(Result<(), String>),
@@ -82,6 +84,20 @@ impl Worker {
         thread::Builder::new()
             .name("shadowsocks-local".into())
             .spawn(move || {
+                #[cfg(target_os = "linux")]
+                let guard = match tun
+                    .kill_switch
+                    .then(crate::kill_switch::Lease::acquire)
+                    .transpose()
+                {
+                    Ok(guard) => guard,
+                    Err(error) => {
+                        let _ = sender.send(Event::Finished(Err(error.to_string())));
+                        return;
+                    }
+                };
+                #[cfg(target_os = "linux")]
+                let mut stop_observed = false;
                 let result = (|| {
                     // Keep only the small, uncompiled configuration between generations.
                     // Drop each runtime before allocating the next core, ACL, DNS cache
@@ -104,6 +120,10 @@ impl Worker {
                                 .build()
                                 .map_err(|_| "Unable to initialize recovery timer.".to_owned())?;
                             if !wait.block_on(retry_wait(attempts, &mut cancellation)) {
+                                #[cfg(target_os = "linux")]
+                                {
+                                    stop_observed = true;
+                                }
                                 break Ok(());
                             }
                             attempts += 1;
@@ -129,6 +149,10 @@ impl Worker {
                             Err(error) => break Err(error),
                         };
                         generation_tun.apply_egress(&mut generation_config);
+                        #[cfg(target_os = "linux")]
+                        if let Some(guard) = &guard {
+                            generation_config.outbound_fwmark = Some(guard.mark());
+                        }
                         let router = {
                             use shadowsocks_service::{config::DnsConfig, local::dns::NameServerAddr};
 
@@ -177,7 +201,11 @@ impl Worker {
                             let auth = local_auth.clone();
                             let generation = tokio::select! {
                                 biased;
-                                _ = &mut cancellation => return Ok(GenerationExit::Stop),
+                                _ = &mut cancellation => {
+                                    #[cfg(target_os = "linux")]
+                                    { stop_observed = true; }
+                                    return Ok(GenerationExit::Stop);
+                                },
                                 result = tokio::time::timeout(
                                     Duration::from_secs(15),
                                     crate::generation::Generation::bind(&mut generation_config, router, &dns, auth, &generation_tun),
@@ -197,6 +225,13 @@ impl Worker {
                                     .transpose()?;
                             }
 
+                            #[cfg(target_os = "linux")]
+                            if let Some(guard) = &guard {
+                                let index = generation.network_exclusion.ok_or(
+                                    "Kill Switch requires a generation-owned TUN index.",
+                                )?;
+                                guard.set_tunnel(Some(index)).map_err(|error| error.to_string())?;
+                            }
                             let flow = generation.outbound.context.flow_stat();
                             recovering = false;
                             attempts = 0;
@@ -233,7 +268,11 @@ impl Worker {
                                 let reset = reset_requests.recv();
                                 tokio::select! {
                                     biased;
-                                    _ = &mut cancellation => break Ok(GenerationExit::Stop),
+                                    _ = &mut cancellation => {
+                                        #[cfg(target_os = "linux")]
+                                        { stop_observed = true; }
+                                        break Ok(GenerationExit::Stop);
+                                    },
                                     request = requests.recv() => break Ok(match request {
                                         Some((id, servers)) => GenerationExit::Switch(id, servers),
                                         None => GenerationExit::Stop,
@@ -258,7 +297,12 @@ impl Worker {
 
                         // Shutdown cancels all spawned tasks and releases their sockets,
                         // per-generation DNS caches, UDP associations and observers.
+                        #[cfg(target_os = "linux")]
+                        let close_gate =
+                            guard.as_ref().map(|guard| guard.set_tunnel(None)).transpose();
                         drop(runtime);
+                        #[cfg(target_os = "linux")]
+                        close_gate.map_err(|error| error.to_string())?;
                         match exit {
                             Ok(GenerationExit::Stop) => break Ok(()),
                             Ok(GenerationExit::Switch(id, servers)) => {
@@ -289,6 +333,18 @@ impl Worker {
                     result
                 })();
 
+                #[cfg(target_os = "linux")]
+                let result = if let Some(guard) = guard {
+                    if !stop_observed && let Err(error) = &result {
+                        // Keep the kernel filter installed after terminal failure.
+                        // Only explicit Disconnect/Quit (or owner drop) releases it.
+                        let _ = sender.send(Event::Blocked(error.clone()));
+                        let _ = cancellation.blocking_recv();
+                    }
+                    guard.release().map_err(|error| error.to_string()).and(result)
+                } else {
+                    result
+                };
                 let _ = sender.send(Event::Finished(result));
             })
             .map_err(|_| "Unable to start the network worker.".to_owned())?;
@@ -373,6 +429,46 @@ mod tests {
         config
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires root in a disposable network namespace"]
+    fn privileged_failed_connection_retains_guard_until_disconnect() {
+        assert_ne!(
+            std::fs::read_link("/proc/self/ns/net").unwrap(),
+            std::fs::read_link("/proc/1/ns/net").unwrap()
+        );
+        // A fresh isolated namespace has no physical default route.
+        let tun = crate::tun_ingress::Settings {
+            enabled: true,
+            automatic: true,
+            kill_switch: true,
+            ..Default::default()
+        };
+        let mut worker = Worker::start(
+            profile(8388),
+            Default::default(),
+            Default::default(),
+            crate::routing::Policy::default(),
+            None,
+            tun,
+        )
+        .unwrap();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Event::Blocked(_)
+        ));
+        assert!(crate::kill_switch::Lease::acquire().is_err());
+        worker.stop();
+        assert!(matches!(
+            worker.events.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Event::Finished(Err(_))
+        ));
+        crate::kill_switch::Lease::acquire()
+            .unwrap()
+            .release()
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn recovery_delay_is_bounded_and_cancelable() {
         assert_eq!(retry_delay(0), Duration::from_secs(1));
@@ -398,6 +494,8 @@ mod tests {
         let previous_flow = match ready {
             Event::Ready(flow) => flow,
             Event::Finished(result) => panic!("Worker exited before readiness: {result:?}"),
+            #[cfg(target_os = "linux")]
+            Event::Blocked(reason) => panic!("Unexpected blocked state: {reason}"),
             Event::Switched(..)
             | Event::Reconnected(_)
             | Event::Reconnecting(_)

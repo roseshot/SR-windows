@@ -291,7 +291,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth
+          sudo apt-get install -y nftables libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth
       - name: Install resolved Rust toolchain
         env:
           TOOLCHAIN: ${{ needs.prepare.outputs.toolchain }}
@@ -323,6 +323,8 @@ jobs:
           fi
           sudo unshare --net "$test_bin" --ignored --exact tun_system::tests::privileged_ipv4_capture_lease --nocapture
           sudo unshare --net "$test_bin" --ignored --exact tun_system::tests::privileged_dual_stack_capture_lease --nocapture
+          sudo unshare --net "$test_bin" --ignored --exact kill_switch::tests::privileged_output_filter_survives_generation_gap --nocapture
+          sudo unshare --net "$test_bin" --ignored --exact service::tests::privileged_failed_connection_retains_guard_until_disconnect --nocapture
           sudo unshare --net "$test_bin" --ignored --exact tun_ingress::icmp::direct::tests::privileged_ping_socket_uses_kernel_echo_and_bound_egress --nocapture
       - name: Link native application
         run: cargo build --locked

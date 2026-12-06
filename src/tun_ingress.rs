@@ -93,6 +93,7 @@ pub struct Settings {
     pub mtu: u16,
     pub outbound_interface: String,
     pub automatic: bool,
+    pub kill_switch: bool,
     pub ipv6: bool,
 }
 
@@ -107,6 +108,7 @@ impl Default for Settings {
             mtu: 1500,
             outbound_interface: String::new(),
             automatic: false,
+            kill_switch: false,
             ipv6: false,
         }
     }
@@ -128,6 +130,11 @@ impl Settings {
     }
 
     pub fn validate(&self, system_proxy: bool) -> Result<(), String> {
+        if self.kill_switch
+            && (!cfg!(target_os = "linux") || !self.enabled || !self.automatic || system_proxy)
+        {
+            return Err("Kill Switch requires Linux automatic TUN mode.".into());
+        }
         if !self.enabled {
             return Ok(());
         }
@@ -1195,6 +1202,20 @@ mod plane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kill_switch_requires_supported_automatic_tun() {
+        let mut settings = Settings {
+            kill_switch: true,
+            ..Settings::default()
+        };
+        assert!(settings.validate(false).is_err());
+        settings.enabled = true;
+        assert!(settings.validate(false).is_err());
+        settings.automatic = true;
+        assert_eq!(settings.validate(false).is_ok(), cfg!(target_os = "linux"));
+        assert!(settings.validate(true).is_err());
+    }
 
     #[test]
     fn generated_pairs_have_valid_subnets_and_retry_conflicts() {

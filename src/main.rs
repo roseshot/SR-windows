@@ -11,6 +11,8 @@ mod geoip;
 mod inbound;
 #[cfg(windows)]
 mod instance;
+#[cfg(target_os = "linux")]
+mod kill_switch;
 #[cfg(windows)]
 mod memory;
 mod network;

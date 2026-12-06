@@ -56,6 +56,8 @@ pub enum Message {
     LocalProxy(bool),
     TunAutomatic(bool),
     TunIpv6(bool),
+    #[cfg(target_os = "linux")]
+    TunKillSwitch(bool),
     TunOutboundInterface(String),
     DirectEcs(String),
     ProxyEcs(String),
@@ -82,6 +84,8 @@ enum Status {
     Starting,
     Running,
     Reconnecting,
+    #[cfg(target_os = "linux")]
+    Blocked,
     Stopping,
 }
 
@@ -528,6 +532,18 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
+            #[cfg(target_os = "linux")]
+            Message::TunKillSwitch(enabled) if self.worker.is_none() => {
+                let mut staged = self.proxies.clone();
+                staged.tun.kill_switch = enabled;
+                match staged.validate() {
+                    Ok(()) => {
+                        self.proxies = staged;
+                        self.changed("Kill Switch setting updated.");
+                    }
+                    Err(error) => self.notice = error,
+                }
+            }
             Message::TunIpv6(ipv6) if self.worker.is_none() => {
                 let mut staged = self.proxies.clone();
                 staged.tun.ipv6 = ipv6;
@@ -702,6 +718,16 @@ impl App {
                     self.notice = reason;
                 }
                 Event::Reconnecting(_) => {}
+                #[cfg(target_os = "linux")]
+                Event::Blocked(reason) => {
+                    if self.status != Status::Stopping {
+                        self.traffic.detach();
+                        self.status = Status::Blocked;
+                        self.notice = format!(
+                            "{reason} Disconnect to release the Kill Switch; inspect firewall if cleanup fails."
+                        );
+                    }
+                }
                 Event::Reconnected(flow)
                     if matches!(self.status, Status::Running | Status::Reconnecting) =>
                 {
@@ -797,6 +823,8 @@ impl App {
             Status::Idle => "Disconnected",
             Status::Starting => "Connecting",
             Status::Reconnecting => "Reconnecting",
+            #[cfg(target_os = "linux")]
+            Status::Blocked => "Connection failed (Kill Switch retained)",
             Status::Running if self.proxies.tun.enabled => "System tunnel active",
             Status::Running => "Local proxy active",
             Status::Stopping => "Disconnecting",
@@ -1015,9 +1043,24 @@ impl App {
             })
             .on_press_maybe(editable.then_some(Message::TunIpv6(!self.proxies.tun.ipv6))),
             text("Automatic mode generates virtual addresses for each connection. IPv6 requires MTU >= 1280 and physical IPv6 egress. Manual mode requires explicit addresses and routes in configuration.").size(13),
-            text("Requires administrator/root privileges. Automatic mode supports Windows, Linux and macOS; Linux requires iproute2 and systemd-resolved. Windows requires a trusted wintun.dll beside the executable. Not a kill switch.").size(13),
+            text("Requires administrator/root privileges. Automatic mode supports Windows, Linux and macOS; Linux requires iproute2 and systemd-resolved. Windows requires a trusted wintun.dll beside the executable. Route capture alone is not a kill switch.").size(13),
         ]
         .spacing(8);
+
+        #[cfg(target_os = "linux")]
+        let tun_controls = tun_controls
+            .push(
+                button(if self.proxies.tun.kill_switch {
+                    "Disable Kill Switch"
+                } else {
+                    "Enable Kill Switch"
+                })
+                .on_press_maybe(
+                    (editable && self.proxies.tun.enabled && self.proxies.tun.automatic)
+                        .then_some(Message::TunKillSwitch(!self.proxies.tun.kill_switch)),
+                ),
+            )
+            .push(text("Linux nftables: blocks ordinary non-tunnel output during connection and recovery. A crash can leave the filter installed; see recovery instructions.").size(13));
 
         let dns_controls = column![
             text("Loopback DNS listener").size(22),
@@ -1071,7 +1114,8 @@ impl App {
         let diagnostics = diagnostics.push(text(self.memory.summary()).size(13));
         #[cfg(not(windows))]
         let diagnostics = diagnostics.push(
-            text("Network changes are monitored; learned direct promotion remains disabled.").size(13),
+            text("Network changes are monitored; learned direct promotion remains disabled.")
+                .size(13),
         );
 
         #[cfg(windows)]

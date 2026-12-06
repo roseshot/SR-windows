@@ -121,6 +121,13 @@ intermediate commits, pull requests or development branches.
   DNS authenticity, full-system leak prevention or verified application success.
 - Existing configuration schema only; no legacy migration.
 
+- Optional Linux output protection uses an independent nftables lease across
+  generations, a random worker socket mark, an atomically updated TUN index
+  set with a Silvroute name-prefix constraint and default-drop IPv4/IPv6 output. Preserve explicit Direct routing and
+  narrow network configuration exceptions. Terminal failures stay blocked
+  until disconnect; crash recovery is explicit owned-table removal.
+  Windows/macOS protection and real firewall coexistence remain unverified.
+
 ## V1 acceptance
 
 The architecture is complete only when the source tree contains no upstream

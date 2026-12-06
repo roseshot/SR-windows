@@ -25,6 +25,8 @@ enabled = true
 # Linux requires iproute2 and systemd-resolved; Windows requires signed Wintun.
 # Requires an empty name, no explicit addresses, /30 and MTU >= 576.
 automatic = true
+# Linux only: optional nftables output protection. May remain active after a crash.
+kill_switch = false
 # Opt-in IPv6, MTU >= 1280. Automatic mode owns IPv6 addresses/routes and requires physical IPv6 egress.
 ipv6 = false
 # Leave the name empty for the platform default (Silvroute, silvroute0 or utun).

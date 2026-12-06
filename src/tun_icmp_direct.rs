@@ -171,7 +171,7 @@ impl Request {
 }
 
 #[cfg(target_os = "linux")]
-async fn probe(interface: &str, request: &Request) -> io::Result<()> {
+async fn probe(interface: &str, request: &Request, mark: Option<u32>) -> io::Result<()> {
     if interface.is_empty() {
         return Err(io::Error::other("Missing ICMP egress interface"));
     }
@@ -195,6 +195,9 @@ async fn probe(interface: &str, request: &Request) -> io::Result<()> {
     })?;
     // Failure to bind never falls back to an unbound socket.
     socket.bind_device(Some(interface.as_bytes()))?;
+    if let Some(mark) = mark {
+        socket.set_mark(mark)?;
+    }
     if request.destination.is_ipv4() {
         socket.set_ttl_v4(u32::from(request.hop_limit))?;
     } else {
@@ -473,7 +476,11 @@ pub(in crate::tun_ingress) async fn run(
                     }
                     // The timeout owns the socket, so generation cancellation
                     // and deadline expiry both close it immediately.
-                    if matches!(time::timeout(DEADLINE, probe(&interface, &request)).await, Ok(Ok(())))
+                    #[cfg(target_os = "linux")]
+                    let probe = probe(&interface, &request, outbound.fwmark);
+                    #[cfg(not(target_os = "linux"))]
+                    let probe = probe(&interface, &request);
+                    if matches!(time::timeout(DEADLINE, probe).await, Ok(Ok(())))
                         && let Some(reply) = request.reply()
                     {
                         let _ = output.send(reply).await;
@@ -616,11 +623,11 @@ mod tests {
         .expect("enable ping sockets in the disposable test namespace");
         for destination in ["127.0.0.1", "::1"] {
             let request = request(destination.parse().unwrap());
-            time::timeout(DEADLINE, probe("lo", &request))
+            time::timeout(DEADLINE, probe("lo", &request, None))
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(probe("silv-missing", &request).await.is_err());
+            assert!(probe("silv-missing", &request, None).await.is_err());
         }
     }
 }

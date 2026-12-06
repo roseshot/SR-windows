@@ -160,9 +160,7 @@ mod tests {
             route_identity(a, false),
             route_identity(&a.replace("0102A8C0", "0202A8C0"), false)
         );
-        assert!(
-            route_identity(&a.replace("00000000 0 0 0", "00000080 0 0 0"), false).is_none()
-        );
+        assert!(route_identity(&a.replace("00000000 0 0 0", "00000080 0 0 0"), false).is_none());
         let a = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000400 00000000 00000000 00000003 eth0";
         let b = a.replace("00000400 00000000 00000000", "00000400 00000001 00000002");
         assert_eq!(route_identity(a, true), route_identity(&b, true));

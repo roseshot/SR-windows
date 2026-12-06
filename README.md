@@ -192,7 +192,7 @@ uses the ClientHello field-length limits rather than an arbitrary byte or record
 releases the handshake buffer when finished, and ignores ECH, oversized and unsupported messages. The HTTP observer reads an origin-form request and waits for complete, unambiguous headers; it retains only the Host value, not paths, other header values or bodies. A valid SNI or Host mismatch suppresses learned direct routing for five minutes even without a server reply; matching metadata is not an extra reward. Neither hint authorizes direct access, rewrites a target, or participates in first-connection routing. The aggregate learner reports host mismatches. Numeric targets and names ineligible for learning use the original TCP forwarding path without a metadata observer; routing policy and aggregate route counters are unchanged. Retained history and recency keys share canonical hostname storage, and fixed-size feature extraction uses stack storage rather than allocating a vector per decision. A connection that began before a manual learning reset or automatic aging boundary cannot train the new model, even if the connection establishment completed afterward. No MITM, TLS termination,
 certificate installation, application payload logging, destination rewriting, or request replay.
 Adaptive selection is restricted to TCP; UDP uses rule/default decisions pinned per association and destination (idle destination pins expire using the existing association timeout; active pins are not evicted by a destination count).
-Models and DNS caches are reset when the service stops, when the proxy node changes, and when a sustained local network fingerprint changes. The fingerprint is sampled every five seconds with two consecutive matching changed samples required. Windows uses adapter network IDs, addresses, gateways, DNS and metrics. Linux/macOS use operational interface addresses, masks and indices; Linux additionally fingerprints default routes from procfs without volatile counters. The owned TUN interface is excluded. No external probes are sent. Linux/macOS continue to disable learned Direct promotion; the detector is not an authenticated network identity. Only one generation is retained. Unknown adapter identity disables learned direct access; explicit rules remain unchanged. Rebuilding the worker closes existing TCP/UDP connections and resets traffic counters; clients must reconnect. The system proxy lease stays active during reconstruction. After a detected network change, the worker releases its old runtime and retries connection at 1, 2, 4, 8, 15 and 15 second intervals, rediscovering egress and allocating a new address plan. Disconnect cancels the recovery timer. After six failed attempts, the worker stops and restores the system proxy lease. Initial connection failures and unrelated listener failures remain terminal. macOS detection does not yet include gateway-only or DNS-only changes; Linux DNS-only changes are not detected. No kill switch protects the interval between TUN generations. The fingerprint is best-effort, not an authenticated network identity. The optional DNS relay selects one resolver before the
+Models and DNS caches are reset when the service stops, when the proxy node changes, and when a sustained local network fingerprint changes. The fingerprint is sampled every five seconds with two consecutive matching changed samples required. Windows uses adapter network IDs, addresses, gateways, DNS and metrics. Linux/macOS use operational interface addresses, masks and indices; Linux additionally fingerprints default routes from procfs without volatile counters. The owned TUN interface is excluded. No external probes are sent. Linux/macOS continue to disable learned Direct promotion; the detector is not an authenticated network identity. Only one generation is retained. Unknown adapter identity disables learned direct access; explicit rules remain unchanged. Rebuilding the worker closes existing TCP/UDP connections and resets traffic counters; clients must reconnect. The system proxy lease stays active during reconstruction. After a detected network change, the worker releases its old runtime and retries connection at 1, 2, 4, 8, 15 and 15 second intervals, rediscovering egress and allocating a new address plan. Disconnect cancels the recovery timer. After six failed attempts, the worker stops and restores the system proxy lease. Initial connection failures and unrelated listener failures remain terminal. macOS detection does not yet include gateway-only or DNS-only changes; Linux DNS-only changes are not detected. Without the optional Linux Kill Switch, the interval between TUN generations is unprotected. The fingerprint is best-effort, not an authenticated network identity. The optional DNS relay selects one resolver before the
 query, using explicit domain rules, bootstrap handling and the default route (proxy for unmatched
 names in adaptive mode). Cryptographic DNS validation and per-network persistent learning
 are not implemented.
@@ -472,3 +472,41 @@ sudo env SILVROUTE_DISPOSABLE_MACOS_VM=1 "$(command -v cargo)" test --locked --b
 Build and run only inside a disposable VM with a working physical IPv4 route.
 Ordinary macOS CI tests the dictionary and route parsing without modifying
 system settings.
+
+
+### Linux Kill Switch (opt-in)
+
+Set `[tun].kill_switch = true` with automatic TUN enabled, or enable it in the
+Linux desktop controls. Requires root/CAP_NET_ADMIN, nftables, and a kernel
+supporting inet output base chains. Windows and macOS reject this option.
+Before connection starts, Silvroute atomically creates its own
+`inet silvroute_guard` table with a default-drop local output chain. It never
+flushes other tables. Ordinary IPv4 and IPv6 output is permitted only over
+loopback, the current owned TUN index with its Silvroute interface-name
+prefix, or sockets carrying the worker's random
+nonzero firewall mark. Official transport, native DNS/bootstrap and Direct
+ICMP use that mark; this preserves explicit Direct routing, not a proxy-only
+policy. Narrow DHCPv4/v6 and IPv6 neighbor discovery/router solicitation
+exceptions allow network configuration. Neither established connections nor
+a UID-wide exception bypasses the filter.
+
+The filter outlives each generation. The permitted TUN index is cleared
+before runtime shutdown and installed only after the next generation binds.
+Exhausted reconnect or other terminal failure keeps the filter active until
+Disconnect/Quit; no automatic unprotected fallback. Normal disconnect
+removes the owned table after transport shutdown. A crash, SIGKILL, failed
+cleanup, or ambiguous nft command outcome may leave the table installed.
+An existing table prevents acquiring another guard. After confirming that
+no Silvroute worker is running, inspect and remove **only** the owned table:
+
+    sudo nft list table inet silvroute_guard
+    sudo nft delete table inet silvroute_guard
+
+This is local IP output protection in the client's network namespace, not a
+system-wide security boundary against privileged processes, packet sockets,
+other namespaces, forwarded traffic or administrator firewall changes.
+Existing firewall rules may independently block permitted traffic; rules or
+policy routing that rewrite/reuse the mark can interfere with protection.
+Loopback traffic and the listed network-control exceptions remain permitted.
+The test runs in a disposable namespace; real desktop firewall coexistence
+and Windows/macOS protection remain separate acceptance work.

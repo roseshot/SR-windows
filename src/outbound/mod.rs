@@ -28,6 +28,8 @@ pub(crate) struct Outbound {
     pub(crate) proxy: PingBalancer,
     pub(crate) direct: PingBalancer,
     pub(crate) engine: Engine,
+    #[cfg(target_os = "linux")]
+    pub(crate) fwmark: Option<u32>,
 }
 
 impl Outbound {
@@ -117,6 +119,8 @@ impl Outbound {
             proxy,
             direct,
             engine,
+            #[cfg(target_os = "linux")]
+            fwmark: config.outbound_fwmark,
         }))
     }
 }
