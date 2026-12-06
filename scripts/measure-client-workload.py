@@ -15,6 +15,7 @@ import threading
 import time
 
 
+from memory_fixture import fixture_secret, write_private_config
 from memory_fixture import Echo, EchoServer, PAYLOAD, connect_socks, exchange, reserve_ports, traffic, wait_ready
 
 
@@ -24,6 +25,7 @@ SAMPLES = 30
 
 
 def run(executable, output):
+    password = fixture_secret()
     sampler = Path(__file__).resolve().with_name("measure-memory.ps1")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="silvroute-workload-") as directory:
@@ -35,7 +37,7 @@ def run(executable, output):
             echo_thread.start()
             target = echo.server_address[1]
             socks, http, server = reserve_ports(3)
-            (folder / "config.toml").write_text(
+            write_private_config(folder / "config.toml",
                 f'''[proxy]
 selected = 1
 socks_port = {socks}
@@ -64,10 +66,9 @@ remote = "1.1.1.1:53"
 id = 1
 name = "CI loopback"
 address = "127.0.0.1:{server}"
-password = "ci-fixture-only"
+password = "{password}"
 method = "aes-256-gcm"
 ''',
-                encoding="utf-8",
             )
             client = subprocess.Popen([str(binary), "--startup"], cwd=folder)
             stop = threading.Event()

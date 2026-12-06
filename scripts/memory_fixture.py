@@ -1,11 +1,50 @@
 """Local-only TCP/UDP fixtures shared by release integration tests and workloads."""
+import base64
+import os
+import secrets
 import socket
 import socketserver
 import struct
 import subprocess
+import tempfile
 import time
 
 PAYLOAD = b"Silvroute-memory-fixture" * 256
+
+
+def fixture_secret(method="aes-256-gcm"):
+    """Fresh disposable loopback credential; never use production credentials."""
+    if method.startswith("2022-"):
+        size = 16 if method == "2022-blake3-aes-128-gcm" else 32
+        return base64.b64encode(secrets.token_bytes(size)).decode("ascii")
+    return secrets.token_urlsafe(32)
+
+
+def write_private_config(path, content):
+    """Write a fresh owner-only temporary file, then atomically install it.
+
+    The caller owns a TemporaryDirectory, keeps the peer processes inside its
+    lifetime, and removes all configuration files on exit. These plaintext
+    files are required by the existing client and official peer config formats.
+    On Windows the directory's ACL governs access; POSIX files use mode 0600.
+    Never put production credentials or these files in diagnostic output.
+    """
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False,
+    ) as stream:
+        temporary = stream.name
+        try:
+            stream.write(content)
+        except BaseException:
+            stream.close()
+            os.unlink(temporary)
+            raise
+    try:
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
 
 def read_exact(stream, size):
     result = bytearray()

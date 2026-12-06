@@ -193,6 +193,13 @@ pub(crate) fn parse_port(value: &str, label: &str) -> Result<u16, String> {
         .ok_or_else(|| format!("{label} port must be between 1 and 65535."))
 }
 
+// Test peers never share a committed or predictable authentication value.
+#[cfg(test)]
+pub(crate) fn fixture_secret() -> String {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,7 +207,7 @@ mod tests {
     fn profile() -> Profile {
         Profile {
             address: "127.0.0.1:8388".into(),
-            password: Secret("test-only".into()),
+            password: Secret(fixture_secret()),
             ..Profile::default()
         }
     }
@@ -230,9 +237,11 @@ mod tests {
     #[test]
     fn mixed_listener_and_authentication_config() {
         let mut profile = profile();
+        let password = format!("{}:{}", fixture_secret(), fixture_secret());
+        let wrong = format!("{password}x");
         let auth = LocalAuth {
             username: "local-user".into(),
-            password: Secret("local:password".into()),
+            password: Secret(password.clone()),
         };
         for mixed in [false, true] {
             if mixed {
@@ -241,8 +250,8 @@ mod tests {
             let config = profile.build().unwrap();
             assert_eq!(config.local.len(), if mixed { 1 } else { 2 });
             assert!(config.local[0].config.mode.enable_udp());
-            assert!(auth.matches(b"local-user", b"local:password"));
-            assert!(!auth.matches(b"local-user", b"wrong"));
+            assert!(auth.matches(b"local-user", password.as_bytes()));
+            assert!(!auth.matches(b"local-user", wrong.as_bytes()));
             for local in &config.local {
                 assert!(!local.config.socks5_auth.auth_required());
                 assert!(!local.config.http_auth.auth_required());
@@ -283,15 +292,16 @@ mod tests {
     #[test]
     fn imports_upstream_share_url() {
         let mut profile = profile();
+        let password = fixture_secret();
         let server = ServerConfig::new(
             "127.0.0.1:8388".parse::<ServerAddr>().unwrap(),
-            "example-password",
+            password.clone(),
             "aes-256-gcm".parse().unwrap(),
         )
         .unwrap();
         profile.import_url(&server.to_url()).unwrap();
         assert_eq!(profile.address, "127.0.0.1:8388");
-        assert_eq!(profile.password.0, "example-password");
+        assert_eq!(profile.password.0, password);
         assert_eq!(profile.method, "aes-256-gcm");
     }
 

@@ -5,7 +5,6 @@ The server is a standalone ssserver from the same verified official upstream rev
 Only synthetic payloads and numeric loopback addresses are used.
 """
 import argparse
-import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
@@ -20,6 +19,7 @@ import tempfile
 import threading
 import time
 
+from memory_fixture import fixture_secret, write_private_config
 from memory_fixture import Echo, EchoServer, PAYLOAD, UdpEcho, connect_socks, exchange, read_exact, reserve_ports, stop_process, traffic, udp_associate, wait_ready
 
 TCP_COUNT = 16
@@ -62,7 +62,7 @@ def expect_failure(operation, label):
 
 
 def run(executable, server_executable, output, method, combined):
-    password = base64.b64encode(bytes(range(32))).decode('ascii') if method.startswith('2022-') else 'ci-fixture-only'
+    password = fixture_secret(method)
     phase = 'release-proxy-tcp-udp' if method == 'aes-256-gcm' else 'release-proxy-2022-tcp-udp'
     if combined:
         phase += '-combined'
@@ -91,16 +91,16 @@ def run(executable, server_executable, output, method, combined):
         proxy_rules = '["geosite:proxy"]' if combined else '[]'
         enabled = str(combined).lower()
         server_config = folder / "server.json"
-        server_config.write_text(json.dumps({
+        write_private_config(server_config, json.dumps({
             "server": "127.0.0.1",
             "server_port": server_port,
             "password": password,
             "method": method,
             "mode": "tcp_and_udp",
-        }), encoding="utf-8")
+        }))
         server = subprocess.Popen([str(server_executable), "-c", str(server_config)], cwd=folder)
         stack.callback(stop_process, server)
-        (folder / "config.toml").write_text(
+        write_private_config(folder / "config.toml",
             f'''[proxy]
 selected = 1
 socks_port = {socks}
@@ -132,7 +132,7 @@ name = "CI loopback"
 address = "127.0.0.1:{server_port}"
 password = "{password}"
 method = "{method}"
-''', encoding="utf-8")
+''')
         client = subprocess.Popen([str(binary), "--startup"], cwd=folder)
         stack.callback(stop_process, client)
         wait_ready(client, socks, tcp_target)

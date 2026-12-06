@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 
+from memory_fixture import fixture_secret, write_private_config
 from memory_fixture import Echo, EchoServer, connect_socks, read_exact, reserve_ports, stop_process, wait_ready
 from validate_dns_sources import wait_listener
 
@@ -28,12 +29,12 @@ BLOCKS = 256
 BYTES_EACH_DIRECTION = STREAMS * len(BLOCK) * BLOCKS
 
 
-def config(folder, ports, enabled):
+def config(folder, ports, enabled, password):
     socks, http, server, dns, direct, remote = ports
     routing = str(enabled).lower()
     direct_rules = '["geosite:direct"]' if enabled else '[]'
     proxy_rules = '["geosite:proxy"]' if enabled else '[]'
-    (folder / "config.toml").write_text(f'''[proxy]
+    write_private_config(folder / "config.toml", f'''[proxy]
 selected = 1
 socks_port = {socks}
 http_port = {http}
@@ -61,9 +62,9 @@ remote = "127.0.0.1:{remote}"
 id = 1
 name = "CI throughput"
 address = "127.0.0.1:{server}"
-password = "ci-fixture-only"
+password = "{password}"
 method = "aes-256-gcm"
-''', encoding="utf-8")
+''')
 
 
 def transfer(stream, barrier):
@@ -76,8 +77,8 @@ def transfer(stream, barrier):
     return started, time.perf_counter_ns()
 
 
-def trial(binary, folder, ports, target, enabled):
-    config(folder, ports, enabled)
+def trial(binary, folder, ports, target, enabled, password):
+    config(folder, ports, enabled, password)
     with ExitStack() as stack:
         client = subprocess.Popen([str(binary), "--startup"], cwd=folder)
         stack.callback(stop_process, client)
@@ -105,6 +106,7 @@ def trial(binary, folder, ports, target, enabled):
 
 
 def run(executable, server_executable, output):
+    password = fixture_secret()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="silvroute-throughput-") as directory, ExitStack() as stack:
         folder = Path(directory)
@@ -123,10 +125,10 @@ def run(executable, server_executable, output):
         target = echo.server_address[1]
         ports = reserve_ports(6)
         server_config = folder / "server.json"
-        server_config.write_text(json.dumps({
+        write_private_config(server_config, json.dumps({
             "server": "127.0.0.1", "server_port": ports[2],
-            "password": "ci-fixture-only", "method": "aes-256-gcm", "mode": "tcp_only",
-        }), encoding="utf-8")
+            "password": password, "method": "aes-256-gcm", "mode": "tcp_only",
+        }))
         server = subprocess.Popen([str(server_executable), "-c", str(server_config)], cwd=folder)
         stack.callback(stop_process, server)
         pairs = []
@@ -135,7 +137,7 @@ def run(executable, server_executable, output):
             order = (False, True) if index % 2 == 0 else (True, False)
             trials = {}
             for enabled in order:
-                trials[enabled] = trial(binary, folder, ports, target, enabled)
+                trials[enabled] = trial(binary, folder, ports, target, enabled, password)
                 if server.poll() is not None:
                     raise RuntimeError("Fixture server exited")
             baseline = trials[False]["echo_goodput_mbps_each_direction"]
@@ -150,7 +152,7 @@ def run(executable, server_executable, output):
         # Both modes must actually depend on ssserver, not a bypass path.
         stop_process(server)
         for enabled in (False, True):
-            config(folder, ports, enabled)
+            config(folder, ports, enabled, password)
             client = subprocess.Popen([str(binary), "--startup"], cwd=folder)
             try:
                 wait_listener(client, ports[0])

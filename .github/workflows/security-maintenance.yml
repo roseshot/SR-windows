@@ -1,13 +1,9 @@
 name: Security Maintenance
 
-# Read-only diagnostics, on demand or when this workflow itself is updated.
+# Read-only diagnostics, explicitly on demand.
 # No performance tests, automatic dependency commits, or alert suppression.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/security-maintenance.yml'
 
 permissions: {}
 

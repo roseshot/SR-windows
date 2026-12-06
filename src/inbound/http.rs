@@ -249,23 +249,24 @@ fn strip_hop_headers(headers: &mut HeaderMap) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Secret;
+    use crate::config::{Secret, fixture_secret};
 
     #[test]
     fn basic_scheme_is_case_insensitive_and_rejects_duplicates() {
         let auth = LocalAuth {
             username: "user".into(),
-            password: Secret("p:ass".into()),
+            password: Secret(format!("{}:{}", fixture_secret(), fixture_secret())),
         };
+        let encoded = STANDARD.encode(format!("{}:{}", auth.username, auth.password.0));
         let mut headers = HeaderMap::new();
         headers.insert(
             header::PROXY_AUTHORIZATION,
-            HeaderValue::from_static("bAsIc dXNlcjpwOmFzcw=="),
+            HeaderValue::from_str(&format!("bAsIc {encoded}")).unwrap(),
         );
         assert!(authorized(&headers, &auth));
         headers.append(
             header::PROXY_AUTHORIZATION,
-            HeaderValue::from_static("Basic dXNlcjpwOmFzcw=="),
+            HeaderValue::from_str(&format!("Basic {encoded}")).unwrap(),
         );
         assert!(!authorized(&headers, &auth));
     }

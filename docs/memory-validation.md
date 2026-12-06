@@ -120,7 +120,7 @@ compatibility remain to be measured.
 ## AEAD-2022 combined memory workload and candidate response safety
 
 The existing encrypted workload additionally runs with 2022-blake3-aes-256-gcm,
-a deterministic 32-byte fixture key, 20,000 synthetic GeoSite rules, 10,000
+a freshly generated random 32-byte fixture key, 20,000 synthetic GeoSite rules, 10,000
 synthetic GeoIP CN prefixes, DNS relay enabled and adaptive enabled with
 exploration disabled. TCP/UDP payload and server-stop negative controls are
 unchanged. Targets remain numeric loopback; this measures the loaded feature
@@ -355,3 +355,9 @@ positive and negative archive tests. Header validation is not a substitute
 for running the packaged executables or auditing all third-party licenses.
 The release pipeline still builds independently after validation; no claim
 of identical compiled binaries is made. No new Actions Artifact is used.
+
+Loopback fixtures generate disposable cryptographically random credentials for each
+run. Peer and client receive the same generated value; AEAD-2022 receives a
+base64-encoded key of the required size. Configuration files remain in private
+temporary directories and are not included in logs, artifacts or reports.
+The existing plaintext configuration formats remain unchanged.

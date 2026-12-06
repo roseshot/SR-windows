@@ -300,12 +300,12 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Profile, Secret};
+    use crate::config::{Profile, Secret, fixture_secret};
 
     fn profile(port: u16) -> Config {
         let profile = Profile {
             address: format!("127.0.0.1:{port}"),
-            password: Secret("test-only".into()),
+            password: Secret(fixture_secret()),
             ..Profile::default()
         };
         let mut config = profile.build().unwrap();

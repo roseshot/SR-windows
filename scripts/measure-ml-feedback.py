@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 
+from memory_fixture import fixture_secret, write_private_config
 from memory_fixture import Echo, EchoServer, connect_socks, exchange, negotiate_socks, reserve_ports, stop_process, wait_ready
 
 PHASE = "release-ml-named-feedback"
@@ -96,6 +97,7 @@ def tunnel(socks, target, index):
 
 
 def run(executable, server_executable, output):
+    password = fixture_secret()
     output.mkdir(parents=True, exist_ok=True)
     sampler = Path(__file__).with_name("measure-memory.ps1").resolve()
     with tempfile.TemporaryDirectory(prefix="silvroute-ml-feedback-") as directory, ExitStack() as stack:
@@ -110,14 +112,14 @@ def run(executable, server_executable, output):
         remote_port = remote.server_address[1]
         direct_port = direct.server_address[1]
         config = folder / "server.json"
-        config.write_text(json.dumps({
+        write_private_config(config, json.dumps({
             "server": "127.0.0.1", "server_port": ss_port,
-            "password": "ci-fixture-only", "method": "aes-256-gcm",
+            "password": password, "method": "aes-256-gcm",
             "mode": "tcp_only", "dns": f"udp://127.0.0.1:{remote_port}",
-        }), encoding="utf-8")
+        }))
         server = subprocess.Popen([str(server_executable), "-c", str(config)], cwd=folder)
         stack.callback(stop_process, server)
-        (folder / "config.toml").write_text(f'''[proxy]
+        write_private_config(folder / "config.toml", f'''[proxy]
 selected = 1
 socks_port = {socks}
 http_port = {http}
@@ -145,9 +147,9 @@ remote = "127.0.0.1:{remote_port}"
 id = 1
 name = "CI named feedback"
 address = "127.0.0.1:{ss_port}"
-password = "ci-fixture-only"
+password = "{password}"
 method = "aes-256-gcm"
-''', encoding="utf-8")
+''')
         client = subprocess.Popen([str(binary), "--startup"], cwd=folder)
         stack.callback(stop_process, client)
         wait_ready(client, socks, target)

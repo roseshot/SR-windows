@@ -74,6 +74,7 @@ try {
             $listener.Stop()
         }
     }
+    $fixturePassword = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
     @"
 [proxy]
 selected = 1
@@ -103,7 +104,7 @@ remote = "1.1.1.1:53"
 id = 1
 name = "CI loopback"
 address = "127.0.0.1:$server"
-password = "ci-fixture-only"
+password = "$fixturePassword"
 method = "aes-256-gcm"
 "@ | Set-Content -Encoding utf8 (Join-Path $folder 'config.toml')
     Invoke-Sample -Phase release-core-idle -StartCore -Ports @($socks, $http)

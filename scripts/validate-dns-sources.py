@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 
+from memory_fixture import fixture_secret, write_private_config
 from memory_fixture import (
     Echo, EchoServer, UdpEcho, connect_socks, exchange, read_exact, reserve_ports,
     stop_process, udp_associate, authenticate_socks,
@@ -319,10 +320,10 @@ def wait_listener(client, socks, credentials=None):
     raise RuntimeError("SOCKS listener not ready")
 
 
-def config(folder, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs, credentials):
+def config(folder, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs, credentials, server_password):
     socks, http, dns = ports
     username, password = credentials or ("", "")
-    (folder / "config.toml").write_text(f'''[proxy]
+    write_private_config(folder / "config.toml", f'''[proxy]
 selected = 1
 socks_port = {socks}
 http_port = {http}
@@ -356,9 +357,9 @@ proxy_ecs = "{proxy_ecs}"
 id = 1
 name = "CI loopback"
 address = "127.0.0.1:{server_port}"
-password = "ci-fixture-only"
+password = "{server_password}"
 method = "aes-256-gcm"
-''', encoding="utf-8")
+''')
 
 
 def http_connect(stream, target, name, credentials=None):
@@ -521,7 +522,7 @@ def check_local_auth(ports, target, scenario, credentials, resolvers):
     """Verify explicit protocol authentication rejections before DNS or forwarding."""
     socks, http, _ = ports
     rejected = []
-    wrong = (credentials[0], "wrong-password")
+    wrong = (credentials[0], credentials[1] + "x")
     with socket.create_connection(("127.0.0.1", socks), timeout=5) as stream:
         stream.sendall(bytes([5, 1, 0]))
         if read_exact(stream, 2) != bytes([5, 255]):
@@ -606,6 +607,7 @@ def check_udp_lifetime(ports, target, scenario, credentials, resolvers):
 
 
 def run(executable, server_executable, output):
+    password = fixture_secret()
     output.mkdir(parents=True, exist_ok=True)
     results = []
     forwarding = []
@@ -639,14 +641,14 @@ def run(executable, server_executable, output):
         serve(stack, http_echo)
         server_port, *separate_ports = reserve_ports(4)
         server_config = folder / "server.json"
-        server_config.write_text(json.dumps({
+        write_private_config(server_config, json.dumps({
             "server": "127.0.0.1", "server_port": server_port,
-            "password": "ci-fixture-only", "method": "aes-256-gcm", "mode": "tcp_and_udp",
+            "password": password, "method": "aes-256-gcm", "mode": "tcp_and_udp",
             "dns": f"udp://127.0.0.1:{server_dns_port}",
-        }), encoding="utf-8")
+        }))
         server = subprocess.Popen([str(server_executable), "-c", str(server_config)], cwd=folder)
         stack.callback(stop_process, server)
-        local_credentials = ("ci-local", "local:fixture-password")
+        local_credentials = ("ci-local", f"{fixture_secret()}:{fixture_secret()}")
         for scenario, default, direct_ecs, proxy_ecs, mixed, credentials in (
             ("both", "proxy", "192.0.2.255/25", "2001:db8:ffff:ffff::1/57", False, None),
             ("none", "direct", "", "", True, None),
@@ -655,7 +657,7 @@ def run(executable, server_executable, output):
         ):
             socks, http_port, dns = separate_ports
             ports = (socks, socks if mixed else http_port, dns)
-            config(folder, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs, credentials)
+            config(folder, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs, credentials, password)
             with ExitStack() as client_stack:
                 client = subprocess.Popen([str(binary), "--startup"], cwd=folder)
                 client_stack.callback(stop_process, client)
