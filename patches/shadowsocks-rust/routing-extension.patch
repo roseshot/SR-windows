@@ -2,7 +2,7 @@ diff --git a/crates/shadowsocks-service/src/local/adaptive.rs b/crates/shadowsoc
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/adaptive.rs
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,390 @@
 +//! Optional, instance-scoped routing extension for v1 local services.
 +//!
 +//! Implementations must be nonblocking. Only bounded TLS handshake metadata is exposed.
@@ -57,6 +57,9 @@ new file mode 100644
 +    InvalidName,
 +    Busy,
 +    Timeout,
++    NameNotFound,
++    ServerFailure,
++    InvalidResponse,
 +    NoAnswer,
 +    PolicyFiltered,
 +}
@@ -394,7 +397,7 @@ diff --git a/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs b/c
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
-@@ -0,0 +1,517 @@
+@@ -0,0 +1,601 @@
 +//! Resolve authorized direct domain destinations using only the selected local resolver.
 +//!
 +//! Responses are untrusted candidates, not authenticated DNS data. Never query the
@@ -492,7 +495,18 @@ new file mode 100644
 +            });
 +        }
 +        if entries.len() >= CAPACITY {
-+            return Err(DnsFailure::Busy);
++            // Prefer the entry closest to expiry; only active queries/waiters
++            // make a full cache busy, not previously resolved destinations.
++            let victim = entries.iter().filter_map(|(key, slot)| {
++                if Arc::strong_count(slot) != 1 { return None; }
++                let entry = slot.try_lock().ok()?;
++                Some((key.clone(), entry.as_ref()?.expires))
++            }).min_by_key(|(_, expires)| *expires).map(|(key, _)| key);
++            if let Some(victim) = victim {
++                entries.remove(&victim);
++            } else {
++                return Err(DnsFailure::Busy);
++            }
 +        }
 +        let slot = Arc::new(AsyncMutex::new(None));
 +        entries.insert(key, slot.clone());
@@ -545,10 +559,10 @@ new file mode 100644
 +                tokio::time::timeout(LOOKUP_TIMEOUT, lookup_direct(context, opts, local, &name, RecordType::A)),
 +                tokio::time::timeout(LOOKUP_TIMEOUT, lookup_direct(context, opts, local, &name, RecordType::AAAA)),
 +            );
-+            let timed_out = a.is_err() || aaaa.is_err();
-+            let a = a.ok().flatten();
-+            let aaaa = aaaa.ok().flatten();
-+            let answered = a.is_some() || aaaa.is_some();
++            let a = a.unwrap_or(Err(DnsFailure::Timeout));
++            let aaaa = aaaa.unwrap_or(Err(DnsFailure::Timeout));
++            let failure = empty_answer_failure(&a, &aaaa);
++            let had_addresses = a.iter().chain(aaaa.iter()).any(|chain| !chain.addresses.is_empty());
 +            // A Proxy rule on either validated A/AAAA CNAME chain wins.
 +            // Do not allow an inconsistent family to authorize direct access.
 +            let proxy_alias = a.iter().chain(aaaa.iter()).any(|chain| chain.proxy_alias(context));
@@ -558,7 +572,7 @@ new file mode 100644
 +            let mut addresses = Vec::new();
 +            // Reject invalid and duplicate addresses before consuming either
 +            // family's quota. An invalid prefix of answers must not hide good candidates.
-+            for family in [a, aaaa].into_iter().flatten() {
++            for family in [a, aaaa].into_iter().filter_map(Result::ok) {
 +                let mut count = 0;
 +                for (ip, record_ttl) in family.addresses {
 +                    let eligible = if allow_local && !proxy_alias { ordinary_candidate(ip) } else { public_candidate(ip) };
@@ -572,13 +586,7 @@ new file mode 100644
 +                }
 +            }
 +            let answer = if addresses.is_empty() {
-+                Err(if timed_out {
-+                    DnsFailure::Timeout
-+                } else if answered {
-+                    DnsFailure::NoAnswer
-+                } else {
-+                    DnsFailure::Unavailable
-+                })
++                Err(if had_addresses { DnsFailure::PolicyFiltered } else { failure })
 +            } else {
 +                Ok((addresses, proxy_alias))
 +            };
@@ -611,7 +619,7 @@ new file mode 100644
 +    local: SocketAddr,
 +    name: &Name,
 +    record_type: RecordType,
-+) -> Option<AnswerChain> {
++) -> Result<AnswerChain, DnsFailure> {
 +    let mut query = Query::new();
 +    query.set_name(name.clone());
 +    query.set_query_class(DNSClass::IN);
@@ -643,13 +651,44 @@ new file mode 100644
 +    if let Some(answer) = udp {
 +        // Valid NXDOMAIN/SERVFAIL or a rejected alias chain is not a reason
 +        // to issue another query. Only the transport is allowed to fall back.
-+        return answer_chain(&answer, &query, request.metadata.id);
++        return validated_answer(&answer, &query, request.metadata.id);
 +    }
 +    let mut stream = AutoProxyClientStream::connect_bypassed_with_opts(
 +        Arc::new(context.clone()), Address::SocketAddress(local), opts,
-+    ).await.ok()?;
-+    let answer = stream_query(&mut stream, &request).await.ok()?;
-+    answer_chain(&answer, &query, request.metadata.id)
++    ).await.map_err(|_| DnsFailure::Unavailable)?;
++    let answer = stream_query(&mut stream, &request).await.map_err(|_| DnsFailure::Unavailable)?;
++    validated_answer(&answer, &query, request.metadata.id)
++}
++
++// Keep response errors separate from transport failure and rejected answer data.
++pub(crate) fn validated_answer(message: &Message, query: &Query, id: u16) -> Result<AnswerChain, DnsFailure> {
++    if query.query_class() != DNSClass::IN
++        || !matches!(query.query_type(), RecordType::A | RecordType::AAAA)
++        || message.metadata.id != id
++        || message.metadata.message_type != MessageType::Response
++        || message.queries.as_slice() != std::slice::from_ref(query)
++    {
++        return Err(DnsFailure::InvalidResponse);
++    }
++    match message.metadata.response_code {
++        ResponseCode::NoError => answer_chain(message, query, id).ok_or(DnsFailure::InvalidResponse),
++        ResponseCode::NXDomain => Err(DnsFailure::NameNotFound),
++        _ => Err(DnsFailure::ServerFailure),
++    }
++}
++
++// A usable family still wins. If neither has addresses, report a temporary
++// failure before an empty answer; NXDOMAIN requires both families to agree.
++pub(crate) fn empty_answer_failure(a: &Result<AnswerChain, DnsFailure>, aaaa: &Result<AnswerChain, DnsFailure>) -> DnsFailure {
++    let errors = [a.as_ref().err().copied(), aaaa.as_ref().err().copied()];
++    for failure in [DnsFailure::InvalidResponse, DnsFailure::ServerFailure, DnsFailure::Timeout, DnsFailure::Unavailable] {
++        if errors.contains(&Some(failure)) { return failure; }
++    }
++    if errors == [Some(DnsFailure::NameNotFound); 2] {
++        DnsFailure::NameNotFound
++    } else {
++        DnsFailure::NoAnswer
++    }
 +}
 +
 +pub(crate) fn answer_chain(message: &Message, query: &Query, id: u16) -> Option<AnswerChain> {
@@ -766,6 +805,32 @@ new file mode 100644
 +        assert!(!Arc::ptr_eq(&first, &other));
 +    }
 +
++    #[tokio::test]
++    async fn full_cache_reuses_inactive_slots_but_never_live_slots() {
++        let cache = CandidateCache::default();
++        let resolver = "127.0.0.1:53".parse().unwrap();
++        let mut live = Vec::new();
++        for index in 0..CAPACITY {
++            let slot = cache.slot((format!("n{index}.invalid."), resolver, false)).unwrap();
++            *slot.lock().await = Some(Entry {
++                answer: Ok((vec!["1.1.1.1".parse().unwrap()], false)),
++                expires: Instant::now() + Duration::from_secs(60),
++            });
++            live.push(slot);
++        }
++        let key = ("new.invalid.".to_owned(), resolver, false);
++        assert!(matches!(cache.slot(key.clone()), Err(DnsFailure::Busy)));
++        let released = live.pop().unwrap();
++        drop(released);
++        let new = cache.slot(key).unwrap();
++        assert!(new.lock().await.is_none());
++        assert_eq!(cache.entries.lock().unwrap().len(), CAPACITY);
++        for (index, slot) in live.iter().enumerate() {
++            let current = cache.slot((format!("n{index}.invalid."), resolver, false)).unwrap();
++            assert!(Arc::ptr_eq(slot, &current));
++        }
++    }
++
 +    fn wire_name(name: &str) -> Vec<u8> {
 +        let mut bytes = Vec::new();
 +        for label in name.split('.') {
@@ -791,6 +856,23 @@ new file mode 100644
 +            bytes.extend(data);
 +        }
 +        Message::from_vec(&bytes).unwrap()
++    }
++
++    #[test]
++    fn response_errors_and_empty_families_remain_distinct() {
++        let mut message = response(&[]);
++        let query = message.queries[0].clone();
++        assert!(validated_answer(&message, &query, 42).unwrap().addresses.is_empty());
++        message.metadata.response_code = ResponseCode::NXDomain;
++        assert_eq!(validated_answer(&message, &query, 42).err(), Some(DnsFailure::NameNotFound));
++        message.metadata.response_code = ResponseCode::ServFail;
++        assert_eq!(validated_answer(&message, &query, 42).err(), Some(DnsFailure::ServerFailure));
++        assert_eq!(validated_answer(&message, &query, 43).err(), Some(DnsFailure::InvalidResponse));
++        assert_eq!(empty_answer_failure(&Err(DnsFailure::NameNotFound), &Err(DnsFailure::NameNotFound)), DnsFailure::NameNotFound);
++        assert_eq!(empty_answer_failure(&Err(DnsFailure::NameNotFound), &Err(DnsFailure::Timeout)), DnsFailure::Timeout);
++        let empty = response(&[]);
++        let valid = validated_answer(&empty, &empty.queries[0], 42);
++        assert_eq!(empty_answer_failure(&valid, &Err(DnsFailure::NameNotFound)), DnsFailure::NoAnswer);
 +    }
 +
 +    #[test]
@@ -866,14 +948,15 @@ new file mode 100644
 +        let context = ServiceContext::new();
 +        let opts = ConnectOpts::default();
 +        let name = Name::from_ascii("target.invalid.").unwrap();
-+        for truncated in [false, true] {
++        for (flags, failure) in [(0x8180, None), (0x8380, None), (0x8183, Some(DnsFailure::NameNotFound)), (0x8182, Some(DnsFailure::ServerFailure))] {
++            let truncated = flags == 0x8380;
 +            let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
 +            let endpoint = tcp.local_addr().unwrap();
 +            let udp = UdpSocket::bind(endpoint).await.unwrap();
 +            let udp_task = tokio::spawn(async move {
 +                let mut buffer = [0u8; 512];
 +                let (size, peer) = udp.recv_from(&mut buffer).await.unwrap();
-+                let response = fixture_answer(&buffer[..size], if truncated { 0x8380 } else { 0x8180 });
++                let response = fixture_answer(&buffer[..size], flags);
 +                udp.send_to(&response, peer).await.unwrap();
 +            });
 +            let tcp_task = tokio::spawn(async move {
@@ -887,8 +970,12 @@ new file mode 100644
 +            });
 +            let answer = tokio::time::timeout(LOOKUP_TIMEOUT,
 +                lookup_direct(&context, &opts, endpoint, &name, RecordType::A))
-+                .await.unwrap().unwrap();
-+            assert_eq!(answer.addresses, vec![("1.2.3.4".parse().unwrap(), 30)]);
++                .await.unwrap();
++            if let Some(failure) = failure {
++                assert_eq!(answer.err(), Some(failure));
++            } else {
++                assert_eq!(answer.unwrap().addresses, vec![("1.2.3.4".parse().unwrap(), 30)]);
++            }
 +            udp_task.await.unwrap();
 +            if truncated {
 +                tcp_task.await.unwrap();
@@ -1888,83 +1975,67 @@ diff --git a/crates/shadowsocks-service/src/local/dns/dns_resolver/extension.rs 
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/dns/dns_resolver/extension.rs
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,85 @@
 +//! Same-source dual-stack resolver for the opt-in extension.
 +use super::*;
++use crate::local::{
++    adaptive::DnsFailure,
++    dns::adaptive_candidates::{AnswerChain, empty_answer_failure, validated_answer},
++};
 +
 +pub(crate) struct ExtensionDnsResolver(pub(crate) DnsResolver);
 +
-+impl DnsResolve for ExtensionDnsResolver {
-+    async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-+        let mut name = match Name::from_utf8(host) {
-+            Ok(name) => name,
-+            Err(err) => return Err(io::Error::new(ErrorKind::InvalidInput, err)),
-+        };
-+        name.set_fqdn(true);
-+
-+        let mut queryv4 = Query::new();
-+        queryv4.set_query_class(DNSClass::IN);
-+        queryv4.set_name(name);
-+
-+        let mut queryv6 = queryv4.clone();
-+        queryv4.set_query_type(RecordType::A);
-+        queryv6.set_query_type(RecordType::AAAA);
-+
-+        let mut msgv4 = Message::query();
-+        msgv4.metadata.recursion_desired = true;
-+        msgv4.add_query(queryv4);
-+
-+        let mut msgv6 = Message::query();
-+        msgv6.metadata.recursion_desired = true;
-+        msgv6.add_query(queryv6);
-+
-+        match future::join(self.0.lookup(msgv4), self.0.lookup(msgv6)).await {
-+            (Err(res_v4), Err(res_v6)) => {
-+                if self.0.ipv6_first {
-+                    Err(res_v6)
-+                } else {
-+                    Err(res_v4)
-+                }
-+            }
-+
-+            (res_v4, res_v6) => {
-+                let mut vaddr: Vec<SocketAddr> = vec![];
-+
-+                if self.0.ipv6_first {
-+                    match res_v6 {
-+                        Ok(res) => append_answer(&mut vaddr, res, port),
-+                        Err(err) => debug!("failed to resolve AAAA records, error: {}", err),
-+                    }
-+
-+                    match res_v4 {
-+                        Ok(res) => append_answer(&mut vaddr, res, port),
-+                        Err(err) => debug!("failed to resolve A records, error: {}", err),
-+                    }
-+                } else {
-+                    match res_v4 {
-+                        Ok(res) => append_answer(&mut vaddr, res, port),
-+                        Err(err) => debug!("failed to resolve A records, error: {}", err),
-+                    }
-+
-+                    match res_v6 {
-+                        Ok(res) => append_answer(&mut vaddr, res, port),
-+                        Err(err) => debug!("failed to resolve AAAA records, error: {}", err),
-+                    }
-+                }
-+
-+                if vaddr.is_empty() {
-+                    let err = io::Error::new(ErrorKind::InvalidData, "resolve empty");
-+                    return Err(err);
-+                }
-+
-+                Ok(vaddr)
-+            }
-+        }
++impl ExtensionDnsResolver {
++    async fn lookup_family(&self, name: &Name, record_type: RecordType) -> Result<AnswerChain, DnsFailure> {
++        let mut query = Query::new();
++        query.set_query_class(DNSClass::IN);
++        query.set_name(name.clone());
++        query.set_query_type(record_type);
++        let mut request = Message::query();
++        request.metadata.recursion_desired = true;
++        request.add_query(query.clone());
++        let response = self.0.lookup(request).await.map_err(|error| {
++            if error.kind() == ErrorKind::TimedOut { DnsFailure::Timeout } else { DnsFailure::Unavailable }
++        })?;
++        // The DNS client owns response-ID correlation; validate the original
++        // question and reachable answer chain rather than trusting every RR.
++        validated_answer(&response, &query, response.metadata.id)
 +    }
 +}
 +
-+fn append_answer(addresses: &mut Vec<SocketAddr>, response: Message, port: u16) {
-+    addresses.extend(store_dns(response, port));
++impl DnsResolve for ExtensionDnsResolver {
++    async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
++        let mut name = Name::from_utf8(host).map_err(|err| io::Error::new(ErrorKind::InvalidInput, err))?;
++        name.set_fqdn(true);
++        let (v4, v6) = future::join(
++            self.lookup_family(&name, RecordType::A),
++            self.lookup_family(&name, RecordType::AAAA),
++        ).await;
++        combine_families(v4, v6, self.0.ipv6_first, port)
++    }
++}
++
++fn combine_families(
++    v4: Result<AnswerChain, DnsFailure>,
++    v6: Result<AnswerChain, DnsFailure>,
++    ipv6_first: bool,
++    port: u16,
++) -> io::Result<Vec<SocketAddr>> {
++    let failure = empty_answer_failure(&v4, &v6);
++    let families = if ipv6_first { [v6, v4] } else { [v4, v6] };
++    let addresses: Vec<_> = families.into_iter().filter_map(Result::ok)
++        .flat_map(|chain| chain.addresses)
++        .map(|(ip, _)| SocketAddr::new(ip, port))
++        .collect();
++    if addresses.is_empty() {
++        let kind = match failure {
++            DnsFailure::Timeout => ErrorKind::TimedOut,
++            DnsFailure::NameNotFound | DnsFailure::NoAnswer => ErrorKind::NotFound,
++            _ => ErrorKind::InvalidData,
++        };
++        return Err(io::Error::new(kind, format!("DNS resolution: {failure:?}")));
++    }
++    Ok(addresses)
 +}
 +
 +#[cfg(test)]
@@ -1973,10 +2044,21 @@ new file mode 100644
 +
 +    #[test]
 +    fn extension_keeps_first_family_when_second_answer_is_empty() {
++        // A correlated reply containing one reachable A record and one
++        // unrelated A record. The latter must not become a dial target.
++        let reply = Message::from_vec(&[
++            0, 42, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0,
++            1, b'x', 0, 0, 1, 0, 1,
++            0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192, 0, 2, 1,
++            1, b'y', 0, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192, 0, 2, 2,
++        ]).unwrap();
 +        let expected = "192.0.2.1:443".parse().unwrap();
-+        let mut addresses = vec![expected];
-+        append_answer(&mut addresses, Message::query(), 443);
-+        assert_eq!(addresses, vec![expected]);
++        for ipv6_first in [false, true] {
++            let v4 = validated_answer(&reply, &reply.queries[0], 42);
++            let addresses = combine_families(v4, Err(DnsFailure::NoAnswer), ipv6_first, 443).unwrap();
++            assert_eq!(addresses, vec![expected]);
++        }
++        assert_eq!(combine_families(Err(DnsFailure::NameNotFound), Err(DnsFailure::NameNotFound), false, 443).unwrap_err().kind(), ErrorKind::NotFound);
 +    }
 +}
 diff --git a/crates/shadowsocks-service/src/local/dns/server.rs b/crates/shadowsocks-service/src/local/dns/server.rs

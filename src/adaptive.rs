@@ -372,8 +372,14 @@ impl State {
         self.expire(now);
         let seconds = match failure {
             DnsFailure::Busy => 1,
-            DnsFailure::Timeout | DnsFailure::Unavailable => 5,
-            DnsFailure::InvalidName | DnsFailure::NoAnswer | DnsFailure::PolicyFiltered => 30,
+            DnsFailure::Timeout
+            | DnsFailure::Unavailable
+            | DnsFailure::ServerFailure
+            | DnsFailure::InvalidResponse => 5,
+            DnsFailure::InvalidName
+            | DnsFailure::NameNotFound
+            | DnsFailure::NoAnswer
+            | DnsFailure::PolicyFiltered => 30,
         };
         self.history
             .observe(target, now)
