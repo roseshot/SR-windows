@@ -12,9 +12,13 @@ iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia",
 shadowsocks = { path = ".upstream/shadowsocks-rust/crates/shadowsocks", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
 shadowsocks-service = { path = ".upstream/shadowsocks-rust/crates/shadowsocks-service", default-features = false, features = ["local-routing-extension", "local-http-rustls", "aead-cipher", "aead-cipher-2022"] }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
+base64 = "0.22"
+bytes = "1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 
 [target.'cfg(windows)'.dependencies]
-base64 = "0.22"
 prost = "0.14"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 sha2 = "0.10"

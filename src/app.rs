@@ -231,6 +231,7 @@ impl App {
                     )?;
                     Worker::start(
                         config,
+                        self.proxies.local_auth.clone(),
                         self.proxies.dns.ecs()?,
                         self.proxies.routing.clone(),
                         port,
@@ -238,7 +239,11 @@ impl App {
                 }
                 #[cfg(not(windows))]
                 {
-                    Worker::start(config, Default::default())
+                    Worker::start(
+                        config,
+                        self.proxies.local_auth.clone(),
+                        Default::default(),
+                    )
                 }
             });
         match result {
@@ -1066,7 +1071,7 @@ impl App {
                 .on_input_maybe(editable.then_some(|value| Message::LocalPassword(Secret(value)))),
             button("Apply local authentication")
                 .on_press_maybe(editable.then_some(Message::ApplyLocalAuth)),
-            text("Blank username and password disable authentication. Authenticated SOCKS5 UDP uses a private relay port returned by UDP ASSOCIATE. Windows system proxy clients must supply credentials themselves.").size(13),
+            text("Blank username and password disable authentication. SOCKS5 UDP uses a private relay port returned by UDP ASSOCIATE. Windows system proxy clients must supply credentials themselves.").size(13),
             dns_controls,
             startup_controls,
             system_proxy,

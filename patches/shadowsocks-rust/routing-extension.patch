@@ -2,7 +2,7 @@ diff --git a/crates/shadowsocks-service/src/local/adaptive.rs b/crates/shadowsoc
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/adaptive.rs
-@@ -0,0 +1,546 @@
+@@ -0,0 +1,548 @@
 +//! Optional, instance-scoped routing extension for v1 local services.
 +//!
 +//! Implementations must be nonblocking. Only passive TLS/QUIC SNI or HTTP Host metadata is exposed.
@@ -204,6 +204,8 @@ new file mode 100644
 +use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 +
 +mod http_host;
++mod tunnel;
++pub use tunnel::OutboundTunnel;
 +#[cfg(feature = "local-http-rustls")]
 +pub(crate) mod quic_initial;
 +
@@ -1830,73 +1832,6 @@ index 0000000000000000000000000000000000000000..89dce09cdd667a02c1f4ce3c273f1b52
 +        assert_eq!(cache.entries.len(), CAPACITY);
 +    }
 +}
-diff --git a/crates/shadowsocks-service/src/local/http/http_service.rs b/crates/shadowsocks-service/src/local/http/http_service.rs
---- a/crates/shadowsocks-service/src/local/http/http_service.rs
-+++ b/crates/shadowsocks-service/src/local/http/http_service.rs
-@@ -55,7 +55,7 @@
-         self,
-         mut req: Request<body::Incoming>,
-     ) -> hyper::Result<Response<BoxBody<Bytes, hyper::Error>>> {
--        trace!("request {} {:?}", self.peer_addr, req);
-+        trace!("HTTP request {} {} {}", self.peer_addr, req.method(), req.uri());
- 
-         if self.http_auth.auth_required() {
-             // Only support Basic authentication for now
-@@ -63,21 +63,11 @@
-                 Some(header_value) => {
-                     if let Ok(header_str) = header_value.to_str() {
-                         if !self.http_auth.verify_basic_auth(header_str) {
--                            error!(
--                                "HTTP {} URI {} invalid proxy-authorization: {}",
--                                req.method(),
--                                req.uri(),
--                                header_str
--                            );
-+                            error!("HTTP {} URI {} invalid proxy-authorization", req.method(), req.uri());
-                             return make_proxy_authentication_required();
-                         }
-                     } else {
--                        error!(
--                            "HTTP {} URI {} invalid proxy-authorization header encoding: {:?}",
--                            req.method(),
--                            req.uri(),
--                            header_value
--                        );
-+                        error!("HTTP {} URI {} invalid proxy-authorization header encoding", req.method(), req.uri());
-                         return make_proxy_authentication_required();
-                     }
-                 }
-@@ -118,6 +108,8 @@
-             // Connect to Shadowsocks' remote
-             //
-             // FIXME: What STATUS should I return for connection error?
-+            #[cfg(feature = "local-routing-extension")]
-+            let observer = self.context.tunnel_observer(&host);
-             let (mut stream, server_opt) = match connect_host(self.context, &host, Some(&self.balancer)).await {
-                 Ok(s) => s,
-                 Err(err) => {
-@@ -139,6 +131,21 @@
-                     Ok(upgraded) => {
-                         trace!("CONNECT tunnel upgrade success, {} <-> {}", client_addr, host);
- 
-+                        #[cfg(feature = "local-routing-extension")]
-+                        if let Some((observer, epoch)) = observer {
-+                            let mut upgraded_io = crate::local::adaptive::ObservedStream::new(
-+                                TokioIo::new(upgraded), observer, host.clone(), stream.is_bypassed(), epoch,
-+                            );
-+                            let _ = match server_opt {
-+                                Some(server) => establish_tcp_tunnel(
-+                                    server.server_config(), &mut upgraded_io, &mut stream, client_addr, &host,
-+                                ).await,
-+                                None => establish_tcp_tunnel_bypassed(
-+                                    &mut upgraded_io, &mut stream, client_addr, &host,
-+                                ).await,
-+                            };
-+                            return;
-+                        }
-                         let mut upgraded_io = TokioIo::new(upgraded);
- 
-                         let _ = match server_opt {
 diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crates/shadowsocks-service/src/local/net/udp/association.rs
 --- a/crates/shadowsocks-service/src/local/net/udp/association.rs
 +++ b/crates/shadowsocks-service/src/local/net/udp/association.rs
@@ -1967,128 +1902,6 @@ diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crate
          let bypassed = self.balancer.is_empty() || self.context.check_target_bypassed(target_addr).await;
  
          trace!(
-diff --git a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs b/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
---- a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
-+++ b/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
-@@ -139,10 +139,7 @@
-         };
- 
-         if self.auth.passwd.check_user(user_name, password) {
--            trace!(
--                "socks5 authenticated with Username/Password method, user: {}, password: {}",
--                user_name, password
--            );
-+            trace!("socks5 authenticated with Username/Password method");
- 
-             let rsp = PasswdAuthResponse::new(0);
-             rsp.write_to(stream).await?;
-@@ -152,14 +149,8 @@
-             let rsp = PasswdAuthResponse::new(PASSWORD_AUTH_STATUS_FAILURE);
-             rsp.write_to(stream).await?;
- 
--            error!(
--                "socks5 rejected Username/Password user: {}, password: {}",
--                user_name, password
--            );
--
--            Err(Error::other(format!(
--                "Username/Password Authentication failed, user: {user_name}, password: {password}"
--            )))
-+            error!("socks5 rejected Username/Password authentication");
-+            Err(Error::other("Username/Password Authentication failed"))
-         }
-     }
- 
-@@ -233,6 +224,8 @@
-             return Ok(());
-         }
- 
-+        #[cfg(feature = "local-routing-extension")]
-+        let observer = self.context.tunnel_observer(&target_addr);
-         let mut server_opt = None;
-         let remote_result = if self.balancer.is_empty() {
-             AutoProxyClientStream::connect_bypassed(self.context.clone(), &target_addr).await
-@@ -277,6 +270,21 @@
-             }
-         };
- 
-+        #[cfg(feature = "local-routing-extension")]
-+        if let Some((observer, epoch)) = observer {
-+            use crate::local::net::AutoProxyIo;
-+            let direct = remote.is_bypassed();
-+            let mut stream = crate::local::adaptive::ObservedStream::new(
-+                stream, observer, target_addr.clone(), direct, epoch,
-+            );
-+            return match server_opt {
-+                Some(server) => {
-+                    let svr_cfg = server.server_config();
-+                    establish_tcp_tunnel(svr_cfg, &mut stream, &mut remote, peer_addr, &target_addr).await
-+                }
-+                None => establish_tcp_tunnel_bypassed(&mut stream, &mut remote, peer_addr, &target_addr).await,
-+            };
-+        }
-         match server_opt {
-             Some(server) => {
-                 let svr_cfg = server.server_config();
-@@ -296,6 +304,58 @@
-             return Ok(());
-         }
- 
-+        #[cfg(feature = "local-routing-extension")]
-+        if self.auth.auth_required() {
-+            let peer = stream.peer_addr()?;
-+            let source_port = match &client_addr {
-+                Address::SocketAddress(address)
-+                    if address.ip().is_unspecified() || address.ip() == peer.ip() => address.port(),
-+                _ => {
-+                    let rh = TcpResponseHeader::new(Reply::ConnectionNotAllowed, client_addr);
-+                    rh.write_to(&mut stream).await?;
-+                    return Ok(());
-+                }
-+            };
-+            let listener_addr = stream.local_addr()?;
-+            let local = SocketAddr::new(listener_addr.ip(), 0);
-+            let bind_relay = || super::Socks5UdpServerBuilder::new(
-+                self.context.clone(),
-+                local.into(),
-+                None,
-+                None,
-+                self.balancer.clone(),
-+            ).build();
-+            let relay = async {
-+                let first = bind_relay().await?;
-+                // TCP and UDP have separate port spaces. Keep a coincidental
-+                // allocation of the public TCP port bound while choosing another.
-+                if first.local_addr()?.port() == listener_addr.port() {
-+                    bind_relay().await
-+                } else {
-+                    Ok(first)
-+                }
-+            }.await;
-+            let mut relay = match relay {
-+                Ok(relay) => relay,
-+                Err(err) => {
-+                    let rh = TcpResponseHeader::new(Reply::GeneralFailure, Address::SocketAddress(local));
-+                    rh.write_to(&mut stream).await?;
-+                    return Err(err);
-+                }
-+            };
-+            relay.restrict_peer(SocketAddr::new(peer.ip(), source_port));
-+            let rh = TcpResponseHeader::new(Reply::Succeeded, Address::SocketAddress(relay.local_addr()?));
-+            rh.write_to(&mut stream).await?;
-+
-+            // Do not spawn a detached relay: cancellation drops its association
-+            // manager and aborts the upstream UDP forwarding tasks.
-+            return tokio::select! {
-+                biased;
-+                _ = ignore_until_end(&mut stream) => Ok(()),
-+                result = relay.run() => result,
-+            };
-+        }
-+
-         // shadowsocks accepts both TCP and UDP from the same address
- 
-         let rh = TcpResponseHeader::new(socks5::Reply::Succeeded, self.udp_associate_addr.as_ref().into());
 diff --git a/crates/shadowsocks-service/src/acl/mod.rs b/crates/shadowsocks-service/src/acl/mod.rs
 --- a/crates/shadowsocks-service/src/acl/mod.rs
 +++ b/crates/shadowsocks-service/src/acl/mod.rs
@@ -2691,13 +2504,36 @@ diff --git a/crates/shadowsocks-service/src/local/mod.rs b/crates/shadowsocks-se
  pub mod context;
  #[cfg(feature = "local-dns")]
  pub mod dns;
-@@ -90,6 +92,33 @@
+@@ -63,8 +65,22 @@
+ /// This is borrowed from Go's `net` library's default setting
+ pub(crate) const LOCAL_DEFAULT_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(15);
+ 
++/// A ready embedded inbound listener, run by the normal server lifecycle.
++#[cfg(feature = "local-routing-extension")]
++pub type InboundRun = std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<()>> + Send>>;
++
++/// Bind an inbound listener before the generation is reported ready.
++#[cfg(feature = "local-routing-extension")]
++pub type InboundBuild = std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<InboundRun>> + Send>>;
++
++/// Receive the exact per-listener routing context and balancer, not a second proxy endpoint.
++#[cfg(feature = "local-routing-extension")]
++pub type InboundFactory = Box<dyn Fn(crate::config::LocalConfig, Arc<ServiceContext>, PingBalancer) -> InboundBuild + Send + Sync>;
++
+ /// Local Server instance
+ pub struct Server {
++    #[cfg(feature = "local-routing-extension")]
++    embedded_inbounds: Vec<InboundRun>,
+     balancer: PingBalancer,
+     socks_servers: Vec<Socks>,
+     #[cfg(feature = "local-tunnel")]
+@@ -90,6 +106,35 @@
  impl Server {
      /// Create a shadowsocks local server
      pub async fn new(config: Config) -> io::Result<Self> {
 +        #[cfg(feature = "local-routing-extension")]
 +        {
-+            Self::new_inner(config, false, None, adaptive::DnsEcs::default()).await
++            Self::new_inner(config, false, None, adaptive::DnsEcs::default(), None).await
 +        }
 +        #[cfg(not(feature = "local-routing-extension"))]
 +        {
@@ -2705,15 +2541,16 @@ diff --git a/crates/shadowsocks-service/src/local/mod.rs b/crates/shadowsocks-se
 +        }
 +    }
 +
-+    /// Opt into single-source DNS routing, optionally installing adaptive feedback.
-+    /// The original constructor retains the default ACL and DNS semantics.
++    /// Embed the application's own HTTP/SOCKS listeners with single-source DNS routing.
++    /// The ordinary upstream constructor does not use this factory.
 +    #[cfg(feature = "local-routing-extension")]
-+    pub async fn new_with_adaptive_router(
++    pub async fn new_with_inbound(
 +        config: Config,
 +        router: Option<Arc<dyn adaptive::AdaptiveRouter>>,
 +        ecs: adaptive::DnsEcs,
++        factory: InboundFactory,
 +    ) -> io::Result<Self> {
-+        Self::new_inner(config, true, router, ecs).await
++        Self::new_inner(config, true, router, ecs, Some(factory)).await
 +    }
 +
 +    async fn new_inner(
@@ -2721,11 +2558,12 @@ diff --git a/crates/shadowsocks-service/src/local/mod.rs b/crates/shadowsocks-se
 +        #[cfg(feature = "local-routing-extension")] strict: bool,
 +        #[cfg(feature = "local-routing-extension")] router: Option<Arc<dyn adaptive::AdaptiveRouter>>,
 +        #[cfg(feature = "local-routing-extension")] ecs: adaptive::DnsEcs,
++        #[cfg(feature = "local-routing-extension")] inbound_factory: Option<InboundFactory>,
 +    ) -> io::Result<Self> {
          assert!(config.config_type == ConfigType::Local && !config.local.is_empty());
  
          trace!("{:?}", config);
-@@ -121,6 +150,10 @@
+@@ -121,6 +166,10 @@
          // Global ServiceContext template
          // Each Local instance will hold a copy of its fields
          let mut context = ServiceContext::new();
@@ -2736,7 +2574,7 @@ diff --git a/crates/shadowsocks-service/src/local/mod.rs b/crates/shadowsocks-se
  
          let mut connect_opts = ConnectOpts {
              #[cfg(any(target_os = "linux", target_os = "android"))]
-@@ -160,14 +193,35 @@
+@@ -160,14 +209,35 @@
          accept_opts.udp.allow_fragmentation = config.inbound_udp_allow_fragmentation;
          context.set_accept_opts(accept_opts);
  
@@ -2775,6 +2613,48 @@ diff --git a/crates/shadowsocks-service/src/local/mod.rs b/crates/shadowsocks-se
              context.set_dns_resolver(Arc::new(resolver));
          }
  
+@@ -234,6 +304,8 @@
+         };
+ 
+         let mut local_server = Self {
++            #[cfg(feature = "local-routing-extension")]
++            embedded_inbounds: Vec::new(),
+             balancer: balancer.clone(),
+             socks_servers: Vec::new(),
+             #[cfg(feature = "local-tunnel")]
+@@ -284,6 +356,20 @@
+             let context = Arc::new(context);
+             let balancer = balancer.clone();
+ 
++            #[cfg(feature = "local-routing-extension")]
++            if let Some(factory) = &inbound_factory {
++                let embedded = match local_config.protocol {
++                    ProtocolType::Socks => true,
++                    #[cfg(feature = "local-http")]
++                    ProtocolType::Http => true,
++                    _ => false,
++                };
++                if embedded {
++                    local_server.embedded_inbounds.push(factory(local_config, context, balancer).await?);
++                    continue;
++                }
++            }
++
+             match local_config.protocol {
+                 ProtocolType::Socks => {
+                     let client_addr = match local_config.addr {
+@@ -547,6 +633,11 @@
+     pub async fn run(self) -> io::Result<()> {
+         let mut vfut = Vec::new();
+ 
++        #[cfg(feature = "local-routing-extension")]
++        for run in self.embedded_inbounds {
++            vfut.push(ServerHandle(tokio::spawn(run)));
++        }
++
+         for svr in self.socks_servers {
+             vfut.push(ServerHandle(tokio::spawn(svr.run())));
+         }
 diff --git a/crates/shadowsocks-service/src/dns/mod.rs b/crates/shadowsocks-service/src/dns/mod.rs
 --- a/crates/shadowsocks-service/src/dns/mod.rs
 +++ b/crates/shadowsocks-service/src/dns/mod.rs
@@ -3135,200 +3015,72 @@ new file mode 100644
 +        }
 +    }
 +}
-diff --git a/crates/shadowsocks-service/src/local/socks/config.rs b/crates/shadowsocks-service/src/local/socks/config.rs
---- a/crates/shadowsocks-service/src/local/socks/config.rs
-+++ b/crates/shadowsocks-service/src/local/socks/config.rs
-@@ -96,11 +96,17 @@
- /// SOCKS5 server User/Password Authentication configuration
- ///
- /// RFC1929 https://datatracker.ietf.org/doc/html/rfc1929
--#[derive(Debug, Clone)]
-+#[derive(Clone)]
- pub struct Socks5AuthPasswdConfig {
-     passwd: HashMap<String, String>,
- }
- 
-+impl std::fmt::Debug for Socks5AuthPasswdConfig {
-+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-+        f.debug_struct("Socks5AuthPasswdConfig").field("users", &self.total_users()).finish()
-+    }
+diff --git a/crates/shadowsocks-service/src/local/adaptive/tunnel.rs b/crates/shadowsocks-service/src/local/adaptive/tunnel.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/shadowsocks-service/src/local/adaptive/tunnel.rs
+@@ -0,0 +1,64 @@
++//! Shared outbound tunnel API for embedded protocol frontends.
++//! Keep the existing route selection, encryption-aware copying and feedback.
++
++use std::{io, net::SocketAddr, sync::Arc};
++
++use shadowsocks::relay::socks5::Address;
++use tokio::io::{AsyncRead, AsyncWrite};
++
++use crate::local::{
++    context::ServiceContext,
++    loadbalancing::{PingBalancer, ServerIdent},
++    net::{AutoProxyClientStream, AutoProxyIo},
++    utils::{establish_tcp_tunnel, establish_tcp_tunnel_bypassed},
++};
++use super::{AdaptiveRouter, ObservedStream};
++
++/// A routed TCP connection. The inbound protocol owns the success reply,
++/// then transfers its original stream to the existing outbound copy path.
++pub struct OutboundTunnel {
++    stream: AutoProxyClientStream,
++    server: Option<Arc<ServerIdent>>,
++    target: Address,
++    observer: Option<(Arc<dyn AdaptiveRouter>, u64)>,
 +}
 +
- impl Socks5AuthPasswdConfig {
-     /// Create an empty `Passwd` configuration
-     pub fn new() -> Self {
-diff --git a/crates/shadowsocks-service/src/local/http/config.rs b/crates/shadowsocks-service/src/local/http/config.rs
---- a/crates/shadowsocks-service/src/local/http/config.rs
-+++ b/crates/shadowsocks-service/src/local/http/config.rs
-@@ -127,11 +127,17 @@
- /// HTTP server User/Password Authentication configuration
- ///
- /// RFC9110 https://httpwg.org/specs/rfc9110.html#auth.client.proxy
--#[derive(Debug, Clone)]
-+#[derive(Clone)]
- pub struct HttpAuthBasicConfig {
-     users: HashMap<String, String>,
- }
- 
-+impl std::fmt::Debug for HttpAuthBasicConfig {
-+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-+        f.debug_struct("HttpAuthBasicConfig").field("users", &self.total_users()).finish()
-+    }
-+}
-+
- impl HttpAuthBasicConfig {
-     /// Create an empty `Passwd` configuration
-     pub fn new() -> Self {
-diff --git a/crates/shadowsocks-service/src/local/http/server.rs b/crates/shadowsocks-service/src/local/http/server.rs
---- a/crates/shadowsocks-service/src/local/http/server.rs
-+++ b/crates/shadowsocks-service/src/local/http/server.rs
-@@ -157,6 +157,11 @@
-         }
-     }
- 
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn auth_required(&self) -> bool {
-+        self.http_auth.auth_required()
-+    }
-+
-     /// Handle a TCP HTTP connection
-     pub async fn serve_connection<S>(self, stream: S, peer_addr: SocketAddr) -> hyper::Result<()>
-     where
-diff --git a/crates/shadowsocks-service/src/local/socks/server/server.rs b/crates/shadowsocks-service/src/local/socks/server/server.rs
---- a/crates/shadowsocks-service/src/local/socks/server/server.rs
-+++ b/crates/shadowsocks-service/src/local/socks/server/server.rs
-@@ -210,8 +210,11 @@
- 
-             #[cfg(feature = "local-http")]
-             b'G' | b'g' | b'H' | b'h' | b'P' | b'p' | b'D' | b'd' | b'C' | b'c' | b'O' | b'o' | b'T' | b't' => {
--                if self.socks5_auth.auth_required() {
--                    error!("HTTP disabled when authentication is configured");
-+                let http_allowed = !self.socks5_auth.auth_required();
-+                #[cfg(feature = "local-routing-extension")]
-+                let http_allowed = http_allowed || self.http_handler.auth_required();
-+                if !http_allowed {
-+                    error!("HTTP disabled when SOCKS authentication is configured without HTTP authentication");
-                     Err(io::Error::other("HTTP unsupported"))
-                 } else {
-                     // GET, HEAD, POST, PUT, DELETE, CONNECT, OPTIONS, TRACE, PATCH
-diff --git a/crates/shadowsocks-service/src/local/socks/server/mod.rs b/crates/shadowsocks-service/src/local/socks/server/mod.rs
---- a/crates/shadowsocks-service/src/local/socks/server/mod.rs
-+++ b/crates/shadowsocks-service/src/local/socks/server/mod.rs
-@@ -127,7 +127,18 @@
-             .clone();
- 
-         let mut udp_server = None;
--        if self.mode.enable_udp() {
-+        let shared_udp = self.mode.enable_udp();
-+        #[cfg(feature = "local-routing-extension")]
-+        let shared_udp = if self.socks5_auth.auth_required() && shared_udp {
-+            if !self.mode.enable_tcp() {
-+                return Err(io::Error::other("Authenticated UDP requires a TCP control listener"));
-+            }
-+            // A private relay is bound only after an authenticated UDP ASSOCIATE.
-+            false
++impl OutboundTunnel {
++    pub async fn connect(context: Arc<ServiceContext>, balancer: &PingBalancer, target: Address) -> io::Result<Self> {
++        let observer = context.tunnel_observer(&target);
++        let (stream, server) = if balancer.is_empty() {
++            (AutoProxyClientStream::connect_bypassed(context, &target).await?, None)
 +        } else {
-+            shared_udp
++            let server = balancer.best_tcp_server();
++            let stream = AutoProxyClientStream::connect_with_opts(context, &server, &target, server.connect_opts_ref()).await?;
++            (stream, Some(server))
 +        };
-+        if shared_udp {
-             #[allow(unused_mut)]
-             let mut builder = Socks5UdpServerBuilder::new(
-                 self.context.clone(),
-diff --git a/crates/shadowsocks-service/src/local/socks/server/socks5/udprelay.rs b/crates/shadowsocks-service/src/local/socks/server/socks5/udprelay.rs
---- a/crates/shadowsocks-service/src/local/socks/server/socks5/udprelay.rs
-+++ b/crates/shadowsocks-service/src/local/socks/server/socks5/udprelay.rs
-@@ -83,6 +83,8 @@
-         }
- 
-         Ok(Socks5UdpServer {
-+            #[cfg(feature = "local-routing-extension")]
-+            expected_peer: None,
-             context: self.context,
-             time_to_live: self.time_to_live,
-             capacity: self.capacity,
-@@ -129,6 +131,8 @@
- 
- /// SOCKS5 UDP server instance
- pub struct Socks5UdpServer {
-+    #[cfg(feature = "local-routing-extension")]
-+    expected_peer: Option<SocketAddr>,
-     context: Arc<ServiceContext>,
-     time_to_live: Option<Duration>,
-     capacity: Option<usize>,
-@@ -136,7 +140,18 @@
-     balancer: PingBalancer,
- }
- 
-+#[cfg(feature = "local-routing-extension")]
-+fn peer_matches(expected: SocketAddr, actual: SocketAddr) -> bool {
-+    expected.ip() == actual.ip() && (expected.port() == 0 || expected.port() == actual.port())
-+}
-+
- impl Socks5UdpServer {
-+    /// Restrict a private authenticated relay to its control connection's peer.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn restrict_peer(&mut self, peer: SocketAddr) {
-+        self.expected_peer = Some(peer);
++        Ok(Self { stream, server, target, observer })
 +    }
 +
-     /// Server's listen address
-     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-         self.listener.local_addr()
-@@ -158,6 +173,8 @@
- 
-         let mut buffer = [0u8; MAXIMUM_UDP_PAYLOAD_SIZE];
-         let mut cleanup_timer = time::interval(cleanup_interval);
-+        #[cfg(feature = "local-routing-extension")]
-+        let mut expected_peer = self.expected_peer;
- 
-         loop {
-             tokio::select! {
-@@ -181,6 +198,11 @@
-                         }
-                     };
- 
-+                    #[cfg(feature = "local-routing-extension")]
-+                    if expected_peer.is_some_and(|expected| !peer_matches(expected, peer_addr)) {
-+                        continue;
-+                    }
++    pub fn local_addr(&self) -> io::Result<SocketAddr> {
++        self.stream.local_addr()
++    }
 +
-                     let data = &buffer[..n];
- 
-                     // PKT = UdpAssociateHeader + PAYLOAD
-@@ -198,6 +220,13 @@
-                         continue;
-                     }
- 
-+                    // RFC 1928 permits an unknown source port. Pin the first
-+                    // well-formed datagram from the expected client IP.
-+                    #[cfg(feature = "local-routing-extension")]
-+                    if expected_peer.is_some_and(|expected| expected.port() == 0) {
-+                        expected_peer = Some(peer_addr);
-+                    }
++    pub async fn relay<P: AsyncRead + AsyncWrite + Unpin>(self, plain: P, peer: SocketAddr) -> io::Result<()> {
++        let Self { mut stream, server, target, observer } = self;
++        if let Some((router, epoch)) = observer {
++            let direct = stream.is_bypassed();
++            let mut plain = ObservedStream::new(plain, router, target.clone(), direct, epoch);
++            relay(&mut plain, &mut stream, server.as_deref(), peer, &target).await
++        } else {
++            let mut plain = plain;
++            relay(&mut plain, &mut stream, server.as_deref(), peer, &target).await
++        }
++    }
++}
 +
-                     let pos = cur.position() as usize;
-                     let payload = &data[pos..];
- 
-@@ -221,3 +250,22 @@
-         }
-     }
- }
-+
-+#[cfg(all(test, feature = "local-routing-extension"))]
-+mod routing_extension_tests {
-+    use super::*;
-+
-+    #[test]
-+    fn private_udp_peer_accepts_unknown_port_then_pins_exact_endpoint() {
-+        let expected = "127.0.0.1:0".parse().unwrap();
-+        let first = "127.0.0.1:32001".parse().unwrap();
-+        let other_port = "127.0.0.1:32002".parse().unwrap();
-+        let other_ip = "127.0.0.2:32001".parse().unwrap();
-+        assert!(peer_matches(expected, first));
-+        assert!(peer_matches(expected, other_port));
-+        assert!(!peer_matches(expected, other_ip));
-+        assert!(peer_matches(first, first));
-+        assert!(!peer_matches(first, other_port));
-+        assert!(!peer_matches(first, other_ip));
++async fn relay<P: AsyncRead + AsyncWrite + Unpin>(
++    plain: &mut P, stream: &mut AutoProxyClientStream, server: Option<&ServerIdent>,
++    peer: SocketAddr, target: &Address,
++) -> io::Result<()> {
++    match server {
++        Some(server) => establish_tcp_tunnel(server.server_config(), plain, stream, peer, target).await,
++        None => establish_tcp_tunnel_bypassed(plain, stream, peer, target).await,
 +    }
 +}

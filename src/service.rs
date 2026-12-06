@@ -43,10 +43,13 @@ pub struct Worker {
 impl Worker {
     pub fn start(
         config: Config,
+        local_auth: crate::config::LocalAuth,
         ecs: shadowsocks_service::local::adaptive::DnsEcs,
         #[cfg(windows)] policy: crate::routing::Policy,
         #[cfg(windows)] system_proxy_port: Option<u16>,
     ) -> Result<Self, String> {
+        local_auth.validate()?;
+        let local_auth = Arc::new(local_auth);
         let (stop, mut cancellation) = oneshot::channel();
         let (sender, events) = mpsc::channel();
         let (switches, mut requests) = async_mpsc::channel::<(u64, Vec<ServerInstanceConfig>)>(1);
@@ -135,12 +138,17 @@ impl Worker {
                         let exit = runtime.block_on(async {
                             #[cfg(windows)]
                             let reset_router = router.clone();
+                            let auth = local_auth.clone();
+                            let factory: shadowsocks_service::local::InboundFactory =
+                                Box::new(move |config, context, balancer| {
+                                    crate::inbound::build(config, context, balancer, auth.clone())
+                                });
                             let server = tokio::select! {
                                 biased;
                                 _ = &mut cancellation => return Ok(GenerationExit::Stop),
                                 result = tokio::time::timeout(
                                     Duration::from_secs(15),
-                                    Server::new_with_adaptive_router(generation_config, router, ecs),
+                                    Server::new_with_inbound(generation_config, router, ecs, factory),
                                 ) => match result {
                                     Ok(Ok(server)) => server,
                                     Ok(Err(_)) => return Err(
@@ -345,6 +353,7 @@ mod tests {
         let mut worker = Worker::start(
             profile(8388),
             Default::default(),
+            Default::default(),
             crate::routing::Policy::default(),
             None,
         )
@@ -382,7 +391,14 @@ mod tests {
             },
             ..crate::routing::Policy::default()
         };
-        let mut worker = Worker::start(profile(8388), Default::default(), policy, None).unwrap();
+        let mut worker = Worker::start(
+            profile(8388),
+            Default::default(),
+            Default::default(),
+            policy,
+            None,
+        )
+        .unwrap();
         let Event::Ready(flow) = worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
         else {
             panic!("Expected initial generation");
@@ -457,8 +473,14 @@ mod tests {
                 },
                 ..crate::routing::Policy::default()
             };
-            let mut worker =
-                Worker::start(profile(8388), Default::default(), policy, None).unwrap();
+            let mut worker = Worker::start(
+                profile(8388),
+                Default::default(),
+                Default::default(),
+                policy,
+                None,
+            )
+            .unwrap();
             let Event::Ready(flow) = event(&worker, &mut peak) else {
                 panic!("Expected ready");
             };
@@ -507,8 +529,14 @@ mod tests {
                 },
                 ..crate::routing::Policy::default()
             };
-            let mut worker =
-                Worker::start(profile(8388), Default::default(), policy, None).unwrap();
+            let mut worker = Worker::start(
+                profile(8388),
+                Default::default(),
+                Default::default(),
+                policy,
+                None,
+            )
+            .unwrap();
             let Event::Ready(flow) = worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
             else {
                 panic!("Expected initial generation");

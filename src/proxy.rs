@@ -72,9 +72,8 @@ impl ProxyList {
     }
 
     pub fn build(&self, profile: &Profile) -> Result<shadowsocks_service::config::Config, String> {
-        let mut config = self.with_ports(profile).build()?;
-        self.local_auth.apply(&mut config)?;
-        Ok(config)
+        self.local_auth.validate()?;
+        self.with_ports(profile).build()
     }
 
     pub fn validate(&self) -> Result<(), String> {

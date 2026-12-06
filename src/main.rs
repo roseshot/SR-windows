@@ -4,6 +4,7 @@
 mod adaptive;
 mod app;
 mod config;
+mod inbound;
 #[cfg(windows)]
 mod dns;
 #[cfg(windows)]

@@ -61,19 +61,14 @@ impl LocalAuth {
         Ok(())
     }
 
-    pub fn apply(&self, config: &mut Config) -> Result<(), String> {
-        self.validate()?;
-        if !self.username.is_empty() {
-            for local in &mut config.local {
-                // Upstream SOCKS listeners also accept HTTP. Protect both
-                // protocol handlers on every local proxy listener.
-                let socks = &mut local.config.socks5_auth.passwd;
-                socks.add_user(self.username.clone(), self.password.0.clone());
-                let http = &mut local.config.http_auth.basic;
-                http.add_user(self.username.clone(), self.password.0.clone());
-            }
-        }
-        Ok(())
+    pub fn required(&self) -> bool {
+        !self.username.is_empty()
+    }
+
+    pub fn matches(&self, username: &[u8], password: &[u8]) -> bool {
+        self.required()
+            && self.username.as_bytes() == username
+            && self.password.0.as_bytes() == password
     }
 }
 
@@ -171,8 +166,8 @@ impl Profile {
             .local
             .push(LocalInstanceConfig::with_local_config(socks));
 
-        // The upstream SOCKS listener already dispatches HTTP on the same
-        // TCP socket when local-http is enabled.
+        // SR owns a mixed TCP listener at the SOCKS port. Add a dedicated
+        // HTTP listener only when its port differs.
         if http_port != socks_port {
             let mut http = LocalConfig::new_with_addr(
                 SocketAddr::from((Ipv4Addr::LOCALHOST, http_port)).into(),
@@ -245,17 +240,14 @@ mod tests {
             if mixed {
                 profile.http_port = profile.socks_port.clone();
             }
-            let mut config = profile.build().unwrap();
+            let config = profile.build().unwrap();
             assert_eq!(config.local.len(), if mixed { 1 } else { 2 });
             assert!(config.local[0].config.mode.enable_udp());
-            auth.apply(&mut config).unwrap();
+            assert!(auth.matches(b"local-user", b"local:password"));
+            assert!(!auth.matches(b"local-user", b"wrong"));
             for local in &config.local {
-                assert!(local.config.socks5_auth.auth_required());
-                assert!(local.config.http_auth.auth_required());
-                let socks = &local.config.socks5_auth.passwd;
-                let http = &local.config.http_auth.basic;
-                assert!(socks.check_user("local-user", "local:password"));
-                assert!(http.check_user("local-user", "local:password"));
+                assert!(!local.config.socks5_auth.auth_required());
+                assert!(!local.config.http_auth.auth_required());
             }
         }
     }
