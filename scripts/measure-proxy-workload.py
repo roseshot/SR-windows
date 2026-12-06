@@ -105,9 +105,13 @@ def run(executable, server_executable, output, method, combined):
 selected = 1
 socks_port = {socks}
 http_port = {http}
+local_proxy = true
 system_proxy = false
 start_minimized = false
 start_proxy_on_login = true
+
+[tun]
+enabled = false
 
 [routing]
 enabled = true

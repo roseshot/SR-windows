@@ -3,6 +3,7 @@
 selected = 1
 socks_port = 1080
 http_port = 1081
+local_proxy = false
 system_proxy = false
 start_minimized = false
 start_proxy_on_login = false
@@ -19,11 +20,11 @@ enabled = false
 allow_direct_unknown = false
 
 [tun]
-enabled = false
+enabled = true
 # Windows/Linux/macOS: automatic IPv4 split routes and per-interface DNS.
 # Linux requires iproute2 and systemd-resolved; Windows requires signed Wintun.
 # Requires an empty name, default address/prefix and MTU >= 576.
-automatic = false
+automatic = true
 # Native IPv6 data plane; MTU >= 1280. Configure IPv6 addresses/routes manually.
 ipv6 = false
 # Leave the name empty for the platform default (Silvroute, silvroute0 or utun).
@@ -31,8 +32,8 @@ name = ""
 address = "198.18.0.1"
 prefix = 30
 mtu = 1500
-# Required when enabled: the real network interface used for all outbound sockets.
-# Windows uses the interface name accepted by the OS if_nametoindex API.
+# Empty selects the IPv4 egress automatically; manual mode requires a name.
+# Windows overrides use the interface name accepted by if_nametoindex.
 outbound_interface = ""
 
 [dns]

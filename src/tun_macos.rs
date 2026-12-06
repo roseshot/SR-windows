@@ -145,6 +145,17 @@ fn lookup(address: &str, scope: Option<&str>) -> io::Result<String> {
     Ok(route_interface(&output)?.to_owned())
 }
 
+pub(crate) fn discover_egress() -> io::Result<String> {
+    let name = lookup(PROBES[0], None)?;
+    if name.starts_with("lo") || name.starts_with("utun") || lookup(PROBES[1], None)? != name {
+        return Err(io::Error::other(
+            "No unambiguous IPv4 egress; configure an explicit interface",
+        ));
+    }
+    check_egress(&name)?;
+    Ok(name)
+}
+
 pub(crate) fn check_egress(physical: &str) -> io::Result<()> {
     for address in PROBES {
         if lookup(address, Some(physical))? != physical {

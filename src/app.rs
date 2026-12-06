@@ -53,6 +53,7 @@ pub enum Message {
     ApplyRules,
     DnsEnabled(bool),
     TunEnabled(bool),
+    LocalProxy(bool),
     TunAutomatic(bool),
     TunIpv6(bool),
     TunOutboundInterface(String),
@@ -470,9 +471,11 @@ impl App {
             }
             #[cfg(windows)]
             Message::SystemProxy(enabled) if self.worker.is_none() => {
-                match self.proxies.tun.validate(enabled) {
+                let mut staged = self.proxies.clone();
+                staged.system_proxy = enabled;
+                match staged.validate() {
                     Ok(()) => {
-                        self.proxies.system_proxy = enabled;
+                        self.proxies = staged;
                         self.changed("System proxy setting updated.");
                     }
                     Err(error) => self.notice = error,
@@ -490,6 +493,17 @@ impl App {
             }
             Message::TunOutboundInterface(value) if self.worker.is_none() => {
                 self.proxies.tun.outbound_interface = value;
+            }
+            Message::LocalProxy(enabled) if self.worker.is_none() => {
+                let mut staged = self.proxies.clone();
+                staged.local_proxy = enabled;
+                match staged.validate() {
+                    Ok(()) => {
+                        self.proxies = staged;
+                        self.changed("Optional loopback proxy setting updated.");
+                    }
+                    Err(error) => self.notice = error,
+                }
             }
             Message::TunEnabled(enabled) if self.worker.is_none() => {
                 let mut staged = self.proxies.clone();
@@ -577,7 +591,7 @@ impl App {
                     self.notice = error;
                     return Task::none();
                 }
-                self.changed("Proxy configuration validated.");
+                self.changed("Connection configuration validated.");
                 self.start_selected();
             }
             Message::ResetLearning
@@ -672,14 +686,17 @@ impl App {
                 Event::Ready(flow) if self.status == Status::Starting => {
                     self.traffic.attach(flow);
                     self.status = Status::Running;
-                    self.notice =
-                        "Local listeners are ready. Remote connectivity is not verified.".into();
+                    self.notice = if self.proxies.tun.enabled {
+                        "System tunnel ready. Remote connectivity is not verified.".into()
+                    } else {
+                        "Local proxy ready. Remote connectivity is not verified.".into()
+                    };
                 }
                 Event::Ready(_) => {}
                 Event::Reconnected(flow) if self.status == Status::Running => {
                     self.traffic.attach(flow);
                     self.notice =
-                        "Network or proxy changed. Connections re-established on demand.".into();
+                        "Network or profile changed. Connections re-established on demand.".into();
                 }
                 Event::Reconnected(_) => {}
                 Event::Switched(id, result) => {
@@ -713,7 +730,7 @@ impl App {
                     self.pending_switch = None;
                     self.notice = result
                         .err()
-                        .unwrap_or_else(|| "Local proxy stopped.".into());
+                        .unwrap_or_else(|| "Disconnected.".into());
                     if self.quitting {
                         return self.close_window();
                     }
@@ -767,10 +784,11 @@ impl App {
         let editable = self.worker.is_none() && !self.quitting;
         let editable = editable && !self.downloading;
         let status = match self.status {
-            Status::Idle => "Stopped",
-            Status::Starting => "Starting",
-            Status::Running => "Local proxy running",
-            Status::Stopping => "Stopping",
+            Status::Idle => "Disconnected",
+            Status::Starting => "Connecting",
+            Status::Running if self.proxies.tun.enabled => "System tunnel active",
+            Status::Running => "Local proxy active",
+            Status::Stopping => "Disconnecting",
         };
 
         let mut name = text_input("Proxy name", &self.name);
@@ -788,11 +806,11 @@ impl App {
             share = share.on_input(|value| Message::ShareUrl(Secret(value)));
         }
 
-        let mut start = button("Start proxy");
+        let mut start = button("Connect");
         if editable && self.proxies.selected.is_some() {
             start = start.on_press(Message::Start);
         }
-        let mut stop = button("Stop proxy");
+        let mut stop = button("Disconnect");
         if self.worker.is_some() && self.status != Status::Stopping {
             stop = stop.on_press(Message::Stop);
         }
@@ -915,7 +933,8 @@ impl App {
         })
         .on_press_maybe(editable.then_some(Message::SystemProxy(!self.proxies.system_proxy)));
         #[cfg(not(windows))]
-        let system_proxy = text("Set your application's HTTP/SOCKS5 proxy manually.").size(14);
+        let system_proxy =
+            text("Optional loopback proxies can be configured in individual applications.").size(14);
 
         #[cfg(windows)]
         let startup_controls = column![
@@ -935,9 +954,9 @@ impl App {
                 editable.then_some(Message::StartMinimized(!self.proxies.start_minimized))
             ),
             button(if self.proxies.start_proxy_on_login {
-                "Do not start proxy on login"
+                "Do not connect on login"
             } else {
-                "Start proxy on login"
+                "Connect on login"
             })
             .on_press_maybe(editable.then_some(Message::StartProxyOnLogin(
                 !self.proxies.start_proxy_on_login
@@ -947,9 +966,9 @@ impl App {
         #[cfg(not(windows))]
         let startup_controls = column![
             button(if self.proxies.start_proxy_on_login {
-                "Do not start proxy with --startup"
+                "Do not connect with --startup"
             } else {
-                "Start proxy with --startup"
+                "Connect with --startup"
             })
             .on_press_maybe(editable.then_some(Message::StartProxyOnLogin(
                 !self.proxies.start_proxy_on_login
@@ -959,13 +978,13 @@ impl App {
         .spacing(8);
 
         let tun_controls = column![
-            text("TUN ingress").size(22),
-            text_input("Physical outbound interface name", &self.proxies.tun.outbound_interface)
+            text("System tunnel").size(22),
+            text_input("Automatic egress (optional interface override)", &self.proxies.tun.outbound_interface)
                 .on_input_maybe(editable.then_some(Message::TunOutboundInterface)),
             button(if self.proxies.tun.enabled {
-                "Disable TUN ingress"
+                "Disable system tunnel"
             } else {
-                "Enable TUN ingress"
+                "Enable system tunnel"
             })
             .on_press_maybe(editable.then_some(Message::TunEnabled(!self.proxies.tun.enabled))),
             button(if self.proxies.tun.automatic {
@@ -1059,9 +1078,10 @@ impl App {
             text("Silvroute").size(32),
             text(status).size(20),
             text(self.traffic.summary()).size(14),
-            diagnostics,
             row![start, stop, hide, button("Quit").on_press(Message::Quit)].spacing(8),
-            text("Proxy list").size(22),
+            tun_controls,
+            diagnostics,
+            text("Connection profiles").size(22),
             proxy_rows,
             row![
                 button("Duplicate").on_press_maybe(has_selected.then_some(Message::DuplicateProxy)),
@@ -1072,7 +1092,7 @@ impl App {
             ]
             .spacing(8),
             row![share, import].spacing(8),
-            text("Proxy editor").size(22),
+            text("Profile editor").size(22),
             name,
             text("Server address"),
             address,
@@ -1088,7 +1108,14 @@ impl App {
             .spacing(8),
             profile_actions,
             routing_controls,
-            text("Local listeners").size(22),
+            text("Optional loopback proxies").size(22),
+            button(if self.proxies.local_proxy {
+                "Disable HTTP/SOCKS5 listeners"
+            } else {
+                "Enable HTTP/SOCKS5 listeners"
+            })
+            .on_press_maybe(editable.then_some(Message::LocalProxy(!self.proxies.local_proxy))),
+            text("The system tunnel does not need these ports.").size(13),
             row![
                 column![text("SOCKS5 (TCP / UDP)"), socks].spacing(6),
                 column![text("HTTP (TCP)"), http].spacing(6),
@@ -1105,7 +1132,6 @@ impl App {
                 .on_press_maybe(editable.then_some(Message::ApplyLocalAuth)),
             text("Blank username and password disable authentication. SOCKS5 UDP uses a private relay port returned by UDP ASSOCIATE. Proxy clients must supply credentials themselves.").size(13),
             dns_controls,
-            tun_controls,
             startup_controls,
             system_proxy,
             platform_controls,

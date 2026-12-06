@@ -17,6 +17,7 @@ pub struct ProxyList {
     pub socks_port: String,
     pub http_port: String,
     pub local_auth: LocalAuth,
+    pub local_proxy: bool,
     pub routing: crate::routing::Policy,
     pub dns: crate::dns::Settings,
     pub tun: crate::tun_ingress::Settings,
@@ -33,9 +34,14 @@ impl Default for ProxyList {
             socks_port: "1080".into(),
             http_port: "1081".into(),
             local_auth: LocalAuth::default(),
+            local_proxy: false,
             routing: crate::routing::Policy::default(),
             dns: crate::dns::Settings::default(),
-            tun: crate::tun_ingress::Settings::default(),
+            tun: crate::tun_ingress::Settings {
+                enabled: true,
+                automatic: true,
+                ..Default::default()
+            },
             system_proxy: false,
             start_minimized: false,
             start_proxy_on_login: false,
@@ -62,7 +68,11 @@ impl ProxyList {
 
     pub fn build(&self, profile: &Profile) -> Result<shadowsocks_service::config::Config, String> {
         self.local_auth.validate()?;
-        self.with_ports(profile).build()
+        let mut config = self.with_ports(profile).build()?;
+        if !self.local_proxy {
+            config.local.clear();
+        }
+        Ok(config)
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -72,6 +82,12 @@ impl ProxyList {
         self.routing.validate()?;
         self.dns.validate(socks, http)?;
         self.tun.validate(self.system_proxy)?;
+        if !self.tun.enabled && !self.local_proxy {
+            return Err("Enable the system tunnel or optional loopback proxies.".into());
+        }
+        if self.system_proxy && !self.local_proxy {
+            return Err("System proxy requires the optional loopback proxy listeners.".into());
+        }
         let mut ids = std::collections::HashSet::new();
         for proxy in &self.proxies {
             if proxy.id == 0 || proxy.id > i64::MAX as u64 || !ids.insert(proxy.id) {
@@ -244,6 +260,28 @@ mod tests {
             password: Secret("test-only".into()),
             ..Profile::default()
         }
+    }
+
+    #[test]
+    fn new_profiles_use_automatic_tun_without_loopback_proxy_listeners() {
+        let mut list = ProxyList::default();
+        assert!(list.tun.enabled);
+        assert!(list.tun.automatic);
+        assert!(list.tun.outbound_interface.is_empty());
+        assert!(!list.local_proxy);
+        list.add("First", &profile()).unwrap();
+        list.validate().unwrap();
+        assert!(list.build(&profile()).unwrap().local.is_empty());
+
+        list.local_proxy = true;
+        assert_eq!(list.build(&profile()).unwrap().local.len(), 2);
+        list.tun.enabled = false;
+        list.validate().unwrap();
+        list.local_proxy = false;
+        assert!(list.validate().is_err());
+        list.tun.enabled = true;
+        list.system_proxy = true;
+        assert!(list.validate().is_err());
     }
 
     #[test]

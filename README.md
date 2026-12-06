@@ -1,18 +1,19 @@
 # Silvroute V1
 
-A lightweight cross-platform Shadowsocks client with adaptive routing, native HTTP/SOCKS5 ingress, independent DNS routing, [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust) transport, and an [Iced](https://github.com/iced-rs/iced) desktop interface.
+A TUN-first cross-platform Shadowsocks network client with automatic IPv4 system capture, adaptive routing, optional native HTTP/SOCKS5 ingress, independent DNS routing, [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust) transport, and an [Iced](https://github.com/iced-rs/iced) desktop interface.
 
 Silvroute is a client-only project. It connects to standard, independently deployed Shadowsocks servers. It does not develop, modify, test as a standalone product, package or distribute server implementations or server deployment services. An unmodified official peer is used only as a disposable loopback fixture for client interoperability and performance tests.
 
 ## Features
 
-- Native HTTP/SOCKS5 frontend and in-process Shadowsocks transport; no external sslocal process.
+- Connect/disconnect system tunnel with automatic IPv4 route and DNS leases, automatically selected egress (optional explicit override), and in-process Shadowsocks transport; no external sslocal process.
+- Optional native HTTP/SOCKS5 frontend, disabled for new profiles.
 - Iced with the tiny-skia software renderer; no WebView2, .NET, or Electron.
 - Standard Shadowsocks AEAD and AEAD-2022 encryption methods.
 - Manual server configuration and SIP002 share URL import (no external plugins).
 - Loopback SOCKS5 (TCP/UDP), HTTP (TCP), and opt-in DNS (TCP/UDP) listeners.
 - Windows system tray with show and quit actions.
-- Explicit start, stop, and shutdown states.
+- Explicit connect, disconnect, and shutdown states.
 - Multiple named proxies with stable IDs, editing, selection, duplication, removal, ordering, and batch SIP002 import.
 - A single portable TOML configuration with opt-in automatic saving.
 - Opt-in Windows LAN proxy management with ownership checks and crash recovery.
@@ -33,7 +34,7 @@ Silvroute targets Windows, Linux and macOS using one Iced desktop frontend, one 
 | Network identity and automatic learned direct promotion | Windows implementation | Pending | Pending |
 | Automatic OS proxy, tray, login registration, private bytes | Windows implementation | Pending | Pending |
 
-The initial Linux GUI uses the X11 backend (including XWayland on Wayland desktops); a native Wayland backend is not yet enabled. Linux and macOS use the existing conservative unknown-network policy until reliable platform network identity is implemented: explicit routing and DNS selection still work; learned direct promotion is not authorized. Set application proxy endpoints manually. Use `silvroute --startup` with the desktop's own launcher and enable the corresponding configuration option to start the worker automatically. Closing the window stops the proxy when there is no tray.
+The initial Linux GUI uses the X11 backend (including XWayland on Wayland desktops); a native Wayland backend is not yet enabled. Linux and macOS use the existing conservative unknown-network policy until reliable platform network identity is implemented: explicit routing and DNS selection still work; learned direct promotion is not authorized. The default system tunnel does not require application proxy settings. Use `silvroute --startup` with the desktop's own launcher and enable the corresponding configuration option to start the worker automatically. Closing the window stops the proxy when there is no tray.
 
 Native validation targets Windows x64, Linux x64/ARM64 and macOS ARM64. Platform support is subject to successful native builds and tests; macOS desktop behavior still needs interactive validation.
 
@@ -298,8 +299,12 @@ Silvroute is licensed under the GNU Affero General Public License v3.0 only (AGP
 
 ### TUN ingress
 
-Enable `[tun]` in config.toml or in the desktop TUN controls while the worker
-is stopped. The virtual interface is owned by the same generation as HTTP,
+New configurations enable the automatic system tunnel by default. Choose a
+Shadowsocks profile and Connect; Disconnect releases the generation. No local
+HTTP/SOCKS5 listener is needed. To run a local proxy, explicitly enable
+`[proxy].local_proxy`; optionally disable the system tunnel. The selected
+configuration must have at least one of these two ingress types. The V1 TOML
+schema requires both the local_proxy flag and the tun section. The virtual interface is owned by the same generation as HTTP,
 SOCKS5 and DNS. TCP and UDP IP flows enter the native routing engine and
 unmodified official Shadowsocks transport directly, without an internal
 SOCKS hop or a second policy engine. Captured TCP/UDP port 53 queries always
@@ -320,15 +325,19 @@ are dropped rather than fragmented. IPv6 extension headers, jumbograms,
 link-local scoped endpoints and packets with a zero UDP checksum are not
 supported. IPv6 multicast and unspecified endpoints are excluded.
 
-Set `outbound_interface` to the actual physical egress interface (not the
-TUN interface). Administrator/root privileges are required. Windows requires
+Leave `outbound_interface` empty in automatic mode. Before installing
+capture routes, Silvroute selects the same IPv4 egress for two route lookups
+and checks interface-bound routing. An ambiguous or unavailable route fails
+connection rather than silently choosing another interface. Set an explicit
+physical interface override when needed (required in manual mode).
+Administrator/root privileges are required. Windows requires
 an official signed x64 `wintun.dll` installed beside the executable; it is not
 bundled. Linux uses /dev/net/tun; macOS uses an utun device. The default
 interface address is 198.18.0.1/30. Manual mode leaves system routes and
 DNS settings operator-owned. Route selected IPv4 destinations into the interface
 using the OS route manager and remove those routes before stopping or switching.
 
-On Linux, opt in to `[tun].automatic = true` for automatic IPv4 capture and
+On Linux, the default `[tun].automatic = true` enables automatic IPv4 capture and
 systemd-resolved per-link DNS. Requires root, iproute2, coreutils timeout and a
 running systemd-resolved instance used by the system resolver. Leave name empty,
 address 198.18.0.1, prefix 30 and MTU at least 576. The kernel allocates a fresh
@@ -365,7 +374,10 @@ its routes. Readiness requires the synthetic resolver to appear in scutil
 --dns. Resolver visibility does not establish exclusive DNS selection.
 No automatic fallback to manual mode.
 
-System proxy mode and TUN mode are mutually exclusive. Non-TCP/UDP traffic,
+System proxy mode and TUN mode are mutually exclusive. The optional local
+listeners may coexist with TUN without enabling system proxy. This is an
+OpenVPN-like client experience over Shadowsocks TCP/UDP, not a raw IP
+tunneling protocol or an OpenVPN server-compatible client. Non-TCP/UDP traffic,
 fragmentation, zero-length UDP responses (the IP stack currently omits them),
 automatic IPv6 system capture and Windows driver packaging remain outside this stage.
 Linux CI exercises real IPv4 route ownership in a disposable network namespace

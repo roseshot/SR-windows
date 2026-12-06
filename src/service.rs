@@ -73,7 +73,6 @@ impl Worker {
                     // Drop each runtime before allocating the next core, ACL, DNS cache
                     // or learner. No old tunnel observer can train a new generation.
                     let mut config = config;
-                    tun.apply_egress(&mut config);
                     let mut pending_switch = None;
                     let mut first = true;
                     #[cfg(windows)]
@@ -90,6 +89,10 @@ impl Worker {
                         }
                         let (mut generation_config, _acl_file) =
                             crate::routing::configure(config.clone(), &policy)?;
+                        // Discover the actual physical egress before installing
+                        // any capture routes, on every fresh generation.
+                        let generation_tun = tun.resolve_egress()?;
+                        generation_tun.apply_egress(&mut generation_config);
                         let router = {
                             use shadowsocks_service::{config::DnsConfig, local::dns::NameServerAddr};
 
@@ -140,11 +143,11 @@ impl Worker {
                                 _ = &mut cancellation => return Ok(GenerationExit::Stop),
                                 result = tokio::time::timeout(
                                     Duration::from_secs(15),
-                                    crate::generation::Generation::bind(&mut generation_config, router, &dns, auth, &tun),
+                                    crate::generation::Generation::bind(&mut generation_config, router, &dns, auth, &generation_tun),
                                 ) => match result {
                                     Ok(Ok(server)) => server,
-                                    Ok(Err(error)) => return Err(format!("Unable to start local ingress: {error}")),
-                                    Err(_) => return Err("Local proxy startup timed out.".to_owned()),
+                                    Ok(Err(error)) => return Err(format!("Unable to connect network ingress: {error}")),
+                                    Err(_) => return Err("Connection startup timed out.".to_owned()),
                                 },
                             };
 

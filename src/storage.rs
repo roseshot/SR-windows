@@ -22,6 +22,7 @@ struct Selection {
     http_port: u16,
     #[serde(default)]
     local_auth: LocalAuth,
+    local_proxy: bool,
     system_proxy: bool,
     start_minimized: bool,
     start_proxy_on_login: bool,
@@ -53,7 +54,6 @@ struct StoredList {
     proxy: Selection,
     routing: crate::routing::Policy,
     dns: crate::dns::Settings,
-    #[serde(default)]
     tun: crate::tun_ingress::Settings,
     proxies: Vec<StoredProxy>,
 }
@@ -89,6 +89,7 @@ fn decode(contents: &str) -> Result<ProxyList, String> {
         routing: stored.routing,
         dns: stored.dns,
         tun: stored.tun,
+        local_proxy: stored.proxy.local_proxy,
         system_proxy: stored.proxy.system_proxy,
         start_minimized: stored.proxy.start_minimized,
         start_proxy_on_login: stored.proxy.start_proxy_on_login,
@@ -143,6 +144,7 @@ fn save_to(path: &Path, list: &ProxyList) -> Result<(), String> {
                 socks_port: crate::config::parse_port(&list.socks_port, "SOCKS5")?,
                 http_port: crate::config::parse_port(&list.http_port, "HTTP")?,
                 local_auth: list.local_auth.clone(),
+                local_proxy: list.local_proxy,
                 system_proxy: list.system_proxy,
                 start_minimized: list.start_minimized,
                 start_proxy_on_login: list.start_proxy_on_login,
@@ -230,9 +232,13 @@ mod tests {
 selected = 1
 socks_port = 1080
 http_port = 1081
+local_proxy = true
 system_proxy = true
 start_minimized = true
 start_proxy_on_login = true
+
+[tun]
+enabled = false
 
 [dns]
 enabled = true
@@ -282,6 +288,8 @@ method = "aes-256-gcm"
         assert_eq!(loaded.active().unwrap().profile.password.0, "test-only");
         assert!(loaded.routing.enabled);
         assert!(!loaded.routing.direct_geoip);
+        assert!(loaded.local_proxy);
+        assert!(!loaded.tun.enabled);
         assert!(loaded.system_proxy);
         assert!(loaded.start_minimized);
         assert!(loaded.start_proxy_on_login);
@@ -306,6 +314,9 @@ method = "aes-256-gcm"
         assert!(loaded.proxies.is_empty());
         assert!(loaded.selected.is_none());
         assert!(!loaded.routing.enabled);
+        assert!(loaded.tun.enabled);
+        assert!(loaded.tun.automatic);
+        assert!(!loaded.local_proxy);
     }
 
     #[test]

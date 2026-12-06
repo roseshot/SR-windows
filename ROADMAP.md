@@ -1,6 +1,8 @@
 # Silvroute V1 — native architecture
 
-Silvroute is exclusively a desktop Shadowsocks client. Server implementation,
+Silvroute is exclusively a TUN-first desktop Shadowsocks network client with
+an OpenVPN-like connection lifecycle, not an OpenVPN-compatible protocol.
+Server implementation,
 modification, standalone validation, packaging and deployment are out of scope.
 Official upstream peers are disposable fixtures for client interoperability,
 not products maintained or distributed by Silvroute.
@@ -20,8 +22,9 @@ intermediate commits, pull requests or development branches.
 - One application crate, one process, one active networking runtime and one
   service generation. Bind all listeners before reporting readiness. Node
   changes and network identity changes discard the old runtime and its tasks.
-- Native HTTP, SOCKS5 and DNS loopback ingress. Local authentication and UDP
-  control connection ownership stay within Silvroute.
+- The primary ingress is the generation-owned system tunnel. Native HTTP,
+  SOCKS5 and DNS loopback listeners are optional. Local authentication and
+  UDP control connection ownership stay within Silvroute.
 - Try all eligible Direct TCP candidates in plan order until connected, using
   native transport outcomes rather than artificial dial budgets. Preserve TCP
   half-close semantics, including EOF before encrypted payload. Reuse official
@@ -67,7 +70,12 @@ intermediate commits, pull requests or development branches.
 - Unknown network identity never authorizes learned Direct access. Models,
   DNS caches, UDP pins and observations are scoped to the active generation.
   Retain Windows system proxy lease continuity and rollback on errors.
-- Native TUN ingress is opt-in, sharing the same routing engine, DNS relay and
+- TUN is the primary system network ingress; new configurations default to
+  automatic IPv4 route/DNS ownership with automatic egress selection before
+  each generation. HTTP/SOCKS5 listeners are explicitly optional and disabled
+  by default. Connect/disconnect owns the generation; do not silently fall
+  back to local proxy mode when system capture fails.
+  TUN shares the same routing engine, DNS relay and
   transport as SOCKS5/HTTP. Captured TCP/UDP port 53 always uses the shared
   generation DNS relay, independently of loopback DNS listener enablement;
   its selected upstream is never the arbitrary captured destination. The IP

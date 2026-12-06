@@ -7,8 +7,9 @@ use windows_sys::Win32::{
     Foundation::{ERROR_INVALID_PARAMETER, NO_ERROR},
     NetworkManagement::{
         IpHelper::{
-            ConvertInterfaceAliasToLuid, CreateIpForwardEntry2, DeleteIpForwardEntry2,
-            GetBestInterface, GetBestRoute2, InitializeIpForwardEntry, MIB_IPFORWARD_ROW2,
+            ConvertInterfaceAliasToLuid, ConvertInterfaceIndexToLuid, ConvertInterfaceLuidToNameA,
+            CreateIpForwardEntry2, DeleteIpForwardEntry2, GetBestInterface, GetBestRoute2,
+            InitializeIpForwardEntry, MIB_IPFORWARD_ROW2, if_nametoindex,
         },
         Ndis::NET_LUID_LH,
     },
@@ -39,6 +40,33 @@ fn best_interface(address: Ipv4Addr) -> io::Result<u32> {
     // SAFETY: index is a writable DWORD and the IPv4 bytes are in network order.
     status(unsafe { GetBestInterface(u32::from_ne_bytes(address.octets()), &mut index) })?;
     Ok(index)
+}
+
+pub(crate) fn discover_egress() -> io::Result<String> {
+    let index = best_interface(PROBES[0])?;
+    if index == 0 || best_interface(PROBES[1])? != index {
+        return Err(io::Error::other(
+            "No unambiguous IPv4 egress; configure an explicit interface",
+        ));
+    }
+    let mut luid = NET_LUID_LH { Value: 0 };
+    // SAFETY: both output buffers are writable and sized for the native APIs.
+    status(unsafe { ConvertInterfaceIndexToLuid(index, &mut luid) })?;
+    let mut name = [0u8; 257];
+    status(unsafe { ConvertInterfaceLuidToNameA(&luid, name.as_mut_ptr(), name.len()) })?;
+    let name = std::ffi::CStr::from_bytes_until_nul(&name)
+        .map_err(io::Error::other)?
+        .to_str()
+        .map_err(io::Error::other)?
+        .to_owned();
+    let c_name = std::ffi::CString::new(name.as_str()).map_err(io::Error::other)?;
+    // SAFETY: the name is a live NUL-terminated string. Verify the exact
+    // interface name accepted by the official outbound socket binding.
+    if unsafe { if_nametoindex(c_name.as_ptr().cast()) } != index {
+        return Err(io::Error::other("Unable to resolve physical interface name"));
+    }
+    check_egress(index)?;
+    Ok(name)
 }
 
 pub(crate) fn check_egress(physical: u32) -> io::Result<()> {

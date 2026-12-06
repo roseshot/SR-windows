@@ -53,6 +53,17 @@ fn route_device(destination: &str, bound: Option<&str>) -> io::Result<String> {
         .ok_or_else(|| io::Error::other("IPv4 route lookup did not return an interface"))
 }
 
+pub(crate) fn discover_egress() -> io::Result<String> {
+    let name = route_device(PROBES[0], None)?;
+    if name == "lo" || name.starts_with("silvroute") || route_device(PROBES[1], None)? != name {
+        return Err(io::Error::other(
+            "No unambiguous IPv4 egress; configure an explicit interface",
+        ));
+    }
+    check_egress(&name)?;
+    Ok(name)
+}
+
 fn check_egress(physical: &str) -> io::Result<()> {
     for destination in PROBES {
         if route_device(destination, Some(physical))? != physical {
@@ -155,11 +166,13 @@ mod tests {
         ip(&["addr", "add", "192.0.2.2/24", "dev", "fixture0"]).unwrap();
         ip(&["-4", "route", "add", "default", "dev", "fixture0"]).unwrap();
         check_egress("fixture0").unwrap();
+        assert_eq!(discover_egress().unwrap(), "fixture0");
 
         for _ in 0..2 {
             let device = fixture_device();
             let name = device.tun_name().unwrap();
             install_routes(&name, "fixture0").unwrap();
+            assert!(discover_egress().is_err());
             for destination in PROBES {
                 assert_eq!(route_device(destination, None).unwrap(), name);
                 assert_eq!(

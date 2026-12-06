@@ -73,9 +73,9 @@ impl Settings {
             return Err("IPv6 TUN requires an MTU of at least 1280.".into());
         }
         let outbound = self.outbound_interface.trim();
-        if outbound.is_empty()
+        if (outbound.is_empty() && !self.automatic)
             || outbound.contains('\0')
-            || outbound.eq_ignore_ascii_case(self.device_name())
+            || (!outbound.is_empty() && outbound.eq_ignore_ascii_case(self.device_name()))
         {
             return Err("Specify a physical outbound interface distinct from TUN.".into());
         }
@@ -90,6 +90,24 @@ impl Settings {
             return Err("Invalid IPv4 TUN interface configuration.".into());
         }
         Ok(())
+    }
+
+    pub(crate) fn resolve_egress(&self) -> Result<Self, String> {
+        let mut resolved = self.clone();
+        if self.enabled && self.outbound_interface.trim().is_empty() {
+            #[cfg(target_os = "linux")]
+            let name = crate::tun_system::discover_egress();
+            #[cfg(target_os = "macos")]
+            let name = crate::tun_macos::discover_egress();
+            #[cfg(windows)]
+            let name = crate::tun_windows::discover_egress();
+            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+            let name: io::Result<String> = Err(io::Error::other("Unsupported TUN platform"));
+            resolved.outbound_interface =
+                name.map_err(|error| format!("Unable to select physical IPv4 egress: {error}"))?;
+        }
+        resolved.validate(false)?;
+        Ok(resolved)
     }
 
     pub(crate) fn apply_egress(&self, config: &mut Config) {
@@ -422,7 +440,8 @@ mod plane {
                 },
                 SocketAddr::V4(_) => *remote,
             };
-            if peer.is_ipv4() != remote.is_ipv4() || data.len() > udp_payload_limit(self.mtu, peer) {
+            if peer.is_ipv4() != remote.is_ipv4() || data.len() > udp_payload_limit(self.mtu, peer)
+            {
                 return Ok(());
             }
             let pins = self
@@ -591,7 +610,10 @@ mod plane {
             pseudo.extend_from_slice(payload);
             let mut sum = 0u32;
             for pair in pseudo.chunks(2) {
-                sum += u32::from(u16::from_be_bytes([pair[0], pair.get(1).copied().unwrap_or(0)]));
+                sum += u32::from(u16::from_be_bytes([
+                    pair[0],
+                    pair.get(1).copied().unwrap_or(0),
+                ]));
             }
             while sum > 0xffff {
                 sum = (sum & 0xffff) + (sum >> 16);
@@ -637,7 +659,10 @@ mod plane {
             malformed[24..40].copy_from_slice(&mapped.octets());
             assert!(!supported_packet(&malformed, true));
             assert_eq!(udp_payload_limit(1280, "[::1]:53".parse().unwrap()), 1232);
-            assert_eq!(udp_payload_limit(1280, "127.0.0.1:53".parse().unwrap()), 1252);
+            assert_eq!(
+                udp_payload_limit(1280, "127.0.0.1:53".parse().unwrap()),
+                1252
+            );
             let mut tcp = [0; 20];
             tcp[12] = 0x50;
             let syn = packet_v6(6, &tcp, src, dst);
@@ -1055,6 +1080,23 @@ mod tests {
         assert!(settings.validate(false).is_err());
         settings.mtu = 1280;
         assert!(settings.validate(false).is_ok());
+    }
+
+    #[test]
+    fn automatic_capture_can_defer_egress_selection_until_connection() {
+        let mut settings = Settings {
+            enabled: true,
+            automatic: true,
+            ..Default::default()
+        };
+        assert!(settings.validate(false).is_ok());
+        settings.automatic = false;
+        assert!(settings.validate(false).is_err());
+        settings.outbound_interface = "physical-test".into();
+        assert_eq!(
+            settings.resolve_egress().unwrap().outbound_interface,
+            "physical-test"
+        );
     }
 
     #[test]

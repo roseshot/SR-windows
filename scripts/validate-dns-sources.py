@@ -327,6 +327,7 @@ def config(folder, ports, direct_port, remote_port, server_port, default, direct
 selected = 1
 socks_port = {socks}
 http_port = {http}
+local_proxy = true
 system_proxy = false
 start_minimized = false
 start_proxy_on_login = true
@@ -334,6 +335,9 @@ start_proxy_on_login = true
 [proxy.local_auth]
 username = "{username}"
 password = "{password}"
+
+[tun]
+enabled = false
 
 [routing]
 enabled = true
