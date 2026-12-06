@@ -230,6 +230,8 @@ enabled = true
 port = 1053
 direct = "223.5.5.5:53"
 remote = "1.1.1.1:53"
+direct_ecs = "192.0.2.0/24"
+proxy_ecs = "2001:db8::/56"
 
 [routing]
 enabled = true
@@ -268,6 +270,8 @@ method = "aes-256-gcm"
         assert!(loaded.start_proxy_on_login);
         assert!(loaded.dns.enabled);
         assert_eq!(loaded.dns.port, 1053);
+        assert_eq!(loaded.dns.direct_ecs, "192.0.2.0/24");
+        assert_eq!(loaded.dns.proxy_ecs, "2001:db8::/56");
         assert_eq!(loaded.routing.direct, list.routing.direct);
         list.remove_selected();
         save_to(&path, &list).unwrap();

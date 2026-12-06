@@ -99,6 +99,8 @@ enabled = false
 port = 1053
 direct = "223.5.5.5:53"
 remote = "1.1.1.1:53"
+direct_ecs = ""
+proxy_ecs = ""
 
 [[proxies]]
 id = 1
@@ -175,6 +177,8 @@ DNS relay provenance is bounded to 4096 IPs and at most 300 seconds of answer TT
 ## DNS relay
 
 The `[dns]` direct endpoint configures local name resolution for direct connections and server bootstrap even when the optional relay is disabled. Enable DNS relay before starting the service. The optional loopback listener uses the upstream shadowsocks-rust DNS relay and shares the configured ACL and active server balancer. Queries use exactly one resolver selected before sending the query; response-based joint lookup and cross-resolver fallback are disabled. Without an ACL, queries use the proxied resolver except for upstream server bootstrap lookups. The example endpoints are explicit, configurable IP:port values; use resolvers appropriate to your network and trust preferences.
+
+Direct DNS and Proxy DNS have independent optional EDNS Client Subnet (ECS) overrides in the GUI and TOML: `direct_ecs` and `proxy_ecs`. Leave either empty to send no ECS option and retain that resolver's default behavior; enter an IPv4 or IPv6 CIDR (for example `192.0.2.0/24` or `2001:db8::/56`) to send the specified subnet instead. Host bits are masked, scope prefix is zero, and UDP/TCP retries retain the selected source's override. Apply while stopped; the next start uses the saved settings. Direct ECS also applies to local named-target and bootstrap lookups. Proxy ECS applies to requests sent through the proxy to the configured remote DNS relay resolver, not to the Shadowsocks server's independent hostname resolution. ECS can disclose the configured network prefix to upstream DNS servers; it does not alter the source IP or routing decision. No automatic subnet detection is performed.
 
 The default listener is 127.0.0.1:1053 (TCP and UDP). Point a DNS-capable application at this listener explicitly. Windows adapter DNS settings are not changed, and ordinary application DNS requests may still use system DNS. This is not system-wide interception or DNS leak prevention. REJECT routing is not implemented.
 

@@ -59,12 +59,49 @@ def marker(source, qtype):
     return "2001:db8::10" if source == "direct" else "2001:db8::20"
 
 
+def ecs_options(packet, offset):
+    """Read ECS option bytes from the upstream query, including non-byte prefixes."""
+    _, _, _, answers, authorities, additionals = struct.unpack_from("!6H", packet)
+    if answers or authorities:
+        raise AssertionError("Unexpected query resource records")
+    values = []
+    for _ in range(additionals):
+        _, offset = name_at(packet, offset)
+        kind, _, _, length = struct.unpack_from("!HHIH", packet, offset)
+        offset += 10
+        end = offset + length
+        if end > len(packet):
+            raise AssertionError("Truncated additional record")
+        if kind == 41:
+            while offset < end:
+                code, size = struct.unpack_from("!HH", packet, offset)
+                offset += 4
+                if offset + size > end:
+                    raise AssertionError("Truncated EDNS option")
+                if code == 8:
+                    values.append(packet[offset:offset + size])
+                offset += size
+        else:
+            offset = end
+    return tuple(values)
+
+
+def expected_ecs(value):
+    if not value:
+        return ()
+    network = ipaddress.ip_network(value, strict=False)
+    prefix = network.prefixlen
+    return (struct.pack("!HBB", 1 if network.version == 4 else 2, prefix, 0)
+            + network.network_address.packed[:(prefix + 7) // 8],)
+
+
 class Resolver:
     def __init__(self, source):
         self.source = source
         self.lock = threading.Lock()
         self.counts = {}
         self.transports = {}
+        self.subnets = {}
 
     def count(self, name, qtype):
         with self.lock:
@@ -74,11 +111,17 @@ class Resolver:
         with self.lock:
             return self.transports.get((name, qtype, transport), 0)
 
+    def ecs_values(self, name, qtype):
+        with self.lock:
+            return set(self.subnets.get((name, qtype), ()))
+
     def reply(self, packet, transport):
         name, qtype, end = question(packet)
+        options = ecs_options(packet, end)
         with self.lock:
             key = (name, qtype)
             self.counts[key] = self.counts.get(key, 0) + 1
+            self.subnets.setdefault(key, set()).add(options)
             transport_key = (*key, transport)
             self.transports[transport_key] = self.transports.get(transport_key, 0) + 1
         label = name.split(".")[0]
@@ -217,7 +260,7 @@ def wait_listener(client, socks):
     raise RuntimeError("SOCKS listener not ready")
 
 
-def config(folder, ports, direct_port, remote_port, server_port, default):
+def config(folder, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs):
     socks, http, dns = ports
     (folder / "config.toml").write_text(f'''[proxy]
 selected = 1
@@ -242,6 +285,8 @@ enabled = true
 port = {dns}
 direct = "127.0.0.1:{direct_port}"
 remote = "127.0.0.1:{remote_port}"
+direct_ecs = "{direct_ecs}"
+proxy_ecs = "{proxy_ecs}"
 
 [[proxies]]
 id = 1
@@ -274,8 +319,13 @@ def run(executable, server_executable, output):
         }), encoding="utf-8")
         server = subprocess.Popen([str(server_executable), "-c", str(server_config)], cwd=folder)
         stack.callback(stop_process, server)
-        for default in ("proxy", "direct"):
-            config(folder, ports, direct_port, remote_port, server_port, default)
+        for scenario, default, direct_ecs, proxy_ecs in (
+            ("both", "proxy", "192.0.2.255/25", "2001:db8:ffff:ffff::1/57"),
+            ("none", "direct", "", ""),
+            ("direct-only", "proxy", "2001:db8:abcd::/56", ""),
+            ("proxy-only", "direct", "", "198.51.100.1/24"),
+        ):
+            config(folder, ports, direct_port, remote_port, server_port, default, direct_ecs, proxy_ecs)
             with ExitStack() as client_stack:
                 client = subprocess.Popen([str(binary), "--startup"], cwd=folder)
                 client_stack.callback(stop_process, client)
@@ -296,8 +346,10 @@ def run(executable, server_executable, output):
                     ("wrong-id", "direct", "direct", 28, "tcp", 0),
                     ("wrong-id", "proxy", "remote", 1, "tcp", 0),
                 ]
+                if scenario in ("direct-only", "proxy-only"):
+                    cases = cases[:2]
                 for index, (label, suffix, source, qtype, transport, rcode) in enumerate(cases):
-                    name = f"{label}-{default}-{index}.{suffix}.invalid"
+                    name = f"{label}-{scenario}-{index}.{suffix}.invalid"
                     ident = 100 + index
                     response = request(ports[2], name, qtype, transport, ident)
                     verify(response, name, qtype, ident, source, rcode)
@@ -311,11 +363,15 @@ def run(executable, server_executable, output):
                     if expected < 1 or forbidden:
                         raise AssertionError(f"Cross-source or absent query: {name}, {local_count}/{remote_count}")
                     selected = direct if source == "direct" else remote
+                    subnet = direct_ecs if source == "direct" else proxy_ecs
+                    if selected.ecs_values(name, qtype) != {expected_ecs(subnet)}:
+                        raise AssertionError(f"Incorrect ECS for {name}")
                     if label in ("truncated", "wrong-id"):
                         if not all(selected.transport_count(name, qtype, mode) for mode in ("udp", "tcp")):
                             raise AssertionError(f"Expected same-source UDP/TCP fallback: {name}")
                     results.append({
                         "name": name,
+                        "ecs_scenario": scenario,
                         "default": default, "case": label, "rule": suffix, "source": source,
                         "qtype": qtype, "transport": transport, "rcode": rcode,
                         "direct_queries": local_count, "remote_queries": remote_count,

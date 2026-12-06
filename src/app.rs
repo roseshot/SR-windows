@@ -64,6 +64,12 @@ pub enum Message {
     #[cfg(windows)]
     DnsEnabled(bool),
     #[cfg(windows)]
+    DirectEcs(String),
+    #[cfg(windows)]
+    ProxyEcs(String),
+    #[cfg(windows)]
+    ApplyEcs,
+    #[cfg(windows)]
     ResetLearning,
     Start,
     Stop,
@@ -109,6 +115,10 @@ pub struct App {
     direct_rules: String,
     #[cfg(windows)]
     proxy_rules: String,
+    #[cfg(windows)]
+    direct_ecs: String,
+    #[cfg(windows)]
+    proxy_ecs: String,
     worker: Option<Worker>,
     traffic: crate::traffic::Traffic,
     #[cfg(windows)]
@@ -162,6 +172,8 @@ impl App {
         {
             self.direct_rules = self.proxies.routing.direct.join(", ");
             self.proxy_rules = self.proxies.routing.proxy.join(", ");
+            self.direct_ecs = self.proxies.dns.direct_ecs.clone();
+            self.proxy_ecs = self.proxies.dns.proxy_ecs.clone();
         }
         if let Some(proxy) = self.proxies.active() {
             self.name = proxy.name.clone();
@@ -209,11 +221,16 @@ impl App {
                         crate::config::parse_port(&self.proxies.socks_port, "SOCKS5")?,
                         crate::config::parse_port(&self.proxies.http_port, "HTTP")?,
                     )?;
-                    Worker::start(config, self.proxies.routing.clone(), port)
+                    Worker::start(
+                        config,
+                        self.proxies.dns.ecs()?,
+                        self.proxies.routing.clone(),
+                        port,
+                    )
                 }
                 #[cfg(not(windows))]
                 {
-                    Worker::start(config)
+                    Worker::start(config, Default::default())
                 }
             });
         match result {
@@ -496,6 +513,25 @@ impl App {
                     Ok(()) => {
                         self.proxies = staged;
                         self.changed("DNS relay setting updated.");
+                    }
+                    Err(error) => self.notice = error,
+                }
+            }
+            #[cfg(windows)]
+            Message::DirectEcs(value) if self.worker.is_none() => self.direct_ecs = value,
+            #[cfg(windows)]
+            Message::ProxyEcs(value) if self.worker.is_none() => self.proxy_ecs = value,
+            #[cfg(windows)]
+            Message::ApplyEcs if self.worker.is_none() => {
+                let mut settings = self.proxies.dns.clone();
+                settings.direct_ecs = self.direct_ecs.trim().to_owned();
+                settings.proxy_ecs = self.proxy_ecs.trim().to_owned();
+                match settings.ecs() {
+                    Ok(_) => {
+                        self.direct_ecs = settings.direct_ecs.clone();
+                        self.proxy_ecs = settings.proxy_ecs.clone();
+                        self.proxies.dns = settings;
+                        self.changed("DNS client subnets updated.");
                     }
                     Err(error) => self.notice = error,
                 }
@@ -916,6 +952,15 @@ impl App {
             })
             .on_press_maybe(editable.then_some(Message::DnsEnabled(!self.proxies.dns.enabled))),
             text(format!("Loopback port: {}", self.proxies.dns.port)),
+            text("Direct DNS EDNS Client Subnet"),
+            text_input("Default (no ECS override)", &self.direct_ecs)
+                .on_input_maybe(editable.then_some(Message::DirectEcs)),
+            text("Proxy DNS EDNS Client Subnet"),
+            text_input("Default (no ECS override)", &self.proxy_ecs)
+                .on_input_maybe(editable.then_some(Message::ProxyEcs)),
+            button("Apply client subnets").on_press_maybe(editable.then_some(Message::ApplyEcs)),
+            text("IPv4 or IPv6 CIDR. Each resolver receives only its configured subnet. Blank sends no ECS.")
+                .size(13),
             text("Configure upstream DNS endpoints in config.toml. Windows DNS is not modified.")
                 .size(13),
         ]

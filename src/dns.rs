@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use shadowsocks::config::Mode;
 use shadowsocks_service::{
     config::{Config, DnsConfig, LocalConfig, LocalInstanceConfig, ProtocolType},
-    local::dns::NameServerAddr,
+    local::{adaptive::DnsEcs, dns::NameServerAddr},
 };
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -16,6 +16,10 @@ pub struct Settings {
     pub port: u16,
     pub direct: SocketAddr,
     pub remote: SocketAddr,
+    #[serde(default)]
+    pub direct_ecs: String,
+    #[serde(default)]
+    pub proxy_ecs: String,
 }
 
 impl Default for Settings {
@@ -25,11 +29,17 @@ impl Default for Settings {
             port: 1053,
             direct: SocketAddr::from(([223, 5, 5, 5], 53)),
             remote: SocketAddr::from(([1, 1, 1, 1], 53)),
+            direct_ecs: String::new(),
+            proxy_ecs: String::new(),
         }
     }
 }
 
 impl Settings {
+    pub fn ecs(&self) -> Result<DnsEcs, String> {
+        DnsEcs::parse(&self.direct_ecs, &self.proxy_ecs).map_err(str::to_owned)
+    }
+
     pub fn validate(&self, socks: u16, http: u16) -> Result<(), String> {
         if self.enabled && (self.port == 0 || self.port == socks || self.port == http) {
             return Err("DNS listener must use a distinct, nonzero port.".into());
@@ -46,6 +56,7 @@ impl Settings {
         {
             return Err("Direct DNS endpoint would loop back to a local listener.".into());
         }
+        self.ecs()?;
         Ok(())
     }
 
@@ -91,6 +102,21 @@ mod tests {
         assert!(settings.validate(1080, 1081).is_err());
         settings.direct = "[::1]:53".parse().unwrap();
         assert!(settings.validate(1080, 1081).is_ok());
+    }
+
+    #[test]
+    fn validates_each_ecs_even_with_relay_disabled() {
+        let mut settings = Settings {
+            direct_ecs: "192.0.2.0/24".into(),
+            proxy_ecs: "2001:db8::/56".into(),
+            ..Settings::default()
+        };
+        assert!(settings.validate(1080, 1081).is_ok());
+        settings.proxy_ecs = "2001:db8::/129".into();
+        assert!(settings.validate(1080, 1081).is_err());
+        settings.proxy_ecs.clear();
+        settings.direct_ecs = "192.0.2.1".into();
+        assert!(settings.validate(1080, 1081).is_err());
     }
 
     #[test]
