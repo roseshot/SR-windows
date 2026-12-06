@@ -1,0 +1,55 @@
+name: Security Maintenance
+
+# Read-only diagnostics, on demand or when this workflow itself is updated.
+# No performance tests, automatic dependency commits, or alert suppression.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/security-maintenance.yml'
+
+permissions: {}
+
+jobs:
+  alerts:
+    name: Report open code scanning alerts
+    runs-on: ubuntu-24.04
+    permissions:
+      security-events: read
+      contents: read
+    steps:
+      - name: Read existing Code Scanning findings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPOSITORY/code-scanning/alerts?state=open&per_page=100" \
+            --jq '.[] | {number, rule: .rule.id, severity: .rule.security_severity_level, tool: .tool.name, path: .most_recent_instance.location.path, line: .most_recent_instance.location.start_line}'
+
+  lockfile:
+    name: Diagnose the committed dependency resolution
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Resolve with the pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain=$(cat upstream/rust-toolchain.txt)
+          rustup toolchain install "$toolchain" --profile minimal
+          if cargo +"$toolchain" metadata --locked --format-version 1 > /dev/null; then
+            echo "Committed Cargo.lock resolves without changes."
+          else
+            echo "Committed Cargo.lock needs correction. Showing Cargo's actual resolution diff."
+            cargo +"$toolchain" metadata --format-version 1 > /dev/null
+            git diff -- Cargo.lock
+            git restore -- Cargo.lock
+            exit 1
+          fi
