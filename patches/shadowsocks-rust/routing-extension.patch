@@ -2,7 +2,7 @@ diff --git a/crates/shadowsocks-service/src/local/adaptive.rs b/crates/shadowsoc
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/adaptive.rs
-@@ -0,0 +1,390 @@
+@@ -0,0 +1,408 @@
 +//! Optional, instance-scoped routing extension for v1 local services.
 +//!
 +//! Implementations must be nonblocking. Only bounded TLS handshake metadata is exposed.
@@ -185,15 +185,15 @@ new file mode 100644
 +
 +// Only bounded handshake bytes are collected, never application records.
 +// The stream is forwarded unchanged; a parser failure has no transport effect.
-+const MAX_HELLO: usize = 4096;
-+const MAX_RECORDS: usize = 32;
++// TLS ClientHello field widths bound the handshake: header, version/random,
++// session ID, cipher suites, compression methods and extensions.
++const MAX_HELLO: usize = 4 + 34 + 1 + 32 + 2 + 65_534 + 1 + 255 + 2 + 65_535;
 +
 +#[derive(Default)]
 +struct ClientHelloSniffer {
 +    header: [u8; 5],
 +    header_len: usize,
 +    remaining: usize,
-+    records: usize,
 +    hello: Vec<u8>,
 +    target: Option<usize>,
 +    done: bool,
@@ -218,10 +218,9 @@ new file mode 100644
 +                    return;
 +                }
 +                if self.header_len < 5 { return; }
-+                self.records += 1;
 +                self.remaining = usize::from(u16::from_be_bytes([self.header[3], self.header[4]]));
 +                self.header_len = 0;
-+                if self.records > MAX_RECORDS || self.header[1] != 3
++                if self.header[1] != 3
 +                    || self.header[2] > 4 || self.remaining == 0 || self.remaining > 16384
 +                {
 +                    self.finish();
@@ -299,19 +298,25 @@ new file mode 100644
 +mod sniffing_tests {
 +    use super::*;
 +
-+    fn hello(ech: bool) -> Vec<u8> {
++    fn hello(ech: bool, padding: usize) -> Vec<u8> {
 +        let hostname = b"Example.COM";
 +        let mut extensions = vec![0, 0, 0, (hostname.len() + 5) as u8, 0, (hostname.len() + 3) as u8, 0, 0, hostname.len() as u8];
 +        extensions.extend_from_slice(hostname);
 +        if ech {
 +            extensions.extend_from_slice(&[0xfe, 0x0d, 0, 0]);
 +        }
++        if padding != 0 {
++            extensions.extend_from_slice(&[0, 21]);
++            extensions.extend_from_slice(&(padding as u16).to_be_bytes());
++            extensions.resize(extensions.len() + padding, 0);
++        }
 +        let mut body = vec![3, 3];
 +        body.extend_from_slice(&[0; 32]);
 +        body.extend_from_slice(&[0, 0, 2, 0x13, 1, 1, 0]);
 +        body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
 +        body.extend_from_slice(&extensions);
-+        let mut handshake = vec![1, 0, 0, body.len() as u8];
++        let size = (body.len() as u32).to_be_bytes();
++        let mut handshake = vec![1, size[1], size[2], size[3]];
 +        handshake.extend_from_slice(&body);
 +        handshake
 +    }
@@ -369,7 +374,7 @@ new file mode 100644
 +
 +    #[test]
 +    fn reconstructs_records_and_tcp_fragments_and_releases_buffer() {
-+        let handshake = hello(false);
++        let handshake = hello(false, 0);
 +        let mut bytes = record(&handshake[..2]);
 +        bytes.extend(record(&handshake[2..17]));
 +        bytes.extend(record(&handshake[17..]));
@@ -384,8 +389,21 @@ new file mode 100644
 +    }
 +
 +    #[test]
++    fn large_hello_across_many_records_is_observed() {
++        let handshake = hello(false, 5000);
++        assert!(handshake.len() > 4096);
++        let mut sniffer = ClientHelloSniffer::default();
++        for chunk in handshake.chunks(64) {
++            sniffer.feed(&record(chunk));
++        }
++        assert_eq!(sniffer.sni.as_deref(), Some("example.com"));
++        assert!(sniffer.done);
++        assert_eq!(sniffer.hello.capacity(), 0);
++    }
++
++    #[test]
 +    fn ech_oversized_and_non_tls_never_produce_sni() {
-+        for bytes in [record(&hello(true)), record(&[1, 0xff, 0xff, 0xff]), b"GET / HTTP/1.1".to_vec()] {
++        for bytes in [record(&hello(true, 0)), record(&[1, 0xff, 0xff, 0xff]), b"GET / HTTP/1.1".to_vec()] {
 +            let mut sniffer = ClientHelloSniffer::default();
 +            sniffer.feed(&bytes);
 +            assert!(sniffer.done);
@@ -397,7 +415,7 @@ diff --git a/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs b/c
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
-@@ -0,0 +1,601 @@
+@@ -0,0 +1,635 @@
 +//! Resolve authorized direct domain destinations using only the selected local resolver.
 +//!
 +//! Responses are untrusted candidates, not authenticated DNS data. Never query the
@@ -415,7 +433,7 @@ new file mode 100644
 +    rr::{DNSClass, Name, RData, RecordType},
 +};
 +use shadowsocks::{net::ConnectOpts, relay::Address};
-+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
++use tokio::sync::Mutex as AsyncMutex;
 +
 +use crate::local::{
 +    adaptive::DnsFailure,
@@ -427,9 +445,8 @@ new file mode 100644
 +
 +const UDP_TIMEOUT: Duration = Duration::from_millis(350);
 +
++// Retained cache entries, not a limit on concurrent resolution.
 +const CAPACITY: usize = 1024;
-+const MAX_TTL: u64 = 60;
-+const MAX_CANDIDATES: usize = 8;
 +const LOOKUP_TIMEOUT: Duration = Duration::from_millis(1200);
 +const RETRY_SUPPRESSION: Duration = Duration::from_secs(3);
 +
@@ -467,14 +484,12 @@ new file mode 100644
 +
 +pub(crate) struct CandidateCache {
 +    entries: Mutex<HashMap<CacheKey, Slot>>,
-+    queries: Semaphore,
 +}
 +
 +impl Default for CandidateCache {
 +    fn default() -> Self {
 +        Self {
 +            entries: Mutex::new(HashMap::new()),
-+            queries: Semaphore::new(8),
 +        }
 +    }
 +}
@@ -495,8 +510,7 @@ new file mode 100644
 +            });
 +        }
 +        if entries.len() >= CAPACITY {
-+            // Prefer the entry closest to expiry; only active queries/waiters
-+            // make a full cache busy, not previously resolved destinations.
++            // Prefer the entry closest to expiry. Never evict active queries.
 +            let victim = entries.iter().filter_map(|(key, slot)| {
 +                if Arc::strong_count(slot) != 1 { return None; }
 +                let entry = slot.try_lock().ok()?;
@@ -505,7 +519,9 @@ new file mode 100644
 +            if let Some(victim) = victim {
 +                entries.remove(&victim);
 +            } else {
-+                return Err(DnsFailure::Busy);
++                // All retained slots are active. Resolve without retaining a
++                // new cache entry instead of refusing a valid destination.
++                return Ok(Arc::new(AsyncMutex::new(None)));
 +            }
 +        }
 +        let slot = Arc::new(AsyncMutex::new(None));
@@ -541,7 +557,7 @@ new file mode 100644
 +        name.set_fqdn(true);
 +        let key = (name.to_ascii().to_ascii_lowercase(), local, allow_local);
 +        let slot = self.slot(key)?;
-+        // Per-key singleflight; cancellation releases the slot lock and semaphore.
++        // Per-key singleflight; cancellation releases the slot lock.
 +        let mut entry = tokio::time::timeout(LOOKUP_TIMEOUT + Duration::from_millis(200), slot.lock())
 +            .await.map_err(|_| DnsFailure::Busy)?;
 +        let now = Instant::now();
@@ -554,7 +570,6 @@ new file mode 100644
 +            cached.answer.clone()
 +        } else {
 +            context.observe_candidate_cache(crate::local::adaptive::CandidateCacheEvent::Miss);
-+            let _permit = self.queries.try_acquire().map_err(|_| DnsFailure::Busy)?;
 +            let (a, aaaa) = tokio::join!(
 +                tokio::time::timeout(LOOKUP_TIMEOUT, lookup_direct(context, opts, local, &name, RecordType::A)),
 +                tokio::time::timeout(LOOKUP_TIMEOUT, lookup_direct(context, opts, local, &name, RecordType::AAAA)),
@@ -568,12 +583,10 @@ new file mode 100644
 +            let proxy_alias = a.iter().chain(aaaa.iter()).any(|chain| chain.proxy_alias(context));
 +            let mut seen = HashSet::new();
 +            // An alias-only answer in the other family can force proxy too.
-+            let mut ttl = a.iter().chain(aaaa.iter()).fold(MAX_TTL, |ttl, chain| ttl.min(u64::from(chain.alias_ttl)));
++            let mut ttl = a.iter().chain(aaaa.iter()).fold(u64::from(u32::MAX), |ttl, chain| ttl.min(u64::from(chain.alias_ttl)));
 +            let mut addresses = Vec::new();
-+            // Reject invalid and duplicate addresses before consuming either
-+            // family's quota. An invalid prefix of answers must not hide good candidates.
++            // Keep every eligible distinct address in the DNS response.
 +            for family in [a, aaaa].into_iter().filter_map(Result::ok) {
-+                let mut count = 0;
 +                for (ip, record_ttl) in family.addresses {
 +                    let eligible = if allow_local && !proxy_alias { ordinary_candidate(ip) } else { public_candidate(ip) };
 +                    if !eligible || !seen.insert(ip) {
@@ -581,8 +594,6 @@ new file mode 100644
 +                    }
 +                    ttl = ttl.min(u64::from(record_ttl));
 +                    addresses.push(ip);
-+                    count += 1;
-+                    if count == MAX_CANDIDATES / 2 { break; }
 +                }
 +            }
 +            let answer = if addresses.is_empty() {
@@ -819,11 +830,15 @@ new file mode 100644
 +            live.push(slot);
 +        }
 +        let key = ("new.invalid.".to_owned(), resolver, false);
-+        assert!(matches!(cache.slot(key.clone()), Err(DnsFailure::Busy)));
++        let uncached = cache.slot(key.clone()).unwrap();
++        assert!(uncached.lock().await.is_none());
++        assert!(!cache.entries.lock().unwrap().contains_key(&key));
++        assert_eq!(cache.entries.lock().unwrap().len(), CAPACITY);
 +        let released = live.pop().unwrap();
 +        drop(released);
-+        let new = cache.slot(key).unwrap();
++        let new = cache.slot(key.clone()).unwrap();
 +        assert!(new.lock().await.is_none());
++        assert!(Arc::ptr_eq(&new, &cache.slot(key).unwrap()));
 +        assert_eq!(cache.entries.lock().unwrap().len(), CAPACITY);
 +        for (index, slot) in live.iter().enumerate() {
 +            let current = cache.slot((format!("n{index}.invalid."), resolver, false)).unwrap();
@@ -985,6 +1000,43 @@ new file mode 100644
 +                tcp_task.abort();
 +            }
 +        }
++    }
++
++    #[tokio::test]
++    async fn candidate_selection_keeps_all_answers_and_respects_dns_ttl() {
++        use tokio::net::UdpSocket;
++        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let endpoint = socket.local_addr().unwrap();
++        let responder = tokio::spawn(async move {
++            let mut buffer = [0u8; 512];
++            for _ in 0..2 {
++                let (size, peer) = socket.recv_from(&mut buffer).await.unwrap();
++                let request = Message::from_vec(&buffer[..size]).unwrap();
++                let a = request.queries[0].query_type() == RecordType::A;
++                let mut reply = buffer[..size].to_vec();
++                reply[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
++                reply[6..8].copy_from_slice(&(if a { 6u16 } else { 0 }).to_be_bytes());
++                if a {
++                    for last in 1..=6u8 {
++                        reply.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 2, 88, 0, 4, 1, 2, 3, last]);
++                    }
++                }
++                socket.send_to(&reply, peer).await.unwrap();
++            }
++        });
++        let cache = CandidateCache::default();
++        let context = ServiceContext::new();
++        let opts = ConnectOpts::default();
++        let target = Address::DomainNameAddress("many.invalid".into(), 443);
++        let result = cache.select_at(&context, &target, &opts, endpoint, false).await.unwrap();
++        assert_eq!(result.addresses.len(), 6);
++        assert_eq!(result.addresses[5], "1.2.3.6:443".parse::<SocketAddr>().unwrap());
++        let slot = cache.slot(("many.invalid.".into(), endpoint, false)).unwrap();
++        let guard = slot.lock().await;
++        let remaining = guard.as_ref().unwrap().expires.saturating_duration_since(Instant::now());
++        assert!(remaining > Duration::from_secs(590) && remaining <= Duration::from_secs(600));
++        drop(guard);
++        responder.await.unwrap();
 +    }
 +
 +    #[test]
@@ -1165,7 +1217,7 @@ diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crate
      server_session: Option<ServerSessionContext>,
      server_session_expire_duration: Duration,
 +    #[cfg(feature = "local-routing-extension")]
-+    route_pins: Option<std::collections::HashMap<Address, (bool, Option<Address>)>>,
++    route_pins: Option<LruCache<Address, (bool, Option<Address>)>>,
  }
  
  impl<W> Drop for UdpAssociationContext<W>
@@ -1174,7 +1226,7 @@ diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crate
          let (sender, receiver) = mpsc::channel(UDP_ASSOCIATION_SEND_CHANNEL_SIZE);
  
 +        #[cfg(feature = "local-routing-extension")]
-+        let route_pins = context.single_source_dns().then(std::collections::HashMap::new);
++        let route_pins = context.single_source_dns().then(|| LruCache::with_expiry_duration(server_session_expire_duration));
          let mut assoc = Self {
              context,
              peer_addr,
@@ -1187,7 +1239,7 @@ diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crate
          };
          let handle = tokio::spawn(async move { assoc.dispatch_packet(receiver).await });
  
-@@ -514,6 +520,41 @@ where
+@@ -514,6 +520,37 @@ where
  
      async fn dispatch_received_packet(&mut self, target_addr: &Address, data: &[u8]) {
          // Check if target should be bypassed. If so, send packets directly.
@@ -1196,11 +1248,7 @@ diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crate
 +            if let Some(route) = pins.get(target_addr) {
 +                route.clone()
 +            } else {
-+                // Never evict a live pin and silently change an existing flow's egress.
-+                if pins.len() >= 256 {
-+                    debug!("udp association route pin capacity reached");
-+                    return;
-+                }
++                // Expire only idle destinations using the association timeout.
 +                let route = if !self.balancer.is_empty() {
 +                    match self.context.explicit_direct_destination(target_addr, self.context.connect_opts_ref()).await {
 +                        Some(Ok((direct, targets))) => {
