@@ -126,11 +126,11 @@ exploration disabled. TCP/UDP payload and server-stop negative controls are
 unchanged. Targets remain numeric loopback; this measures the loaded feature
 combination, not named GeoIP traffic, actual learning or DNS resolver traffic.
 
-The candidate parser accepts only a bounded, non-cyclic single CNAME path and
-terminal reachable A/AAAA records, caps TTL by the traversed aliases, rejects
-conflicting aliases and alias/address coexistence, and filters invalid or
-duplicate addresses before family quotas. It never follows an alias with a new
-query. Validated aliases are checked against explicit domain ACL rules; any
+The candidate parser indexes DNS answer owners and accepts a non-cyclic single
+CNAME path and terminal reachable A/AAAA records, without a fixed hop limit.
+It caps TTL by traversed aliases and duplicate records, rejects conflicting
+aliases and alias/address coexistence, and retains every eligible distinct
+address. It never follows an alias with a new query. Validated aliases are checked against explicit domain ACL rules; any
 Proxy hit forces numeric proxy egress for the authorized direct candidate
 path, including a CN result. A Direct alias cannot override GeoIP or promote
 an initially proxied target. Relay provenance can tighten but never authorize

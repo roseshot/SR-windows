@@ -41,6 +41,9 @@ intermediate commits, pull requests or development branches.
   Initially proxied domains remain names for the remote server to resolve.
   Authorized Direct candidate lookups may produce a numeric proxy target
   through explicit Proxy CNAME aliases or the optional GeoIP CN gate.
+- Validate complete DNS transactions consistently. Traverse the finite CNAME
+  answer graph without a fixed hop limit; reject cycles and conflicts, and
+  merge duplicate addresses using the shortest TTL.
 - Candidate DNS singleflight tracks every live key regardless of cache retention
   pressure. Waiters share the actual resolution outcome, with no separate
   lock-wait admission deadline. Only inactive cached results may be evicted.

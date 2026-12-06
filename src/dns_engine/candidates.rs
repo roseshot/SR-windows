@@ -185,11 +185,13 @@ impl CandidateCache {
                         } else {
                             public_candidate(ip)
                         };
-                        if !eligible || !seen.insert(ip) {
+                        if !eligible {
                             continue;
                         }
                         ttl = ttl.min(u64::from(record_ttl));
-                        addresses.push(ip);
+                        if seen.insert(ip) {
+                            addresses.push(ip);
+                        }
                     }
                 }
                 let answer = if addresses.is_empty() {
@@ -313,18 +315,23 @@ pub(crate) fn dns_query(query: &Query, ecs: Option<ClientSubnet>) -> Message {
     request
 }
 
+/// All consumers use the same complete transaction checks before accepting
+/// a response, whether it came from UDP or TCP.
+fn matches_response(response: &Message, query: &Query, id: u16) -> bool {
+    response.metadata.id == id
+        && response.metadata.message_type == MessageType::Response
+        && response.metadata.op_code == OpCode::Query
+        && !response.metadata.truncation
+        && response.queries.as_slice() == std::slice::from_ref(query)
+}
+
 /// Validate the reply to the actual outbound transaction before rewriting its ID.
 pub(crate) fn correlated_response(
     response: Message,
     query: &Query,
     id: u16,
 ) -> Result<Message, DnsFailure> {
-    if response.metadata.id != id
-        || response.metadata.message_type != MessageType::Response
-        || response.metadata.op_code != OpCode::Query
-        || response.metadata.truncation
-        || response.queries.as_slice() != std::slice::from_ref(query)
-    {
+    if !matches_response(&response, query, id) {
         return Err(DnsFailure::InvalidResponse);
     }
     Ok(response)
@@ -338,9 +345,7 @@ pub(crate) fn validated_answer(
 ) -> Result<AnswerChain, DnsFailure> {
     if query.query_class() != DNSClass::IN
         || !matches!(query.query_type(), RecordType::A | RecordType::AAAA)
-        || message.metadata.id != id
-        || message.metadata.message_type != MessageType::Response
-        || message.queries.as_slice() != std::slice::from_ref(query)
+        || !matches_response(message, query, id)
     {
         return Err(DnsFailure::InvalidResponse);
     }
@@ -380,31 +385,32 @@ pub(crate) fn empty_answer_failure(
 pub(crate) fn answer_chain(message: &Message, query: &Query, id: u16) -> Option<AnswerChain> {
     if query.query_class() != DNSClass::IN
         || !matches!(query.query_type(), RecordType::A | RecordType::AAAA)
-        || message.metadata.id != id
-        || message.metadata.message_type != MessageType::Response
+        || !matches_response(message, query, id)
         || message.metadata.response_code != ResponseCode::NoError
-        || message.queries.as_slice() != std::slice::from_ref(query)
     {
         return None;
     }
-    // A DNS CNAME chain is a single path. Reject cycles, conflicting aliases
-    // and address data at an alias owner. Ignore unrelated answers/additionals.
-    // Never resolve another name, even if a terminal address is missing.
+    // Index owners once. Follow only records reachable from the question,
+    // rejecting actual cycles and conflicts rather than imposing a hop limit.
+    // The input is a finite DNS message; no additional queries are issued.
+    let mut by_owner = HashMap::<&Name, Vec<_>>::new();
+    for record in &message.answers {
+        if record.dns_class == DNSClass::IN {
+            by_owner.entry(&record.name).or_default().push(record);
+        }
+    }
     let mut owner = query.name().clone();
     let mut visited = HashSet::new();
     let mut ttl = u32::MAX;
     let mut aliases = Vec::new();
-    for depth in 0..=16 {
+    loop {
         if !visited.insert(owner.clone()) {
             return None;
         }
         let mut next: Option<Name> = None;
         let mut addresses = Vec::new();
         let mut has_address = false;
-        for record in &message.answers {
-            if record.name != owner || record.dns_class != DNSClass::IN {
-                continue;
-            }
+        for record in by_owner.get(&owner).into_iter().flatten() {
             match &record.data {
                 RData::CNAME(alias) => {
                     if next.as_ref().is_some_and(|name| name != &alias.0) {
@@ -429,24 +435,32 @@ pub(crate) fn answer_chain(message: &Message, query: &Query, id: u16) -> Option<
             }
         }
         if let Some(alias) = next {
-            if has_address || depth == 16 {
+            if has_address {
                 return None;
             }
             aliases.push(alias.clone());
             owner = alias;
         } else {
-            // Each returned TTL must also respect every traversed CNAME.
-            for (_, record_ttl) in &mut addresses {
-                *record_ttl = (*record_ttl).min(ttl);
+            // Keep wire order while merging duplicate addresses by the
+            // shortest record or alias TTL, including a zero TTL.
+            let mut positions = HashMap::<IpAddr, usize>::new();
+            let mut unique: Vec<(IpAddr, u32)> = Vec::new();
+            for (ip, record_ttl) in addresses {
+                let expires = record_ttl.min(ttl);
+                if let Some(&index) = positions.get(&ip) {
+                    unique[index].1 = unique[index].1.min(expires);
+                } else {
+                    positions.insert(ip, unique.len());
+                    unique.push((ip, expires));
+                }
             }
             return Some(AnswerChain {
-                addresses,
+                addresses: unique,
                 aliases,
                 alias_ttl: ttl,
             });
         }
     }
-    None
 }
 
 // Explicit Direct rules already authorize local unicast destinations.
@@ -689,6 +703,63 @@ mod candidate_tests {
                 .unwrap()
                 .addresses
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn long_cname_chain_is_valid_until_an_actual_cycle() {
+        let mut names = vec!["target.invalid".to_owned()];
+        names.extend((0..40).map(|n| format!("alias{n}.invalid")));
+        let mut records: Vec<_> = names
+            .windows(2)
+            .map(|pair| (pair[0].as_str(), 5, 30, wire_name(&pair[1])))
+            .collect();
+        let terminal = names.last().unwrap().as_str();
+        // Reverse record order to ensure traversal follows ownership rather
+        // than packet order.
+        records.reverse();
+        records.push((terminal, 1, 60, vec![1, 2, 3, 4]));
+        let message = response(&records);
+        let chain = answer_chain(&message, &message.queries[0], 42).unwrap();
+        assert_eq!(chain.aliases.len(), 40);
+        assert_eq!(chain.addresses, vec![("1.2.3.4".parse().unwrap(), 30)]);
+
+        records.pop();
+        records.push((terminal, 5, 30, wire_name("target.invalid")));
+        let message = response(&records);
+        assert!(answer_chain(&message, &message.queries[0], 42).is_none());
+    }
+
+    #[test]
+    fn duplicate_addresses_keep_wire_order_and_minimum_ttl() {
+        let message = response(&[
+            ("target.invalid", 5, 40, wire_name("alias.invalid")),
+            ("alias.invalid", 1, 120, vec![1, 2, 3, 4]),
+            ("alias.invalid", 1, 30, vec![1, 2, 3, 5]),
+            ("alias.invalid", 1, 0, vec![1, 2, 3, 4]),
+        ]);
+        let chain = answer_chain(&message, &message.queries[0], 42).unwrap();
+        assert_eq!(chain.addresses.len(), 2);
+        assert_eq!(chain.addresses[0], ("1.2.3.4".parse().unwrap(), 0));
+        assert_eq!(chain.addresses[1], ("1.2.3.5".parse().unwrap(), 30));
+    }
+
+    #[test]
+    fn truncated_and_wrong_opcode_answers_are_never_candidates_or_provenance() {
+        let mut message = response(&[("target.invalid", 1, 60, vec![1, 2, 3, 4])]);
+        let query = message.queries[0].clone();
+        message.metadata.truncation = true;
+        assert!(answer_chain(&message, &query, 42).is_none());
+        assert_eq!(
+            validated_answer(&message, &query, 42).err(),
+            Some(DnsFailure::InvalidResponse)
+        );
+        message.metadata.truncation = false;
+        message.metadata.op_code = OpCode::Status;
+        assert!(answer_chain(&message, &query, 42).is_none());
+        assert_eq!(
+            correlated_response(message, &query, 42).err(),
+            Some(DnsFailure::InvalidResponse)
         );
     }
 
