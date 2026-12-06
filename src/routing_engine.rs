@@ -266,7 +266,14 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::route_policy::Route;
-    use std::io::Write;
+    use std::{
+        io::Write,
+        net::IpAddr,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use hickory_resolver::proto::rr::RecordType;
+    use tokio::net::UdpSocket;
 
     fn acl(rules: &str) -> Arc<AccessControl> {
         let mut file = tempfile::NamedTempFile::new().unwrap();
@@ -309,5 +316,256 @@ mod tests {
         let decision = engine.decide(&target, false).await;
         assert_eq!(decision.route, Route::Proxy);
         assert_eq!(decision.reason, DecisionReason::DnsHistory);
+    }
+
+    #[derive(Default)]
+    struct Counts {
+        routes: AtomicUsize,
+        cname: AtomicUsize,
+        geoip: AtomicUsize,
+        hits: AtomicUsize,
+        negative_hits: AtomicUsize,
+        misses: AtomicUsize,
+        rejected: AtomicUsize,
+    }
+
+    struct GeoPolicy {
+        endpoint: SocketAddr,
+        allow_local: bool,
+        counts: Arc<Counts>,
+    }
+
+    impl AdaptiveRouter for GeoPolicy {
+        fn adaptive_enabled(&self) -> bool {
+            false
+        }
+
+        fn bypass(&self, _: &Address) -> Option<bool> {
+            panic!("GeoIP must not act as a TCP learner")
+        }
+
+        fn explicit_direct_dns_endpoint(&self) -> Option<SocketAddr> {
+            Some(self.endpoint)
+        }
+
+        fn explicit_direct_allows_local(&self) -> bool {
+            self.allow_local
+        }
+
+        fn explicit_direct_ip_bypassed(&self, ip: IpAddr) -> bool {
+            self.allow_local
+                || ip == "1.2.3.4".parse::<IpAddr>().unwrap()
+                || ip == "2400:3200::1".parse::<IpAddr>().unwrap()
+        }
+
+        fn observe_route(&self, decision: RouteDecision) {
+            self.counts.routes.fetch_add(1, Ordering::Relaxed);
+            match decision.reason {
+                DecisionReason::Cname => {
+                    self.counts.cname.fetch_add(1, Ordering::Relaxed);
+                }
+                DecisionReason::GeoIp => {
+                    self.counts.geoip.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+        }
+
+        fn observe_candidate_cache(&self, event: CandidateCacheEvent) {
+            let count = match event {
+                CandidateCacheEvent::PositiveHit => &self.counts.hits,
+                CandidateCacheEvent::NegativeHit => &self.counts.negative_hits,
+                CandidateCacheEvent::Miss => &self.counts.misses,
+            };
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn observe_candidate_rejection(&self) {
+            self.counts.rejected.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    // A local UDP-only DNS fixture. Proxy aliases may appear in the empty
+    // AAAA family while the A family supplies the numerical destination.
+    fn route_fixture_answer(bytes: &[u8]) -> Vec<u8> {
+        let request = Message::from_vec(bytes).unwrap();
+        let query = &request.queries[0];
+        let name = query.name().to_ascii();
+        let a = query.query_type() == RecordType::A;
+        let proxy_alias = name.starts_with("alias-proxy.") || name.starts_with("alias-private.");
+        let direct_alias = name.starts_with("alias-direct.") && a;
+        let alias: Option<&[u8]> = if proxy_alias && !a {
+            Some(b"\x05proxy\x06direct\x07invalid\0")
+        } else if direct_alias {
+            Some(b"\x06direct\x07invalid\0")
+        } else {
+            None
+        };
+        let ips: &[&str] = if a {
+            if name.starts_with("mixed.") {
+                &["8.8.8.8", "1.2.3.4"]
+            } else if name.starts_with("foreign.") {
+                &["8.8.8.8"]
+            } else if name.starts_with("private.") || name.starts_with("alias-private.") {
+                &["127.0.0.1"]
+            } else if proxy_alias || direct_alias {
+                &["1.2.3.4"]
+            } else {
+                &[]
+            }
+        } else if name.starts_with("v6.") {
+            &["2400:3200::1"]
+        } else {
+            &[]
+        };
+        let mut end = 12;
+        while bytes[end] != 0 {
+            end += 1 + usize::from(bytes[end]);
+        }
+        end += 5;
+        let mut response = bytes[..2].to_vec();
+        response.extend_from_slice(&[0x81, 0x80, 0, 1]);
+        let count = (ips.len() + usize::from(alias.is_some())) as u16;
+        response.extend_from_slice(&count.to_be_bytes());
+        response.extend_from_slice(&[0; 4]);
+        response.extend_from_slice(&bytes[12..end]);
+        if let Some(alias) = alias {
+            response.extend_from_slice(&[0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 30]);
+            response.extend_from_slice(&(alias.len() as u16).to_be_bytes());
+            response.extend_from_slice(alias);
+        }
+        for ip in ips {
+            response.extend_from_slice(alias.unwrap_or(&[0xc0, 0x0c]));
+            response.extend_from_slice(&(if a { 1u16 } else { 28 }).to_be_bytes());
+            response.extend_from_slice(&[0, 1, 0, 0, 0, 30]);
+            match ip.parse::<IpAddr>().unwrap() {
+                IpAddr::V4(ip) => {
+                    response.extend_from_slice(&[0, 4]);
+                    response.extend_from_slice(&ip.octets());
+                }
+                IpAddr::V6(ip) => {
+                    response.extend_from_slice(&[0, 16]);
+                    response.extend_from_slice(&ip.octets());
+                }
+            }
+        }
+        response
+    }
+
+    async fn route_fixture() -> (SocketAddr, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = socket.local_addr().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let task = tokio::spawn(async move {
+            let mut bytes = [0u8; 512];
+            loop {
+                let (length, peer) = socket.recv_from(&mut bytes).await.unwrap();
+                observed.fetch_add(1, Ordering::Relaxed);
+                let response = route_fixture_answer(&bytes[..length]);
+                socket.send_to(&response, peer).await.unwrap();
+            }
+        });
+        (endpoint, calls, task)
+    }
+
+    #[tokio::test]
+    async fn native_route_plan_preserves_geoip_cname_and_numeric_pinning() {
+        let (endpoint, calls, fixture) = route_fixture().await;
+        let rules =
+            "[bypass_all]\n[bypass_list]\n||direct.invalid\n[proxy_list]\n||proxy.direct.invalid\n";
+        let counts = Arc::new(Counts::default());
+        let engine = Engine::new(
+            Some(acl(rules)),
+            Some(Arc::new(GeoPolicy {
+                endpoint,
+                allow_local: false,
+                counts: counts.clone(),
+            })),
+            DnsEcs::default(),
+            false,
+        );
+        let opts = ConnectOpts::default();
+        let named = |host: &str, port| Address::DomainNameAddress(host.into(), port);
+        for target in [
+            named("proxy.direct.invalid", 443),
+            Address::SocketAddress("1.2.3.4:443".parse().unwrap()),
+        ] {
+            let plan = engine.plan(&target, true, &opts).await.unwrap();
+            assert_eq!(plan.targets, vec![target]);
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert!(engine.adaptive_router().is_none());
+        for (host, port, direct, expected) in [
+            ("mixed.direct.invalid", 443, true, "1.2.3.4:443"),
+            ("mixed.direct.invalid", 80, true, "1.2.3.4:80"),
+            ("foreign.direct.invalid", 443, false, "8.8.8.8:443"),
+            ("v6.direct.invalid", 443, true, "[2400:3200::1]:443"),
+            ("alias-proxy.direct.invalid", 443, false, "1.2.3.4:443"),
+            ("alias-proxy.direct.invalid", 80, false, "1.2.3.4:80"),
+            ("alias-direct.direct.invalid", 443, true, "1.2.3.4:443"),
+            ("foreign.unknown.invalid", 443, true, "8.8.8.8:443"),
+            ("alias-proxy.unknown.invalid", 443, false, "1.2.3.4:443"),
+        ] {
+            let plan = engine.plan(&named(host, port), true, &opts).await.unwrap();
+            assert_eq!(plan.decision.is_direct(), direct, "{host}");
+            assert_eq!(
+                plan.targets,
+                vec![Address::SocketAddress(expected.parse().unwrap())],
+                "{host}"
+            );
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 14);
+        for _ in 0..2 {
+            assert_eq!(
+                engine
+                    .plan(&named("private.direct.invalid", 443), false, &opts)
+                    .await
+                    .err(),
+                Some(DnsFailure::PolicyFiltered)
+            );
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 16);
+        assert_eq!(counts.routes.load(Ordering::Relaxed), 11);
+        assert_eq!(counts.cname.load(Ordering::Relaxed), 3);
+        assert_eq!(counts.geoip.load(Ordering::Relaxed), 5);
+        assert_eq!(counts.hits.load(Ordering::Relaxed), 2);
+        assert_eq!(counts.negative_hits.load(Ordering::Relaxed), 1);
+        assert_eq!(counts.misses.load(Ordering::Relaxed), 8);
+        assert_eq!(counts.rejected.load(Ordering::Relaxed), 2);
+
+        // A fresh generation with GeoIP disabled still enforces the Proxy
+        // alias restriction: private numerical targets must never be exported.
+        let engine = Engine::new(
+            Some(acl(rules)),
+            Some(Arc::new(GeoPolicy {
+                endpoint,
+                allow_local: true,
+                counts: Arc::new(Counts::default()),
+            })),
+            DnsEcs::default(),
+            false,
+        );
+        for (host, direct, expected) in [
+            ("foreign.direct.invalid", true, "8.8.8.8:443"),
+            ("private.direct.invalid", true, "127.0.0.1:443"),
+            ("alias-proxy.direct.invalid", false, "1.2.3.4:443"),
+        ] {
+            let plan = engine.plan(&named(host, 443), false, &opts).await.unwrap();
+            assert_eq!(plan.decision.is_direct(), direct, "{host}");
+            assert_eq!(
+                plan.targets,
+                vec![Address::SocketAddress(expected.parse().unwrap())]
+            );
+        }
+        assert_eq!(
+            engine
+                .plan(&named("alias-private.direct.invalid", 443), false, &opts)
+                .await
+                .err(),
+            Some(DnsFailure::PolicyFiltered)
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 24);
+        fixture.abort();
     }
 }

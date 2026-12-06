@@ -31,7 +31,10 @@ impl Sender {
             Self::H2(s) => s.ready().await,
         }
     }
-    async fn send(&mut self, mut request: Request<Incoming>) -> Result<Response<Incoming>, SendError> {
+    async fn send(
+        &mut self,
+        mut request: Request<Incoming>,
+    ) -> Result<Response<Incoming>, SendError> {
         match self {
             Self::H1(sender) => {
                 let path = request
