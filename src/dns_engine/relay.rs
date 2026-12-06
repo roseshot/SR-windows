@@ -168,7 +168,9 @@ impl Relay {
         }
         let bytes = truncated.to_vec().map_err(io::Error::other)?;
         if bytes.len() > limit {
-            return Err(io::Error::other("Truncated DNS reply exceeds transport MTU"));
+            return Err(io::Error::other(
+                "Truncated DNS reply exceeds transport MTU",
+            ));
         }
         Ok(bytes)
     }

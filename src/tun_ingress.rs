@@ -98,12 +98,10 @@ pub(crate) struct Ingress {
 pub(crate) use plane::bind;
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-pub(crate) fn bind(
-    _: &Settings,
-    _: Arc<Outbound>,
-    _: Option<Arc<Relay>>,
-) -> io::Result<Ingress> {
-    Err(io::Error::other("TUN ingress is unavailable on this platform"))
+pub(crate) fn bind(_: &Settings, _: Arc<Outbound>, _: Option<Arc<Relay>>) -> io::Result<Ingress> {
+    Err(io::Error::other(
+        "TUN ingress is unavailable on this platform",
+    ))
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -315,10 +313,19 @@ mod plane {
 
     impl UdpInboundWrite for Writer {
         async fn send_to(&self, peer: SocketAddr, remote: &Address, data: &[u8]) -> io::Result<()> {
-            let Address::SocketAddress(remote) = remote else {
-                return Err(io::Error::other("TUN UDP response must be numeric"));
+            // The official dual-stack UDP transport can report IPv4 peers
+            // as mapped IPv6 addresses. Match the IPv4 flow before writing
+            // an IPv4 packet, and never inject a native IPv6 response.
+            let remote = match remote {
+                Address::SocketAddress(SocketAddr::V4(address)) => SocketAddr::V4(*address),
+                Address::SocketAddress(SocketAddr::V6(address)) => {
+                    let Some(ip) = address.ip().to_ipv4_mapped() else {
+                        return Ok(());
+                    };
+                    SocketAddr::new(ip.into(), address.port())
+                }
+                Address::DomainNameAddress(..) => return Ok(()),
             };
-            let remote = *remote;
             let pins = self
                 .pins
                 .get()
@@ -485,10 +492,7 @@ mod plane {
             let outbound = Outbound::new(&mut config, None, Default::default())
                 .await
                 .unwrap();
-            let (mut stack, _, udp, _) = StackBuilder::default()
-                .enable_udp(true)
-                .build()
-                .unwrap();
+            let (mut stack, _, udp, _) = StackBuilder::default().enable_udp(true).build().unwrap();
             let worker = tokio::spawn(udp_flows(udp.unwrap(), outbound, None, 1500));
             let payload = b"routed-tun-udp";
             let mut datagram = vec![0x12, 0x34];
@@ -499,29 +503,77 @@ mod plane {
             let mut incoming = packet(17, &datagram);
             incoming[16..20].copy_from_slice(&[127, 0, 0, 1]);
             stack.send(incoming).await.unwrap();
-            let exchange = async {
-                let mut buf = [0; 128];
-                let (n, peer) = echo.recv_from(&mut buf).await.unwrap();
-                assert_eq!(&buf[..n], payload);
-                echo.send_to(&buf[..n], peer).await.unwrap();
-                let reply = stack.next().await.unwrap().unwrap();
-                assert_eq!(&reply[12..16], &[127, 0, 0, 1]);
-                assert_eq!(&reply[16..20], &[198, 18, 0, 1]);
-                assert!(reply.ends_with(payload));
-            };
-            time::timeout(std::time::Duration::from_secs(5), exchange)
+            let mut buf = [0; 128];
+            let deadline = std::time::Duration::from_secs(5);
+            let (n, peer) = time::timeout(deadline, echo.recv_from(&mut buf))
                 .await
+                .expect("TUN request did not reach Direct egress")
                 .unwrap();
+            assert_eq!(&buf[..n], payload);
+            echo.send_to(&buf[..n], peer).await.unwrap();
+            let reply = time::timeout(deadline, stack.next())
+                .await
+                .expect("Direct UDP response did not return to TUN")
+                .unwrap()
+                .unwrap();
+            assert_eq!(&reply[12..16], &[127, 0, 0, 1]);
+            assert_eq!(&reply[16..20], &[198, 18, 0, 1]);
+            assert!(reply.ends_with(payload));
             worker.abort();
             let _ = worker.await;
         }
 
         #[tokio::test]
-        async fn packet_stack_preserves_udp_source_destination_and_payload() {
-            let (mut stack, _, udp, _) = StackBuilder::default()
-                .enable_udp(true)
-                .build()
+        async fn udp_writer_matches_mapped_ipv4_and_rejects_unpinned_responses() {
+            use futures::FutureExt;
+
+            let (mut stack, _, udp, _) = StackBuilder::default().enable_udp(true).build().unwrap();
+            let (_input, output) = udp.unwrap().split();
+            let peer: SocketAddr = "198.18.0.1:4660".parse().unwrap();
+            let remote: SocketAddr = "192.0.2.1:443".parse().unwrap();
+            let mapped = Address::SocketAddress("[::ffff:192.0.2.1]:443".parse().unwrap());
+            let mut cache = LruCache::with_expiry_duration(std::time::Duration::from_secs(60));
+            cache.insert((peer, remote), true);
+            let pins = Arc::new(OnceLock::new());
+            assert!(pins.set(Mutex::new(cache)).is_ok());
+            let writer = Writer {
+                direct: true,
+                pins,
+                output: Arc::new(Mutex::new(output)),
+            };
+            let wrong_egress = Writer {
+                direct: false,
+                ..writer.clone()
+            };
+            wrong_egress
+                .send_to(peer, &mapped, b"wrong route")
+                .await
                 .unwrap();
+            let unrelated = Address::SocketAddress("192.0.2.2:443".parse().unwrap());
+            writer.send_to(peer, &unrelated, b"unrelated").await.unwrap();
+            let ipv6 = Address::SocketAddress("[2001:db8::1]:443".parse().unwrap());
+            writer.send_to(peer, &ipv6, b"IPv6").await.unwrap();
+            let domain = Address::DomainNameAddress("example.invalid".into(), 443);
+            writer.send_to(peer, &domain, b"domain").await.unwrap();
+            assert!(stack.next().now_or_never().is_none());
+
+            for address in [Address::SocketAddress(remote), mapped] {
+                writer.send_to(peer, &address, b"valid").await.unwrap();
+                let reply = time::timeout(std::time::Duration::from_secs(1), stack.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(reply[0] >> 4, 4);
+                assert_eq!(&reply[12..16], &[192, 0, 2, 1]);
+                assert_eq!(&reply[16..20], &[198, 18, 0, 1]);
+                assert!(reply.ends_with(b"valid"));
+            }
+        }
+
+        #[tokio::test]
+        async fn packet_stack_preserves_udp_source_destination_and_payload() {
+            let (mut stack, _, udp, _) = StackBuilder::default().enable_udp(true).build().unwrap();
             let (mut input, mut output) = udp.unwrap().split();
             let payload = b"tun";
             let mut datagram = vec![0x12, 0x34, 0, 53, 0, 11, 0, 0];

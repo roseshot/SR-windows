@@ -31,9 +31,9 @@ mod storage;
 #[cfg(windows)]
 mod system_proxy;
 mod traffic;
-mod tun_ingress;
 #[cfg(windows)]
 mod tray;
+mod tun_ingress;
 
 fn main() -> iced::Result {
     #[cfg(windows)]

@@ -67,6 +67,8 @@ intermediate commits, pull requests or development branches.
 - Native TUN ingress is opt-in, sharing the same routing engine, DNS relay and
   transport as SOCKS5/HTTP. The IP stack terminates TCP/UDP only; it does not
   own policy. Explicit physical-interface binding protects egress from capture.
+  Normalize IPv4-mapped UDP responses before matching the pinned IPv4 flow;
+  reject unrelated sources and responses from the other egress.
   Initial TUN scope is manual system routes with an IPv4 interface; automatic
   route/DNS leases, IPv6 system capture and driver packaging require dedicated
   platform validation. General IP-only GeoIP remains out of scope. No claim of
