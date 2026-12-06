@@ -15,6 +15,7 @@ pub struct Settings {
     pub prefix: u8,
     pub mtu: u16,
     pub outbound_interface: String,
+    pub automatic: bool,
 }
 
 impl Default for Settings {
@@ -26,6 +27,7 @@ impl Default for Settings {
             prefix: 30,
             mtu: 1500,
             outbound_interface: String::new(),
+            automatic: false,
         }
     }
 }
@@ -54,6 +56,21 @@ impl Settings {
         }
         if system_proxy {
             return Err("Select either TUN or automatic system proxy.".into());
+        }
+        if self.automatic {
+            if !cfg!(target_os = "linux") {
+                return Err("Automatic TUN capture currently requires Linux.".into());
+            }
+            if !self.name.is_empty()
+                || self.address != Ipv4Addr::new(198, 18, 0, 1)
+                || self.prefix != 30
+                || self.mtu < 576
+            {
+                return Err(
+                    "Automatic TUN requires an unnamed 198.18.0.1/30 interface and MTU >= 576."
+                        .into(),
+                );
+            }
         }
         let outbound = self.outbound_interface.trim();
         if outbound.is_empty()
@@ -148,6 +165,15 @@ mod plane {
             .mtu(settings.mtu)
             .layer(tun::Layer::L3)
             .up();
+        #[cfg(target_os = "linux")]
+        if settings.automatic {
+            // Kernel allocates a new interface, never attaches to an existing
+            // named persistent TUN. Its lifetime owns all automatic changes.
+            config.tun_name(crate::tun_system::NAME_TEMPLATE);
+        } else if !settings.device_name().is_empty() {
+            config.tun_name(settings.device_name());
+        }
+        #[cfg(not(target_os = "linux"))]
         if !settings.device_name().is_empty() {
             config.tun_name(settings.device_name());
         }
@@ -171,8 +197,8 @@ mod plane {
             }
             config.platform_config(|platform| platform.wintun_file(dll));
         }
-        // No destination gateway is supplied: creating the interface must not
-        // replace the default route. System routes remain operator-owned.
+        // Creating the interface never replaces the physical default route.
+        // Automatic Linux capture is installed only on the newly owned link.
         let device = tun::create_as_async(&config).map_err(io::Error::other)?;
         let index = device.tun_index().map_err(io::Error::other)?;
         if u32::try_from(index).ok() == Some(egress) {
@@ -195,6 +221,12 @@ mod plane {
         let runner = runner.ok_or_else(|| io::Error::other("Missing TUN stack runner"))?;
         let tcp = tcp.ok_or_else(|| io::Error::other("Missing TUN TCP listener"))?;
         let udp = udp.ok_or_else(|| io::Error::other("Missing TUN UDP socket"))?;
+        #[cfg(target_os = "linux")]
+        if settings.automatic {
+            let name = device.tun_name().map_err(io::Error::other)?;
+            let index = u32::try_from(index).map_err(io::Error::other)?;
+            crate::tun_system::acquire(&name, index, settings.outbound_interface.trim())?;
+        }
         let device = device.into_framed();
         let run: ListenerRun = Box::pin(async move {
             tokio::select! {
@@ -694,6 +726,22 @@ mod tests {
         config.outbound_bind_interface = Some("existing".into());
         settings.apply_egress(&mut config);
         assert_eq!(config.outbound_bind_interface.as_deref(), Some("existing"));
+    }
+
+    #[test]
+    fn automatic_capture_requires_linux_and_a_fresh_default_interface() {
+        let mut settings = Settings {
+            enabled: true,
+            automatic: true,
+            outbound_interface: "physical-test".into(),
+            ..Settings::default()
+        };
+        assert_eq!(settings.validate(false).is_ok(), cfg!(target_os = "linux"));
+        settings.name = "existing".into();
+        assert!(settings.validate(false).is_err());
+        settings.name.clear();
+        settings.prefix = 31;
+        assert!(settings.validate(false).is_err());
     }
 
     #[test]

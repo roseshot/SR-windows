@@ -20,6 +20,9 @@ allow_direct_unknown = false
 
 [tun]
 enabled = false
+# Linux only: automatic IPv4 split routes and systemd-resolved per-link DNS.
+# Requires an empty name, default address/prefix and MTU >= 576.
+automatic = false
 # Leave the name empty for the platform default (Silvroute, silvroute0 or utun).
 name = ""
 address = "198.18.0.1"

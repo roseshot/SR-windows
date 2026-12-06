@@ -53,6 +53,7 @@ pub enum Message {
     ApplyRules,
     DnsEnabled(bool),
     TunEnabled(bool),
+    TunAutomatic(bool),
     TunOutboundInterface(String),
     DirectEcs(String),
     ProxyEcs(String),
@@ -495,7 +496,18 @@ impl App {
                 match staged.validate() {
                     Ok(()) => {
                         self.proxies = staged;
-                        self.changed("TUN setting updated. Configure OS routes manually.");
+                        self.changed("TUN setting updated.");
+                    }
+                    Err(error) => self.notice = error,
+                }
+            }
+            Message::TunAutomatic(automatic) if self.worker.is_none() => {
+                let mut staged = self.proxies.clone();
+                staged.tun.automatic = automatic;
+                match staged.validate() {
+                    Ok(()) => {
+                        self.proxies = staged;
+                        self.changed("Automatic TUN capture setting updated.");
                     }
                     Err(error) => self.notice = error,
                 }
@@ -935,7 +947,7 @@ impl App {
         .spacing(8);
 
         let tun_controls = column![
-            text("TUN (manual routing)").size(22),
+            text("TUN ingress").size(22),
             text_input("Physical outbound interface name", &self.proxies.tun.outbound_interface)
                 .on_input_maybe(editable.then_some(Message::TunOutboundInterface)),
             button(if self.proxies.tun.enabled {
@@ -944,7 +956,16 @@ impl App {
                 "Enable TUN ingress"
             })
             .on_press_maybe(editable.then_some(Message::TunEnabled(!self.proxies.tun.enabled))),
-            text("Requires administrator/root privileges. Configure system routes manually; no default route or system DNS takeover. Windows requires a trusted wintun.dll beside the executable.").size(13),
+            button(if self.proxies.tun.automatic {
+                "Use manual system routes"
+            } else {
+                "Use automatic IPv4 routes and DNS (Linux)"
+            })
+            .on_press_maybe(
+                (editable && cfg!(target_os = "linux"))
+                    .then_some(Message::TunAutomatic(!self.proxies.tun.automatic)),
+            ),
+            text("Requires administrator/root privileges. Automatic mode requires Linux, iproute2 and systemd-resolved; other platforms use manual routes. Windows requires a trusted wintun.dll beside the executable. Not a kill switch.").size(13),
         ]
         .spacing(8);
 

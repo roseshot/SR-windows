@@ -296,7 +296,7 @@ This is the native V1 client architecture. TUN ingress initially supports manual
 
 Silvroute is licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only). See [LICENSE](LICENSE). Upstream projects retain their respective licenses; their copyright and license notices must be preserved when distributing binaries.
 
-### TUN ingress (manual routing)
+### TUN ingress
 
 Enable `[tun]` in config.toml or in the desktop TUN controls while the worker
 is stopped. The virtual interface is owned by the same generation as HTTP,
@@ -314,13 +314,30 @@ Set `outbound_interface` to the actual physical egress interface (not the
 TUN interface). Administrator/root privileges are required. Windows requires
 an official signed x64 `wintun.dll` installed beside the executable; it is not
 bundled. Linux uses /dev/net/tun; macOS uses an utun device. The default
-interface address is 198.18.0.1/30. This stage does not install or replace
-system default routes or DNS settings: route selected IPv4 destinations into
-the created interface using your OS's route management, and remove those
-routes before stopping or switching nodes. Keep the physical egress route
-available. System proxy mode and TUN mode are mutually exclusive. TUN is
-not a full-system VPN or a kill switch; IPv6 system capture, non-TCP/UDP
-traffic, fragmentation handling, zero-length UDP responses (the selected IP stack
-currently omits them), automatic route rollback and packaging
-of Windows drivers are not part of this stage. Privileged device operation
-requires separate interactive validation on each supported platform.
+interface address is 198.18.0.1/30. Manual mode leaves system routes and
+DNS settings operator-owned. Route selected IPv4 destinations into the interface
+using the OS route manager and remove those routes before stopping or switching.
+
+On Linux, opt in to `[tun].automatic = true` for automatic IPv4 capture and
+systemd-resolved per-link DNS. Requires root, iproute2, coreutils timeout and a
+running systemd-resolved instance used by the system resolver. Leave name empty,
+address 198.18.0.1, prefix 30 and MTU at least 576. The kernel allocates a fresh
+nonpersistent silvroute interface. Two /1 routes capture ordinary IPv4 traffic
+without replacing the physical default; existing more-specific routes take
+precedence. The client verifies physical-interface-bound route lookups before
+and after installation, and configures the new link's DNS server as 198.18.0.2
+with the route-only root domain. No resolv.conf edit or other link mutation.
+Failure, stop, reconnect and process exit close the device, removing its
+routes and per-link resolver settings. A node switch rebuilds the interface;
+direct system access can resume during that interval. Other resolver links with
+more-specific or equal routing domains may still receive queries. Automatic
+mode does not cover IPv6, application-controlled DNS, policy routing or a
+kill switch. Windows/macOS remain manual. No automatic fallback to manual mode.
+
+System proxy mode and TUN mode are mutually exclusive. Non-TCP/UDP traffic,
+fragmentation, zero-length UDP responses (the IP stack currently omits them),
+IPv6 system capture and Windows driver packaging remain outside this stage.
+Linux CI exercises real IPv4 route ownership in a disposable network namespace
+and unit-tests the per-link DNS command sequence. Desktop systemd-resolved
+integration and privileged Windows/macOS device operation still require
+interactive validation.

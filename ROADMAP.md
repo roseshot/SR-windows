@@ -74,9 +74,14 @@ intermediate commits, pull requests or development branches.
   stack terminates TCP/UDP only; it does not own policy. Explicit physical-interface binding protects egress from capture.
   Normalize IPv4-mapped UDP responses before matching the pinned IPv4 flow;
   reject unrelated sources and responses from the other egress.
-  Initial TUN scope is manual system routes with an IPv4 interface; automatic
-  route/DNS leases, IPv6 system capture and driver packaging require dedicated
-  platform validation. General IP-only GeoIP remains out of scope. No claim of
+  Linux automatic IPv4 capture is opt-in and owns a fresh nonpersistent TUN
+  link, two add-only /1 routes and systemd-resolved per-link DNS. Closing the
+  link removes its routes and DNS state; the physical default and other links
+  are never overwritten. Check physical bound egress before and after capture.
+  Manual routing remains on Windows/macOS. Linux privileged namespace tests
+  cover route acquisition, conflict rollback and repeated device lifetimes;
+  real desktop DNS validation, Windows/macOS automatic leases, IPv6 system
+  capture and driver packaging remain separate acceptance work. General IP-only GeoIP remains out of scope. No claim of
   DNS authenticity, full-system leak prevention or verified application success.
 - Existing configuration schema only; no legacy migration.
 

@@ -312,6 +312,16 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test shared application and worker
         run: cargo test --locked --all-targets
+      - name: Validate privileged Linux IPv4 TUN route ownership
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          test_bin=$(cargo test --locked --bin silvroute --no-run --message-format=json | python3 -c 'import json,sys; bins=[x["executable"] for x in map(json.loads,sys.stdin) if x.get("reason")=="compiler-artifact" and x.get("executable") and x["target"]["name"]=="silvroute"]; assert len(bins)==1; print(bins[0])')
+          if [ ! -c /dev/net/tun ]; then
+            sudo mkdir -p /dev/net
+            sudo mknod /dev/net/tun c 10 200
+          fi
+          sudo unshare --net "$test_bin" --ignored --exact tun_system::tests::privileged_ipv4_capture_lease --nocapture
       - name: Link native application
         run: cargo build --locked
       - name: Build official loopback peer for client tests

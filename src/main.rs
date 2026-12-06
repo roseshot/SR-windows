@@ -34,6 +34,8 @@ mod traffic;
 #[cfg(windows)]
 mod tray;
 mod tun_ingress;
+#[cfg(target_os = "linux")]
+mod tun_system;
 
 fn main() -> iced::Result {
     #[cfg(windows)]
