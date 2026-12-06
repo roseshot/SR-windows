@@ -183,9 +183,9 @@ Automatic system proxy is disabled by default. Enable it before starting the loc
 
 ## Memory and learner diagnostics
 
-The GUI samples the current process once per second. Private committed bytes use a decimal 32 MB budget; working set and peak working set are reported separately. The private peak is the maximum sampled value, not the OS lifetime peak. The learner display reports only calls reaching adaptive routing and accepted feedback callbacks, not global ACL/UDP route totals or verified application successes. Counters are aggregate, in-memory and reset per service generation. No hostname or payload is logged.
+The GUI samples the current process once per second. Private committed bytes, working set and peak working set are reported separately. Around 32 MB of private committed memory is a soft design reference, not a runtime or release limit. The private peak is the maximum sampled value, not the OS lifetime peak. The learner display reports only calls reaching adaptive routing and accepted feedback callbacks, not global ACL/UDP route totals or verified application successes. Counters are aggregate, in-memory and reset per service generation. No hostname or payload is logged.
 
-Use [the Windows memory test procedure](docs/memory-validation.md) to record repeatable samples and enforce the steady-state budget when appropriate. No budget compliance is claimed until actual representative workloads have been measured.
+Use [the Windows memory test procedure](docs/memory-validation.md) to compare repeatable samples and investigate sustained growth. Memory and throughput diagnostics are optional and never block a release based on performance targets.
 
 ## Startup and traffic
 

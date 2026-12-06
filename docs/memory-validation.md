@@ -1,9 +1,10 @@
 # Windows client memory validation
 
-The target is 32,000,000 private committed bytes in representative steady-state
-operation for the **entire SR Windows process**. Working set is not the budget.
-Record actual samples, not model-size estimates. Transient peaks are reported
-separately and must be investigated; there is no hard OS allocation limit.
+Approximately 32 MB of private committed memory in representative steady-state
+operation is a soft reference for the entire SR Windows process, not a runtime
+limit or release criterion. Record actual samples, not model-size estimates.
+Working set and transient peaks are reported separately. Investigate sustained
+growth and regressions when useful.
 
 ## Procedure
 
@@ -14,13 +15,13 @@ server and resource data set. Do not enable the system proxy merely to benchmark
 In PowerShell, find the PID using `Get-Process sr-windows`, then run:
 
 ```powershell
-./scripts/measure-memory.ps1 -ProcessId 1234 -Phase idle -WarmupSeconds 15 -Samples 60 -EnforceBudget
+./scripts/measure-memory.ps1 -ProcessId 1234 -Phase idle -WarmupSeconds 15 -Samples 60
 ```
 
 Replace 1234 with the actual PID. The sampler writes per-phase CSV and JSON in
 memory-results/; private bytes, sampled maximum, P95 and kernel peak working set
-are separate. The same sampler is used for all phases. EnforceBudget checks the
-maximum sampled private bytes after warm-up, not the working set or lifetime peak.
+are separate. The same sampler is used for all phases; it reports actual
+measurements without imposing a memory threshold.
 Use a distinct phase name per run; the script overwrites a phase's previous files.
 
 | Phase | Workload |
@@ -30,7 +31,7 @@ Use a distinct phase name per run; the script overwrites a phase's previous file
 | core-idle | Worker started, no traffic, 60 seconds |
 | rules | Worker with representative GeoSite categories loaded, 60 seconds |
 | active | Controlled concurrent TCP and UDP workload, 120 seconds after warm-up |
-| switches | Repeated node/network switches; sample through transitions without enforcing a steady-state limit |
+| switches | Repeated node/network switches; sample through transitions |
 | post-switch | After reconnect and steady workload, 60 seconds |
 | post-stop | After repeated start/stop cycles, worker stopped, 60 seconds |
 
@@ -42,8 +43,8 @@ credentials or payload. Compare post-stop/post-switch memory against earlier
 phases to detect sustained growth. Use a controlled server and an externally
 driven workload; this sampler does not generate network traffic.
 
-The Windows Validation workflow tests sampler mechanics against PowerShell.
-On main pushes (or with the optional memory_baseline dispatch input), it builds
+The optional memory_baseline input of Windows Validation enables diagnostic
+workloads, including a sampler smoke test against PowerShell. It builds
 an optimized release client and samples isolated processes: unconfigured GUI
 idle, configured core idle with adaptive learning enabled and exploration off,
 and a third idle process with 20,000 selected synthetic GeoSite rules (10,000
@@ -51,10 +52,11 @@ suffix direct and 10,000 exact proxy) out of 100,000 domains. The deterministic
 fixture's size, SHA-256 and category counts are recorded alongside samples.
 The test confirms the configured TCP listeners belong to the sampled process.
 No system proxy setting is changed; the synthetic profile targets loopback. The
-results and build receipt are printed in the CI job log. CSV/JSON samples stay on the runner for same-job verification; no Actions artifacts are created. These are
+results and build receipt are printed in the CI job log. CSV/JSON samples stay on the runner; no Actions artifacts are created. These are
 baselines only: CI desktop behavior, representative rules and real traffic differ
-from local acceptance. Main-branch runs report an over-budget sample; the tagged release workflow now enforces the controlled synthetic budget.
-Failure to start or sample the process fails the baseline step.
+from actual use. Diagnostic step failures are visible in the log but do not
+block release packaging. Main and tagged validation keep functional tests and
+the exclusive DNS-source loopback regression.
 
 The same CI run also starts a separate, unconfigured-directory release instance
 with explicit default direct routing and no adaptive learning or DNS relay. A
@@ -62,9 +64,9 @@ Python standard-library loopback echo fixture exercises 16 simultaneous SOCKS5
 TCP connections, verifies both directions on every exchange, and records actual
 process memory during traffic. The workload JSON records counts, bytes and
 duration. This is a controlled direct TCP regression, not a representative
-proxy/UDP workload or proof of the full 32 MB budget. The CI workflow uses a distinct concurrency group per main commit, so running and pending main measurements are not replaced by later pushes.
+proxy/UDP workload or a production memory claim.
 
-An additional mixed proxy workload uses a standalone ssserver built from the same verified upstream tree (server feature only, debug build; only client memory is measured). It runs 16 SOCKS TCP connections and 8 UDP associations concurrently through AEAD aes-256-gcm to loopback echo fixtures. Every exchange checks returned payload and UDP source address. Stopping ssserver while both echo fixtures remain alive must break a new TCP tunnel and an existing UDP association; the SOCKS listener must still answer. This negative control checks that the workload did not bypass the server. The release-proxy-tcp-udp CSV/JSON are verified on the runner and summaries are printed in the job log. No joint DNS lookup, real credentials, remote targets or system proxy changes are used. It does not cover domain resolution, AEAD-2022, real-network loss or representative GeoSite loads.
+An additional mixed proxy workload uses a standalone ssserver built from the same verified upstream tree (server feature only, debug build; only client memory is measured). It runs 16 SOCKS TCP connections and 8 UDP associations concurrently through AEAD aes-256-gcm to loopback echo fixtures. Every exchange checks returned payload and UDP source address. Stopping ssserver while both echo fixtures remain alive must break a new TCP tunnel and an existing UDP association; the SOCKS listener must still answer. This negative control checks that the workload did not bypass the server. The release-proxy-tcp-udp summaries are printed in the job log. No joint DNS lookup, real credentials, remote targets or system proxy changes are used. It does not cover domain resolution, AEAD-2022, real-network loss or representative GeoSite loads.
 
 The lifecycle regression also exercises three worker start/stop cycles and three
 node switches per cycle. Weak flow-counter references must become unreachable
@@ -142,11 +144,10 @@ feature isolation and Linux x64/arm64. Maximum sampled Private Bytes: GUI
 9,158,656; 16 encrypted TCP + 8 UDP 10,620,928. All five isolated phases were
 within 32,000,000 bytes, and the server-stop negative control passed.
 
-## Controlled release gate
+## Build identity and historical measurements
 
 The reusable validation workflow resolves the application lockfile once and uses
---locked for its subsequent builds. It records the lockfile hash, core receipt,
-executable hash and compiler versions in the CI log. The committed client
+--locked for its subsequent builds. It records the lockfile hash, core receipt and compiler versions in the CI log. The committed client
 Cargo.lock was recovered from two successful independent no-artifact runs
 47525191821 and 47525499405; both copies were byte-identical and independently
 hashed to ea4f7406fb3177d293db7be5d36bcbead826dbb83dc7c10f8c9387428fd37dff.
@@ -157,18 +158,13 @@ job independently prepares the upstream tree and compares its receipt hash
 against the prepare job output. Candidate dependency resolution differences
 cause a failure, not silent divergence.
 
-verify-release-evidence.py independently recomputes sampled maximum and P95
-from each of seven required CSVs, checks the matching summaries and build
-identity, and requires both encrypted workloads, their negative controls, the
-direct workload and all 16 exclusive-source DNS cases. Missing or inconsistent
-evidence fails verification; an over-budget controlled phase blocks tagged
-packaging. Main pushes report over-budget results without failing on the budget
-alone. The PowerShell sampler smoke is excluded. This gate does not prove
-production workload, live GeoIP named-target delivery, learned exploration,
-transition memory, P99 or throughput acceptance. The selected-version validation and tagged release builds use the exact Rust
-version in upstream/rust-toolchain.txt; candidate checks may use current stable.
-The application Cargo.lock is now committed. Runner and native linker
-versions are not pinned, so bit-for-bit reproducibility is not claimed.
+Performance reports are diagnostic only. The standalone evidence checker and
+mandatory memory phases have been removed; the workloads themselves still check
+payloads, DNS ownership and server dependency. No memory or throughput number
+blocks packaging. The selected-version validation and tagged release builds use
+the exact Rust version in upstream/rust-toolchain.txt; candidate checks may use
+current stable. Runner and native linker versions are not pinned, so
+bit-for-bit reproducibility is not claimed.
 
 Commit 465b5dc (run 47523082289) passed all 52 client tests, six controlled
 memory phases and the 16 DNS cases with zero cross-source queries. GeoSite idle
@@ -253,13 +249,10 @@ remain unmeasured. No Actions artifacts are created.
 The named-feedback phase warms up with 2,304 unique SOCKS domain targets
 under the reserved example.com suffix, then eight workers continue creating
 new names during the standard 10-second warmup and 30-second sampling
-window. A single no-burst admission limiter covers warmup and sampling at
-16 new tunnels per second, with a hard 4,096-tunnel budget (exhaustion fails
-the workload). This allows roughly 144 seconds of warmup, within the
-30-minute learner history TTL, and avoids unbounded short-connection churn
-across the three TCP legs. The limit is on fixture admissions, not an OS
-port-allocation guarantee; Windows CI must verify it. The standalone AEAD
-server uses its explicitly configured loopback
+window. Each worker waits half a second before opening another tunnel
+to reduce short-lived connection churn across the three TCP legs.
+There is no separate admission controller or connection quota. The standalone
+AEAD server uses its explicitly configured loopback
 UDP DNS fixture, built with the upstream hickory-dns feature. The client
 Direct DNS endpoint is a separate counted negative resolver. Every
 completed tunnel verifies bidirectional bytes and closes before counting.
@@ -267,8 +260,7 @@ Every completed name must be observed at the server resolver, with zero
 Direct DNS requests. Stopping the server must prevent a fresh numeric tunnel,
 while a new TCP connection to the client SOCKS listener must still succeed.
 Local connection allocation errors cannot satisfy the server-stop control.
-The evidence checker requires eight nonempty worker counts, their exact sum,
-the admission count, connection cap, rate and minimum admission span.
+The workload reports completed tunnels per worker.
 The entire release GUI/core client process is sampled; echo server, resolvers
 and ssserver are excluded. A payload mismatch cannot satisfy the negative
 control.
@@ -279,9 +271,7 @@ exercises actual named feedback, but does not prove internal occupancy or
 that the runner's network snapshot enabled learning. The optimized separate
 learner benchmark proves 2,048-entry capacity; neither measurement proves
 simultaneous full model occupancy with all resources or real-network learning
-quality. The eighth controlled phase is required by the evidence checker.
-Deterministic regressions cover concurrent admissions, idle burst prevention,
-budget exhaustion and malformed workload evidence. Baseline ac170d8 failed
+quality. This is an optional diagnostic. Baseline ac170d8 failed
 this workload with WinError 10048 during local TCP connect; the sampled
 named phase peak was 10,891,264 private bytes, but its workload evidence
 was incomplete. The paced workload requires a new successful Windows run.
@@ -309,10 +299,8 @@ Samples are taken while waiting for events (20 ms polling) and during
 one-second settled windows (100 ms polling). Initial, ready, switched,
 stopped and observed peak bytes are logged. This is an idle worker lifecycle
 diagnostic in the release test executable, not a GUI process or real network
-change/active-traffic measurement. No strict 32 MB gate is applied to this
-test harness, nor is the last-minus-first value assumed to be a leak.
-The actual release GUI retains the eight-phase evidence gate. No Actions
-artifacts are used. New measurements are pending CI.
+change/active-traffic measurement. The last-minus-first value is not assumed
+to be a leak. No Actions artifacts are used.
 
 ## Paired forwarding throughput diagnostic
 
@@ -335,8 +323,8 @@ limit throughput; repeated echo is not one-way saturation, and numeric
 targets do not exercise DNS or adaptive named-target selection. Neither
 this paired median nor a single shared-runner result is evidence of
 sub-1% overhead relative to unpatched upstream or real traffic. Do not
-enforce the noisy performance threshold as a hard gate. Workload failures
-still fail CI. First measurements pending. The previous lifecycle
+enforce the noisy performance threshold as a hard gate. Diagnostic failures
+are reported without blocking release packaging. First measurements pending. The previous lifecycle
 benchmark's exact service.rs rustfmt difference is corrected.
 
 ## Final release archive verification

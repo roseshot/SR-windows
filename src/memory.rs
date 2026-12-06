@@ -8,8 +8,6 @@ use windows_sys::Win32::System::{
     Threading::GetCurrentProcess,
 };
 
-const BUDGET: usize = 32_000_000;
-
 #[derive(Clone, Copy)]
 struct Sample {
     private: usize,
@@ -71,13 +69,8 @@ impl Memory {
             return "Process memory unavailable".into();
         };
         let mb = |bytes: usize| bytes as f64 / 1_000_000.0;
-        let status = if sample.private > BUDGET {
-            "over budget"
-        } else {
-            "within budget"
-        };
         format!(
-            "Private {:.1}/32 MB ({status}) | sampled peak {:.1} MB | working set {:.1} MB (peak {:.1})",
+            "Private {:.1} MB | sampled peak {:.1} MB | working set {:.1} MB (peak {:.1})",
             mb(sample.private),
             mb(self.sampled_peak_private),
             mb(sample.working_set),

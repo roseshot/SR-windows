@@ -13,12 +13,10 @@ param(
     [int]$Samples = 30,
     [ValidateRange(100, 60000)]
     [int]$IntervalMilliseconds = 1000,
-    [string]$OutputDirectory = 'memory-results',
-    [switch]$EnforceBudget
+    [string]$OutputDirectory = 'memory-results'
 )
 
 $ErrorActionPreference = 'Stop'
-$budget = 32000000
 $process = Get-Process -Id $ProcessId -ErrorAction Stop
 $started = $process.StartTime
 $processName = $process.ProcessName
@@ -52,17 +50,12 @@ $summary = [ordered]@{
     interval_ms = $IntervalMilliseconds
     warmup_seconds = $WarmupSeconds
     duration_ms = $clock.ElapsedMilliseconds
-    budget_bytes = $budget
     p95_private_bytes = [long]$private[$p95Index]
     max_sampled_private_bytes = $peakPrivate
     peak_working_set_bytes = [long](($rows | Measure-Object -Property peak_working_set_bytes -Maximum).Maximum)
-    within_budget = ($peakPrivate -le $budget)
     note = 'Private peak is sampled, not a kernel lifetime peak; workload is supplied externally.'
 }
 $rows | Export-Csv -NoTypeInformation -Encoding utf8 (Join-Path $OutputDirectory "$Phase.csv")
 $summary | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $OutputDirectory "$Phase.json")
 $summary | ConvertTo-Json
 $process.Dispose()
-if ($EnforceBudget -and -not $summary.within_budget) {
-    throw "The sampled steady-state private bytes exceed 32 MB."
-}

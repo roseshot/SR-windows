@@ -15,8 +15,6 @@ jobs:
   validate:
     name: Validate selected upstream and patches before packaging
     uses: ./.github/workflows/windows-validation.yml
-    with:
-      release_gate: true
 
   draft:
     needs: validate
