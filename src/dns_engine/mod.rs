@@ -1,8 +1,8 @@
 //! Native DNS wire transport, candidate resolution and provenance.
+mod bootstrap;
 pub(crate) mod candidates;
 pub(crate) mod ecs;
 pub(crate) mod provenance;
-mod bootstrap;
 pub(crate) mod relay;
 
 pub(crate) use bootstrap::BootstrapResolver;

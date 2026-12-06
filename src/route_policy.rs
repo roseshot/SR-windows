@@ -1,6 +1,6 @@
 //! Native route decisions and feedback contract.
-use std::time::Duration;
 use shadowsocks::relay::Address;
+use std::time::Duration;
 
 /// Egress selected before DNS or connection establishment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +68,9 @@ pub trait AdaptiveRouter: Send + Sync {
     fn bypass(&self, address: &Address) -> Option<bool>;
 
     /// Whether this policy also performs adaptive routing and observation.
-    fn adaptive_enabled(&self) -> bool { true }
+    fn adaptive_enabled(&self) -> bool {
+        true
+    }
 
     /// Only wrap tunnels whose target can contribute feedback to this observer.
     /// This is not a routing or admission decision.
@@ -77,14 +79,20 @@ pub trait AdaptiveRouter: Send + Sync {
     }
 
     /// Optional explicit-domain DNS source for a post-resolution IP policy.
-    fn explicit_direct_dns_endpoint(&self) -> Option<std::net::SocketAddr> { None }
+    fn explicit_direct_dns_endpoint(&self) -> Option<std::net::SocketAddr> {
+        None
+    }
 
     /// Ordinary explicitly direct names may retain local unicast candidates.
     /// Strict GeoIP and adaptive direct resolution use public candidates only.
-    fn explicit_direct_allows_local(&self) -> bool { false }
+    fn explicit_direct_allows_local(&self) -> bool {
+        false
+    }
 
     /// Classify an already resolved candidate; never perform DNS here.
-    fn explicit_direct_ip_bypassed(&self, _ip: std::net::IpAddr) -> bool { false }
+    fn explicit_direct_ip_bypassed(&self, _ip: std::net::IpAddr) -> bool {
+        false
+    }
 
     /// One direct DNS endpoint for an explicitly authorized adaptive direct route.
     fn direct_dns_endpoint(&self) -> Option<std::net::SocketAddr> {
@@ -109,20 +117,39 @@ pub trait AdaptiveRouter: Send + Sync {
 
     /// Current feedback generation. Capture before selecting a route; the observer
     /// validates the token again when committing feedback.
-    fn learning_epoch(&self) -> u64 { 0 }
+    fn learning_epoch(&self) -> u64 {
+        0
+    }
 
     /// Clear local learning on the owning runtime, without changing routing rules.
-    fn reset_learning(&self) -> bool { false }
+    fn reset_learning(&self) -> bool {
+        false
+    }
 
     /// Observe a completed tunnel. The optional host is an untrusted SNI or HTTP Host hint.
     /// Byte counts are transport evidence, not application validation.
     #[allow(clippy::too_many_arguments)]
-    fn observe_tunnel(&self, _address: &Address, _direct: bool, _host: Option<&str>, _up: u64, _down: u64, _epoch: u64) {}
+    fn observe_tunnel(
+        &self,
+        _address: &Address,
+        _direct: bool,
+        _host: Option<&str>,
+        _up: u64,
+        _down: u64,
+        _epoch: u64,
+    ) {
+    }
 
     /// No eligible DNS candidate was obtained. Not evidence of a TCP dial failure.
     fn observe_dns_failure(&self, _address: &Address, _failure: DnsFailure, _epoch: u64) {}
 
     /// Observe direct transport connection establishment, never proxy-target success.
-    fn observe_direct_dial(&self, _address: &Address, _connected: bool, _elapsed: Duration, _epoch: u64) {}
+    fn observe_direct_dial(
+        &self,
+        _address: &Address,
+        _connected: bool,
+        _elapsed: Duration,
+        _epoch: u64,
+    ) {
+    }
 }
-

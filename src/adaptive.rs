@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::route_policy::{AdaptiveRouter, DnsFailure};
 use serde::{Deserialize, Serialize};
 use shadowsocks::relay::Address;
-use crate::route_policy::{AdaptiveRouter, DnsFailure};
 
 const DIMENSIONS: usize = 4096;
 const MAX_HISTORY: usize = 2048;

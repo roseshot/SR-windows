@@ -5,11 +5,9 @@ use std::io::BufReader;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+use crate::route_policy::{AdaptiveRouter, CandidateCacheEvent, DnsFailure, RouteDecision};
 use prost::Message;
 use shadowsocks::relay::Address;
-use crate::route_policy::{
-    AdaptiveRouter, CandidateCacheEvent, DnsFailure, RouteDecision,
-};
 
 use crate::route_stats::RouteStats;
 

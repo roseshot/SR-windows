@@ -6,6 +6,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::outbound::{Outbound, Tunnel, http::Client};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, combinators::BoxBody};
@@ -19,7 +20,6 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use shadowsocks::relay::socks5::Address;
-use crate::outbound::{Outbound, Tunnel, http::Client};
 use tokio::net::TcpStream;
 
 use crate::config::LocalAuth;
@@ -35,10 +35,7 @@ pub(super) struct Proxy {
 }
 
 impl Proxy {
-    pub(super) fn new(
-        outbound: Arc<Outbound>,
-        auth: Arc<LocalAuth>,
-    ) -> Self {
+    pub(super) fn new(outbound: Arc<Outbound>, auth: Arc<LocalAuth>) -> Self {
         Self {
             outbound,
             auth,
@@ -60,10 +57,7 @@ impl Proxy {
             .await
     }
 
-    async fn request(
-        self,
-        mut request: Request<Incoming>,
-    ) -> hyper::Result<Response<Body>> {
+    async fn request(self, mut request: Request<Incoming>) -> hyper::Result<Response<Body>> {
         if self.auth.required() && !authorized(request.headers(), &self.auth) {
             let mut response = empty(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
             response.headers_mut().insert(
@@ -104,8 +98,14 @@ impl Proxy {
         let Ok(host) = HeaderValue::from_str(authority.as_str()) else {
             return Ok(empty(StatusCode::BAD_REQUEST));
         };
-        let default_port = if uri.scheme_str() == Some("https") { 443 } else { 80 };
-        let Some(target) = address(authority, Some(default_port)) else { return Ok(empty(StatusCode::BAD_REQUEST)); };
+        let default_port = if uri.scheme_str() == Some("https") {
+            443
+        } else {
+            80
+        };
+        let Some(target) = address(authority, Some(default_port)) else {
+            return Ok(empty(StatusCode::BAD_REQUEST));
+        };
         let client = if uri.scheme_str() == Some("https") {
             self.https
         } else {
@@ -117,10 +117,7 @@ impl Proxy {
         // RFC 9112: an absolute-form request's authority overrides Host.
         request.headers_mut().insert(header::HOST, host);
         request.headers_mut().append(header::VIA, via(version));
-        match client
-            .send_request(&self.outbound, target, request)
-            .await
-        {
+        match client.send_request(&self.outbound, target, request).await {
             Ok(mut response) => {
                 let received = response.version();
                 strip_hop_headers(response.headers_mut());

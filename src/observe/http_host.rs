@@ -45,10 +45,18 @@ fn hostname(value: &[u8]) -> Option<String> {
         None => value,
     };
     let host = host.strip_suffix('.').unwrap_or(host);
-    if host.is_empty() || host.len() > 253 || host.parse::<std::net::IpAddr>().is_ok()
-        || !host.split('.').all(|label| !label.is_empty() && label.len() <= 63
-            && !label.starts_with('-') && !label.ends_with('-')
-            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    if host.is_empty()
+        || host.len() > 253
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || !host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
     {
         return None;
     }
@@ -63,13 +71,19 @@ impl HostSniffer {
     fn finish(&mut self, valid: bool) {
         self.done = true;
         self.host_value = Vec::new();
-        if !valid { self.host = None; }
+        if !valid {
+            self.host = None;
+        }
     }
 
     pub(super) fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
-            if self.done { break; }
-            if !self.step(byte) { self.finish(false); }
+            if self.done {
+                break;
+            }
+            if !self.step(byte) {
+                self.finish(false);
+            }
         }
     }
 
@@ -97,7 +111,9 @@ impl HostSniffer {
             }
             Name if byte == b'\r' && self.name_len == 0 => EndLf,
             Name if token(byte) => {
-                self.name_matches &= b"host".get(self.name_len).is_some_and(|expected| byte.to_ascii_lowercase() == *expected);
+                self.name_matches &= b"host"
+                    .get(self.name_len)
+                    .is_some_and(|expected| byte.to_ascii_lowercase() == *expected);
                 // Only the four-byte Host name needs to be recognized.
                 self.name_len = (self.name_len + 1).min(5);
                 Name
@@ -105,7 +121,9 @@ impl HostSniffer {
             Name if byte == b':' && self.name_len != 0 => {
                 self.name_matches &= self.name_len == 4;
                 if self.name_matches {
-                    if self.host_seen { return false; }
+                    if self.host_seen {
+                        return false;
+                    }
                     self.host_seen = true;
                     self.trailing_space = false;
                 }
@@ -115,7 +133,9 @@ impl HostSniffer {
                 if self.name_matches {
                     self.host = hostname(&self.host_value);
                     self.host_value = Vec::new();
-                    if self.host.is_none() { return false; }
+                    if self.host.is_none() {
+                        return false;
+                    }
                 }
                 HeaderLf
             }
@@ -129,7 +149,9 @@ impl HostSniffer {
                 if self.name_matches {
                     // DNS name (including a root dot), colon, and decimal port.
                     // Unsupported authorities simply yield no metadata.
-                    if self.trailing_space || self.host_value.len() == 260 { return false; }
+                    if self.trailing_space || self.host_value.len() == 260 {
+                        return false;
+                    }
                     self.host_value.push(byte);
                 }
                 Value
@@ -167,7 +189,9 @@ mod tests {
     fn fragmented_header_ignores_other_fields_and_body() {
         let mut request = b"POST /path?secret=never-retained HTTP/1.1\r\nCookie: ".to_vec();
         request.extend(std::iter::repeat_n(b'x', 100_000));
-        request.extend_from_slice(b"\r\nhOsT:\tExample.COM.:8443 \t\r\nContent-Length: 99\r\n\r\nHost: body.invalid\r\n");
+        request.extend_from_slice(
+            b"\r\nhOsT:\tExample.COM.:8443 \t\r\nContent-Length: 99\r\n\r\nHost: body.invalid\r\n",
+        );
         for chunk in [1, 13, 4096, request.len()] {
             assert_eq!(sniff(&request, chunk).as_deref(), Some("example.com"));
         }

@@ -104,8 +104,20 @@ pub(super) async fn associate(
         Err(_) => return reply(&mut control, Reply::GeneralFailure, failure).await,
     };
     reply(&mut control, Reply::Succeeded, socket.local_addr()?).await?;
-    let (mut proxied, interval, mut proxy_keepalive) = UdpAssociationManager::new(outbound.context.clone(), Writer(socket.clone()), None, None, outbound.proxy.clone());
-    let (mut direct, _, mut direct_keepalive) = UdpAssociationManager::new(outbound.context.clone(), Writer(socket.clone()), None, None, outbound.direct.clone());
+    let (mut proxied, interval, mut proxy_keepalive) = UdpAssociationManager::new(
+        outbound.context.clone(),
+        Writer(socket.clone()),
+        None,
+        None,
+        outbound.proxy.clone(),
+    );
+    let (mut direct, _, mut direct_keepalive) = UdpAssociationManager::new(
+        outbound.context.clone(),
+        Writer(socket.clone()),
+        None,
+        None,
+        outbound.direct.clone(),
+    );
     let mut pins = LruCache::<Address, (bool, Address)>::with_expiry_duration(interval);
     let mut timer = time::interval(interval);
     let mut expected = Peer {

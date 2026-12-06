@@ -13,7 +13,9 @@ pub(crate) struct Observation {
 }
 
 fn suite() -> Option<Suite> {
-    let SupportedCipherSuite::Tls13(suite) = TLS13_AES_128_GCM_SHA256 else { return None; };
+    let SupportedCipherSuite::Tls13(suite) = TLS13_AES_128_GCM_SHA256 else {
+        return None;
+    };
     suite.quic_suite()
 }
 
@@ -27,12 +29,16 @@ fn varint(input: &mut &[u8]) -> Option<u64> {
     let first = *input.first()?;
     let size = 1usize << (first >> 6);
     let bytes = take(input, size)?;
-    Some(bytes[1..].iter().fold(u64::from(first & 0x3f), |v, &byte| (v << 8) | u64::from(byte)))
+    Some(bytes[1..].iter().fold(u64::from(first & 0x3f), |v, &byte| {
+        (v << 8) | u64::from(byte)
+    }))
 }
 
 fn connection_id<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     let length = usize::from(take(input, 1)?[0]);
-    if length > 20 { return None; }
+    if length > 20 {
+        return None;
+    }
     take(input, length)
 }
 
@@ -41,7 +47,9 @@ fn connection_id<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 /// Packet-number reconstruction and CRYPTO reassembly across packets require
 /// connection state and are intentionally not attempted here.
 pub(crate) fn inspect(data: &[u8]) -> Option<Observation> {
-    if data.len() < 1200 { return None; }
+    if data.len() < 1200 {
+        return None;
+    }
     let mut input = data;
     let first = take(&mut input, 1)?[0];
     let version = match (first & 0xf0, take(&mut input, 4)?) {
@@ -64,28 +72,40 @@ pub(crate) fn inspect(data: &[u8]) -> Option<Observation> {
     let mut first = first;
     let mut number = [0u8; 4];
     number.copy_from_slice(packet.get(pn_offset..sample_start)?);
-    keys.header.decrypt_in_place(sample, &mut first, &mut number).ok()?;
-    if first & 0x0c != 0 { return None; }
+    keys.header
+        .decrypt_in_place(sample, &mut first, &mut number)
+        .ok()?;
+    if first & 0x0c != 0 {
+        return None;
+    }
     let pn_len = usize::from(first & 3) + 1;
-    let packet_number = number[..pn_len].iter().fold(0u64, |v, &b| (v << 8) | u64::from(b));
+    let packet_number = number[..pn_len]
+        .iter()
+        .fold(0u64, |v, &b| (v << 8) | u64::from(b));
     let header_len = pn_offset.checked_add(pn_len)?;
     let mut header = packet.get(..header_len)?.to_vec();
     header[0] = first;
     header[pn_offset..].copy_from_slice(&number[..pn_len]);
     let mut payload = packet.get(header_len..)?.to_vec();
-    let plaintext = keys.packet.decrypt_in_place(packet_number, &header, &mut payload).ok()?;
+    let plaintext = keys
+        .packet
+        .decrypt_in_place(packet_number, &header, &mut payload)
+        .ok()?;
 
     // A valid Initial tag is only packet-format evidence: the Initial keys
     // are public, so this is not peer authentication.
-    Some(Observation { host: client_hello(plaintext) })
+    Some(Observation {
+        host: client_hello(plaintext),
+    })
 }
 
 fn client_hello(mut frames: &[u8]) -> Option<String> {
     let mut fragments = Vec::new();
     while !frames.is_empty() {
         match varint(&mut frames)? {
-            0 | 1 => {}, // PADDING, PING
-            kind @ (2 | 3) => { // ACK and ACK_ECN
+            0 | 1 => {} // PADDING, PING
+            kind @ (2 | 3) => {
+                // ACK and ACK_ECN
                 varint(&mut frames)?; // largest acknowledged
                 varint(&mut frames)?; // delay
                 let ranges = varint(&mut frames)?;
@@ -95,16 +115,22 @@ fn client_hello(mut frames: &[u8]) -> Option<String> {
                     varint(&mut frames)?; // range
                 }
                 if kind == 3 {
-                    for _ in 0..3 { varint(&mut frames)?; }
+                    for _ in 0..3 {
+                        varint(&mut frames)?;
+                    }
                 }
             }
-            6 => { // CRYPTO
+            6 => {
+                // CRYPTO
                 let offset = usize::try_from(varint(&mut frames)?).ok()?;
                 let len = usize::try_from(varint(&mut frames)?).ok()?;
                 let bytes = take(&mut frames, len)?;
-                if !bytes.is_empty() { fragments.push((offset, bytes)); }
+                if !bytes.is_empty() {
+                    fragments.push((offset, bytes));
+                }
             }
-            0x1c => { // Transport CONNECTION_CLOSE
+            0x1c => {
+                // Transport CONNECTION_CLOSE
                 varint(&mut frames)?;
                 varint(&mut frames)?;
                 let len = usize::try_from(varint(&mut frames)?).ok()?;
@@ -118,13 +144,22 @@ fn client_hello(mut frames: &[u8]) -> Option<String> {
     fragments.sort_unstable_by_key(|&(offset, _)| offset);
     let mut hello = Vec::new();
     for (offset, bytes) in fragments {
-        if offset > hello.len() { return None; }
+        if offset > hello.len() {
+            return None;
+        }
         let overlap = (hello.len() - offset).min(bytes.len());
-        if hello[offset..offset + overlap] != bytes[..overlap] { return None; }
+        if hello[offset..offset + overlap] != bytes[..overlap] {
+            return None;
+        }
         hello.extend_from_slice(&bytes[overlap..]);
     }
-    if *hello.first()? != 1 { return None; }
-    let length = hello.get(1..4)?.iter().fold(0usize, |v, &b| (v << 8) | usize::from(b));
+    if *hello.first()? != 1 {
+        return None;
+    }
+    let length = hello
+        .get(1..4)?
+        .iter()
+        .fold(0usize, |v, &b| (v << 8) | usize::from(b));
     // Shared TLS parser also suppresses ECH outer SNI.
     super::parse_hello_sni(hello.get(4..4 + length)?).map(str::to_ascii_lowercase)
 }
@@ -151,9 +186,21 @@ mod sniffing_tests {
 
     fn hello(ech: bool) -> Vec<u8> {
         let hostname = b"Example.COM";
-        let mut extensions = vec![0, 0, 0, (hostname.len() + 5) as u8, 0, (hostname.len() + 3) as u8, 0, 0, hostname.len() as u8];
+        let mut extensions = vec![
+            0,
+            0,
+            0,
+            (hostname.len() + 5) as u8,
+            0,
+            (hostname.len() + 3) as u8,
+            0,
+            0,
+            hostname.len() as u8,
+        ];
         extensions.extend_from_slice(hostname);
-        if ech { extensions.extend_from_slice(&[0xfe, 0x0d, 0, 0]); }
+        if ech {
+            extensions.extend_from_slice(&[0xfe, 0x0d, 0, 0]);
+        }
         let mut body = vec![3, 3];
         body.extend_from_slice(&[0; 32]);
         body.extend_from_slice(&[0, 0, 2, 0x13, 1, 1, 0]);
@@ -188,13 +235,22 @@ mod sniffing_tests {
         header.extend_from_slice(&number[4 - pn_len..]);
         let mut payload = frames.to_vec();
         payload.resize(payload_len, 0);
-        let tag = keys.packet.encrypt_in_place(2, &header, &mut payload).unwrap();
+        let tag = keys
+            .packet
+            .encrypt_in_place(2, &header, &mut payload)
+            .unwrap();
         header.extend_from_slice(&payload);
         header.extend_from_slice(tag.as_ref());
         let sample_start = pn_offset + 4;
         let sample = header[sample_start..sample_start + keys.header.sample_len()].to_vec();
         let (first, rest) = header.split_first_mut().unwrap();
-        keys.header.encrypt_in_place(&sample, first, &mut rest[pn_offset - 1..pn_offset - 1 + pn_len]).unwrap();
+        keys.header
+            .encrypt_in_place(
+                &sample,
+                first,
+                &mut rest[pn_offset - 1..pn_offset - 1 + pn_len],
+            )
+            .unwrap();
         assert_eq!(header.len(), 1200);
         header
     }
@@ -208,7 +264,10 @@ mod sniffing_tests {
         for version in [Version::V1, Version::V2] {
             for pn_len in [1, 2, 4] {
                 let datagram = packet(version, &frames, pn_len);
-                assert_eq!(inspect(&datagram).unwrap().host.as_deref(), Some("example.com"));
+                assert_eq!(
+                    inspect(&datagram).unwrap().host.as_deref(),
+                    Some("example.com")
+                );
             }
         }
     }
@@ -231,7 +290,10 @@ mod sniffing_tests {
         assert!(inspect(&[0; 1200]).is_none());
         let mut coalesced = valid;
         coalesced.extend_from_slice(&[0x40; 32]);
-        assert_eq!(inspect(&coalesced).unwrap().host.as_deref(), Some("example.com"));
+        assert_eq!(
+            inspect(&coalesced).unwrap().host.as_deref(),
+            Some("example.com")
+        );
     }
 
     #[test]
@@ -239,16 +301,31 @@ mod sniffing_tests {
         let handshake = hello(false);
         let mut partial = Vec::new();
         crypto(&mut partial, 1, &handshake[1..]);
-        assert!(inspect(&packet(Version::V1, &partial, 1)).unwrap().host.is_none());
+        assert!(
+            inspect(&packet(Version::V1, &partial, 1))
+                .unwrap()
+                .host
+                .is_none()
+        );
         let mut conflict = Vec::new();
         crypto(&mut conflict, 0, &handshake);
         crypto(&mut conflict, 3, &[0xff]);
-        assert!(inspect(&packet(Version::V1, &conflict, 1)).unwrap().host.is_none());
+        assert!(
+            inspect(&packet(Version::V1, &conflict, 1))
+                .unwrap()
+                .host
+                .is_none()
+        );
         let malformed = [6, 0, 63, 1];
         // Padding would otherwise hide a short frame, so test the frame parser directly.
         assert!(client_hello(&malformed).is_none());
         let mut ech = Vec::new();
         crypto(&mut ech, 0, &hello(true));
-        assert!(inspect(&packet(Version::V2, &ech, 2)).unwrap().host.is_none());
+        assert!(
+            inspect(&packet(Version::V2, &ech, 2))
+                .unwrap()
+                .host
+                .is_none()
+        );
     }
 }

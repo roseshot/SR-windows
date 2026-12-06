@@ -2,9 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::route_policy::{
-    CandidateCacheEvent, DecisionReason, Route, RouteDecision,
-};
+use crate::route_policy::{CandidateCacheEvent, DecisionReason, Route, RouteDecision};
 
 #[derive(Default)]
 pub struct RouteStats {

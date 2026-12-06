@@ -2,8 +2,8 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 
-use serde::{Deserialize, Serialize};
 use crate::dns_engine::DnsEcs;
+use serde::{Deserialize, Serialize};
 use shadowsocks::config::Mode;
 use shadowsocks_service::{
     config::{Config, DnsConfig, LocalConfig, LocalInstanceConfig, ProtocolType},

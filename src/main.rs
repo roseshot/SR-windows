@@ -6,8 +6,8 @@ mod config;
 mod dns;
 mod dns_engine;
 mod downloads;
-mod geoip;
 mod generation;
+mod geoip;
 mod inbound;
 #[cfg(windows)]
 mod instance;

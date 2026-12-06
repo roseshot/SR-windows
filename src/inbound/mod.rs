@@ -7,9 +7,9 @@ mod udp;
 
 use std::{io, sync::Arc};
 
+use crate::outbound::Outbound;
 use shadowsocks::{config::ServerAddr, net::TcpListener};
 use shadowsocks_service::config::{LocalConfig, ProtocolType};
-use crate::outbound::Outbound;
 use std::{future::Future, pin::Pin};
 
 pub(crate) type ListenerRun = Pin<Box<dyn Future<Output = io::Result<()>> + Send>>;

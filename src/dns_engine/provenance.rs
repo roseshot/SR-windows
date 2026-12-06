@@ -42,19 +42,22 @@ impl Provenance {
             self.entries.retain(|_, entry| entry.expires > now);
         }
         if self.entries.len() < CAPACITY {
-            self.entries.insert(ip, Entry {
-                name: name.clone(),
-                proxy,
-                ambiguous: false,
-                expires,
-            });
+            self.entries.insert(
+                ip,
+                Entry {
+                    name: name.clone(),
+                    proxy,
+                    ambiguous: false,
+                    expires,
+                },
+            );
         }
     }
 
     pub(crate) fn requires_proxy(&self, ip: IpAddr, now: Instant) -> bool {
-        self.entries.get(&ip).is_some_and(|entry| {
-            entry.expires > now && (entry.proxy || entry.ambiguous)
-        })
+        self.entries
+            .get(&ip)
+            .is_some_and(|entry| entry.expires > now && (entry.proxy || entry.ambiguous))
     }
 
     #[cfg(test)]
@@ -96,7 +99,13 @@ mod provenance_tests {
         cache.observe(ip, &name, true, 0, now);
         assert!(!cache.requires_proxy(ip, now));
         for n in 0..(CAPACITY + 10) {
-            cache.observe(std::net::Ipv4Addr::from(n as u32).into(), &name, true, 60, now);
+            cache.observe(
+                std::net::Ipv4Addr::from(n as u32).into(),
+                &name,
+                true,
+                60,
+                now,
+            );
         }
         assert_eq!(cache.entries.len(), CAPACITY);
     }

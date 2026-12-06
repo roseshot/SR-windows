@@ -3,11 +3,11 @@
 
 use std::{io, net::SocketAddr, sync::Arc};
 
+use crate::outbound::{Outbound, Tunnel};
 use shadowsocks::relay::socks5::{
     Address, HandshakeRequest, HandshakeResponse, PasswdAuthRequest, PasswdAuthResponse, Reply,
     TcpResponseHeader,
 };
-use crate::outbound::{Outbound, Tunnel};
 use tokio::{io::AsyncReadExt, net::TcpStream};
 
 use crate::config::LocalAuth;
