@@ -10,7 +10,7 @@ Use English for repository content and commit messages.
 - Use rustdoc for module contracts and public interfaces. Use inline comments only for non-obvious reasoning, invariants, platform constraints, or safety requirements.
 - Do not restate straightforward code in comments.
 - Do not include real server credentials or share URLs in tests, logs, examples, or commits.
-- Run `python scripts/prepare-core.py` before Cargo commands. Format Silvroute with `cargo fmt --package silvroute`, then run cargo clippy and cargo test before committing. See [patch maintenance](patches/shadowsocks-rust/README.md) for upstream changes. Verify tray behavior and proxy lifecycle on Windows before releasing.
+- Run `python scripts/prepare-core.py` before Cargo commands. Format Silvroute with `cargo fmt --package silvroute`, then run cargo clippy and cargo test before committing. See [patch maintenance](patches/shadowsocks-rust/README.md) for upstream changes. Verify the proxy lifecycle on Windows, Linux and macOS and native desktop integrations on the platforms where they are implemented before releasing.
 
 ## Commit messages
 

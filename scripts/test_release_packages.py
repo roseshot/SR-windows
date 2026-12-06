@@ -27,10 +27,21 @@ def elf(machine=62):
     return bytes(data)
 
 
+def macho(machine=0x0100000c):
+    data = bytearray(64)
+    data[:4] = b"\xcf\xfa\xed\xfe"
+    struct.pack_into("<I", data, 4, machine)
+    struct.pack_into("<I", data, 12, 2)
+    return bytes(data)
+
+
 class PackageChecks(unittest.TestCase):
     def test_architectures(self):
         binary_header(io.BytesIO(pe()), "pe", 0x8664, "x64")
         binary_header(io.BytesIO(elf(183)), "elf", 183, "arm64")
+        binary_header(io.BytesIO(macho()), "macho", 0x0100000c, "macos-arm64")
+        with self.assertRaises(ValueError):
+            binary_header(io.BytesIO(macho(0x01000007)), "macho", 0x0100000c, "wrong")
         with self.assertRaises(ValueError):
             binary_header(io.BytesIO(pe(0x14c)), "pe", 0x8664, "wrong")
         with self.assertRaises(ValueError):

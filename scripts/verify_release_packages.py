@@ -30,11 +30,18 @@ def binary_header(stream, kind, machine, label):
                 and struct.unpack_from("<H", signature, 4)[0] == machine
                 and struct.unpack_from("<H", signature, 24)[0] == 0x20b,
                 f"Expected PE32+ machine {machine:#x}: {label}")
-    else:
+    elif kind == "macho":
+        require(len(header) == 64 and header[:4] == b"\xcf\xfa\xed\xfe"
+                and struct.unpack_from("<I", header, 4)[0] == machine
+                and struct.unpack_from("<I", header, 12)[0] == 2,
+                f"Expected little-endian executable Mach-O64 machine {machine:#x}: {label}")
+    elif kind == "elf":
         require(len(header) == 64 and header[:6] == b"\x7fELF\x02\x01"
                 and header[6] == 1 and struct.unpack_from("<H", header, 18)[0] == machine
                 and struct.unpack_from("<H", header, 16)[0] in (2, 3),
                 f"Expected little-endian executable ELF64 machine {machine}: {label}")
+    else:
+        raise ValueError(f"Unknown executable format: {kind}")
 
 
 def safe_name(name):
@@ -130,7 +137,21 @@ def verify(dist, core, client_license):
         verify_tar(dist / f"shadowsocks-rust-patched-linux-{arch}.tar.gz", {
             **common, **templates, "ssserver": ("elf", machine), "ssservice": ("elf", machine),
         })
-    print("Verified release PE/ELF architectures, exact archive members, embedded receipts, licenses and systemd templates.")
+    client_common = {
+        "LICENSE.txt": client_license.read_bytes(),
+        "LICENSE-shadowsocks-rust.txt": license_bytes,
+        "config.example.toml": (client_license.parent / "config.example.toml").read_bytes(),
+        "UPSTREAM.json": receipt,
+    }
+    for platform, kind, machine in (
+        ("linux-x64", "elf", 62),
+        ("linux-arm64", "elf", 183),
+        ("macos-arm64", "macho", 0x0100000c),
+    ):
+        verify_tar(dist / f"silvroute-{platform}.tar.gz", {
+            **client_common, "silvroute": (kind, machine),
+        })
+    print("Verified release PE/ELF/Mach-O architectures, exact archive members, embedded receipts, licenses and systemd templates.")
 
 
 if __name__ == "__main__":

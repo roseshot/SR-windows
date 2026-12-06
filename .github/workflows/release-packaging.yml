@@ -1,4 +1,4 @@
-name: Windows Release Packaging
+name: Release Packaging
 
 on:
   push:
@@ -14,7 +14,7 @@ concurrency:
 jobs:
   validate:
     name: Validate selected upstream and patches before packaging
-    uses: ./.github/workflows/windows-validation.yml
+    uses: ./.github/workflows/platform-validation.yml
 
   draft:
     needs: validate
@@ -103,7 +103,7 @@ jobs:
     needs: draft
     permissions:
       contents: write
-    name: Package patched Linux server and services (${{ matrix.arch }})
+    name: Package Linux client and patched services (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -113,7 +113,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
@@ -128,6 +128,12 @@ jobs:
           rustup default "$toolchain"
           rustc --version
           cargo --version
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev
+      - name: Build optimized native client
+        run: cargo build --locked --release
       - name: Build patched Linux server and services
         run: cargo build --locked --manifest-path .upstream/shadowsocks-rust/Cargo.toml --target-dir target/patched-core --release --no-default-features --features service,logging,hickory-dns,dns-over-tls,dns-over-https,local-http-rustls,local-dns,multi-threaded,aead-cipher,aead-cipher-2022 --bin ssserver --bin ssservice
       - name: Package Linux binaries and unmodified upstream systemd templates
@@ -144,7 +150,54 @@ jobs:
           cp core-input/UPSTREAM.json core-package/UPSTREAM.json
           tar -C core-package -czf "dist/shadowsocks-rust-patched-linux-$ARCH.tar.gz" .
           cp core-input/UPSTREAM.json "dist/linux-$ARCH-core.json"
+          mkdir -p client-package
+          cp target/release/silvroute client-package/
+          cp LICENSE client-package/LICENSE.txt
+          cp .upstream/shadowsocks-rust/LICENSE client-package/LICENSE-shadowsocks-rust.txt
+          cp config.example.toml core-input/UPSTREAM.json client-package/
+          tar -C client-package -czf "dist/silvroute-linux-$ARCH.tar.gz" .
       - name: Upload Linux release assets directly to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$RELEASE_TAG" dist/*
+
+  macos:
+    needs: draft
+    permissions:
+      contents: write
+    name: Package native macOS ARM64 client
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          toolchain=$(cat upstream/rust-toolchain.txt)
+          rustup toolchain install "$toolchain" --profile minimal
+          rustup default "$toolchain"
+      - name: Prepare pinned upstream core
+        run: python3 scripts/prepare-core.py --output core-input
+      - name: Build optimized native client
+        run: cargo build --locked --release
+      - name: Package macOS portable executable and licenses
+        run: |
+          set -euo pipefail
+          mkdir -p dist client-package
+          cp target/release/silvroute client-package/
+          cp LICENSE client-package/LICENSE.txt
+          cp .upstream/shadowsocks-rust/LICENSE client-package/LICENSE-shadowsocks-rust.txt
+          cp config.example.toml core-input/UPSTREAM.json client-package/
+          COPYFILE_DISABLE=1 tar -C client-package -czf dist/silvroute-macos-arm64.tar.gz .
+          cp core-input/UPSTREAM.json dist/macos-arm64-core.json
+      - name: Upload macOS release assets directly to draft
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
@@ -156,7 +209,7 @@ jobs:
 
   publish:
     name: Verify and complete coordinated draft release
-    needs: [windows, linux]
+    needs: [windows, linux, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -173,7 +226,7 @@ jobs:
           set -euo pipefail
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
           mkdir -p dist
-          gh release download "$RELEASE_TAG" --dir dist --pattern 'silvroute.exe' --pattern 'LICENSE-Silvroute.txt' --pattern 'shadowsocks-rust-patched-*.zip' --pattern 'shadowsocks-rust-patched-linux-*.tar.gz' --pattern '*-core.json'
+          gh release download "$RELEASE_TAG" --dir dist --pattern 'silvroute.exe' --pattern 'silvroute-*.tar.gz' --pattern 'LICENSE-Silvroute.txt' --pattern 'shadowsocks-rust-patched-*.zip' --pattern 'shadowsocks-rust-patched-linux-*.tar.gz' --pattern '*-core.json'
       - name: Materialize exact corresponding core source
         run: |
           set -euo pipefail
@@ -182,7 +235,7 @@ jobs:
           tree=$(git -C "$core" write-tree)
           git -C "$core" archive --format=tar.gz --prefix=shadowsocks-rust-patched/ "$tree" > dist/shadowsocks-rust-patched-source.tar.gz
           cp core-input/UPSTREAM.json dist/UPSTREAM.json
-          for receipt in windows-core.json linux-x64-core.json linux-arm64-core.json; do
+          for receipt in windows-core.json linux-x64-core.json linux-arm64-core.json macos-arm64-core.json; do
             cmp dist/UPSTREAM.json "dist/$receipt"
             rm "dist/$receipt"
           done
@@ -192,10 +245,10 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          for name in silvroute.exe LICENSE-Silvroute.txt shadowsocks-rust-patched-windows-x64.zip shadowsocks-rust-patched-linux-x64.tar.gz shadowsocks-rust-patched-linux-arm64.tar.gz shadowsocks-rust-patched-source.tar.gz UPSTREAM.json; do
+          for name in silvroute.exe LICENSE-Silvroute.txt silvroute-linux-x64.tar.gz silvroute-linux-arm64.tar.gz silvroute-macos-arm64.tar.gz shadowsocks-rust-patched-windows-x64.zip shadowsocks-rust-patched-linux-x64.tar.gz shadowsocks-rust-patched-linux-arm64.tar.gz shadowsocks-rust-patched-source.tar.gz UPSTREAM.json; do
             test -s "$name"
           done
-          sha256sum silvroute.exe LICENSE-Silvroute.txt shadowsocks-rust-patched-*.zip shadowsocks-rust-patched-*.tar.gz UPSTREAM.json > SHA256SUMS.txt
+          sha256sum silvroute.exe LICENSE-Silvroute.txt silvroute-*.tar.gz shadowsocks-rust-patched-*.zip shadowsocks-rust-patched-*.tar.gz UPSTREAM.json > SHA256SUMS.txt
       - name: Complete verified draft release (never publish automatically)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -205,10 +258,10 @@ jobs:
           set -euo pipefail
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
           gh release upload "$RELEASE_TAG" dist/shadowsocks-rust-patched-source.tar.gz dist/UPSTREAM.json dist/SHA256SUMS.txt
-          for receipt in windows-core.json linux-x64-core.json linux-arm64-core.json; do
+          for receipt in windows-core.json linux-x64-core.json linux-arm64-core.json macos-arm64-core.json; do
             gh release delete-asset "$RELEASE_TAG" "$receipt" --yes
           done
-          expected=$(printf '%s\n' silvroute.exe LICENSE-Silvroute.txt shadowsocks-rust-patched-windows-x64.zip shadowsocks-rust-patched-linux-x64.tar.gz shadowsocks-rust-patched-linux-arm64.tar.gz shadowsocks-rust-patched-source.tar.gz UPSTREAM.json SHA256SUMS.txt | sort)
+          expected=$(printf '%s\n' silvroute.exe LICENSE-Silvroute.txt silvroute-linux-x64.tar.gz silvroute-linux-arm64.tar.gz silvroute-macos-arm64.tar.gz shadowsocks-rust-patched-windows-x64.zip shadowsocks-rust-patched-linux-x64.tar.gz shadowsocks-rust-patched-linux-arm64.tar.gz shadowsocks-rust-patched-source.tar.gz UPSTREAM.json SHA256SUMS.txt | sort)
           actual=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | sort)
           test "$expected" = "$actual"
           gh release edit "$RELEASE_TAG" --draft --title "$RELEASE_TAG" --notes "All automated packaging and controlled release gates passed. Review binaries and licenses before publishing. See SHA256SUMS.txt."

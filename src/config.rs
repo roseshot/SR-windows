@@ -18,9 +18,8 @@ pub const METHODS: &[&str] = &[
 ];
 
 /// Prevent credentials from appearing in derived debug output, including UI messages.
-#[derive(Clone, Default)]
-#[cfg_attr(windows, derive(serde::Deserialize, serde::Serialize))]
-#[cfg_attr(windows, serde(transparent))]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
 pub struct Secret(pub String);
 
 impl fmt::Debug for Secret {
@@ -30,9 +29,8 @@ impl fmt::Debug for Secret {
 }
 
 /// Local proxy credentials, independent of the selected Shadowsocks server.
-#[derive(Clone, Default)]
-#[cfg_attr(windows, derive(serde::Deserialize, serde::Serialize))]
-#[cfg_attr(windows, serde(deny_unknown_fields))]
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct LocalAuth {
     pub username: String,
     pub password: Secret,

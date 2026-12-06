@@ -9,7 +9,7 @@ on:
       - '.github/workflows/purge-actions-artifacts.yml'
   workflow_dispatch:
   workflow_run:
-    workflows: ["Windows Validation", "Windows Release Packaging", "Push on main"]
+    workflows: ["Platform Validation", "Release Packaging", "Push on main"]
     types: [completed]
 
 permissions:

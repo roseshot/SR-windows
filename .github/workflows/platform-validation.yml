@@ -1,4 +1,4 @@
-name: Windows Validation
+name: Platform Validation
 
 on:
   push:
@@ -21,7 +21,7 @@ on:
     - cron: "21 4 * * 2"
 
 concurrency:
-  group: windows-validation-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}-${{ inputs.upstream_tag || 'selected' }}
+  group: platform-validation-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}-${{ inputs.upstream_tag || 'selected' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -190,6 +190,63 @@ jobs:
             Write-Output "Client Cargo.lock SHA256: $((Get-FileHash Cargo.lock -Algorithm SHA256).Hash)"
           }
       - name: Verify selected client lockfile stayed unchanged
+        if: ${{ always() && needs.prepare.outputs.candidate_tag == '' }}
+        run: git diff --exit-code -- Cargo.lock
+
+  unix-client:
+    needs: prepare
+    name: Validate native client (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            platform: linux-x64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+          - runner: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Linux desktop build and test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev xvfb xauth
+      - name: Install resolved Rust toolchain
+        env:
+          TOOLCHAIN: ${{ needs.prepare.outputs.toolchain }}
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal --component clippy
+          rustup default "$TOOLCHAIN"
+      - name: Prepare and verify upstream independently
+        env:
+          CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
+          RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          args=(--output core-input)
+          if [ -n "$CANDIDATE_TAG" ]; then args+=(--tag "$CANDIDATE_TAG"); fi
+          python3 scripts/prepare-core.py "${args[@]}"
+          echo "$RECEIPT_SHA256  core-input/UPSTREAM.json" | shasum -a 256 -c
+          if [ -n "$CANDIDATE_TAG" ]; then cargo generate-lockfile; fi
+      - name: Lint native client
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test shared application and worker
+        run: cargo test --locked --all-targets
+      - name: Link native application
+        run: cargo build --locked
+      - name: Build loopback fixture server
+        if: runner.os == 'Linux'
+        run: cargo build --locked --manifest-path .upstream/shadowsocks-rust/Cargo.toml --target-dir target/workload-server --no-default-features --features server,hickory-dns,aead-cipher,aead-cipher-2022 --bin ssserver
+      - name: Exercise native Linux client under Xvfb
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python3 scripts/validate-dns-sources.py --executable target/debug/silvroute --server target/workload-server/debug/ssserver
+      - name: Verify selected lockfile
         if: ${{ always() && needs.prepare.outputs.candidate_tag == '' }}
         run: git diff --exit-code -- Cargo.lock
 

@@ -32,21 +32,13 @@ pub enum Message {
     Export,
     TestProxy(u64),
     LatencyResult(u64, u64, Option<u128>),
-    #[cfg(windows)]
     SubscriptionUrl(Secret),
-    #[cfg(windows)]
     FetchSubscription,
-    #[cfg(windows)]
     RefreshSubscription,
-    #[cfg(windows)]
     SubscriptionResult(Secret, Result<Secret, String>),
-    #[cfg(windows)]
     UpdateRules,
-    #[cfg(windows)]
     RulesUpdated(Result<(), String>),
-    #[cfg(windows)]
     RoutingEnabled(bool),
-    #[cfg(windows)]
     DirectGeoip(bool),
     #[cfg(windows)]
     SystemProxy(bool),
@@ -54,25 +46,15 @@ pub enum Message {
     StartOnLogin(bool),
     #[cfg(windows)]
     StartMinimized(bool),
-    #[cfg(windows)]
     StartProxyOnLogin(bool),
-    #[cfg(windows)]
     DefaultRoute(crate::routing::DefaultRoute),
-    #[cfg(windows)]
     DirectRules(String),
-    #[cfg(windows)]
     ProxyRules(String),
-    #[cfg(windows)]
     ApplyRules,
-    #[cfg(windows)]
     DnsEnabled(bool),
-    #[cfg(windows)]
     DirectEcs(String),
-    #[cfg(windows)]
     ProxyEcs(String),
-    #[cfg(windows)]
     ApplyEcs,
-    #[cfg(windows)]
     ResetLearning,
     Start,
     Stop,
@@ -81,12 +63,10 @@ pub enum Message {
     CloseRequested(window::Id),
     Hide,
     Quit,
+    #[cfg(windows)]
     ProxySettings,
-    #[cfg(windows)]
     SaveProfile,
-    #[cfg(windows)]
     LoadProfile,
-    #[cfg(windows)]
     DeleteProfile,
 }
 
@@ -107,22 +87,15 @@ pub struct App {
     local_username: String,
     local_password: Secret,
     pending_switch: Option<u64>,
-    #[cfg(windows)]
     auto_save: bool,
     share_url: Secret,
     latency: std::collections::HashMap<u64, String>,
     probe_generation: u64,
-    #[cfg(windows)]
     subscription_url: Secret,
-    #[cfg(windows)]
     downloading: bool,
-    #[cfg(windows)]
     direct_rules: String,
-    #[cfg(windows)]
     proxy_rules: String,
-    #[cfg(windows)]
     direct_ecs: String,
-    #[cfg(windows)]
     proxy_ecs: String,
     worker: Option<Worker>,
     traffic: crate::traffic::Traffic,
@@ -132,7 +105,6 @@ pub struct App {
     login_registered: bool,
     #[cfg(windows)]
     recovery_failed: bool,
-    #[cfg(windows)]
     startup_pending: bool,
     status: Status,
     notice: String,
@@ -145,7 +117,6 @@ pub struct App {
 impl App {
     pub fn new() -> Self {
         let mut app = Self::default();
-        #[cfg(windows)]
         match crate::storage::load() {
             Ok(Some(list)) => {
                 app.proxies = list;
@@ -161,9 +132,9 @@ impl App {
             app.notice = error;
             app.recovery_failed = true;
         }
+        app.startup_pending = std::env::args_os().any(|arg| arg == "--startup");
         #[cfg(windows)]
         {
-            app.startup_pending = std::env::args_os().any(|arg| arg == "--startup");
             match crate::startup::enabled() {
                 Ok(enabled) => app.login_registered = enabled,
                 Err(error) => app.notice = error,
@@ -176,13 +147,10 @@ impl App {
         self.local_username
             .clone_from(&self.proxies.local_auth.username);
         self.local_password = self.proxies.local_auth.password.clone();
-        #[cfg(windows)]
-        {
-            self.direct_rules = self.proxies.routing.direct.join(", ");
-            self.proxy_rules = self.proxies.routing.proxy.join(", ");
-            self.direct_ecs = self.proxies.dns.direct_ecs.clone();
-            self.proxy_ecs = self.proxies.dns.proxy_ecs.clone();
-        }
+        self.direct_rules = self.proxies.routing.direct.join(", ");
+        self.proxy_rules = self.proxies.routing.proxy.join(", ");
+        self.direct_ecs = self.proxies.dns.direct_ecs.clone();
+        self.proxy_ecs = self.proxies.dns.proxy_ecs.clone();
         if let Some(proxy) = self.proxies.active() {
             self.name = proxy.name.clone();
             self.profile = proxy.profile.clone();
@@ -195,7 +163,6 @@ impl App {
     fn changed(&mut self, notice: &str) {
         self.notice = notice.into();
         self.invalidate_probes();
-        #[cfg(windows)]
         if self.auto_save
             && let Err(error) = crate::storage::save(&self.proxies)
         {
@@ -215,32 +182,27 @@ impl App {
             .active()
             .ok_or_else(|| "Add or select a proxy first.".to_owned())
             .and_then(|proxy| self.proxies.build(&proxy.profile))
-            .and_then(|config| {
+            .and_then(|mut config| {
                 #[cfg(windows)]
-                {
-                    let port = if self.proxies.system_proxy {
-                        Some(crate::config::parse_port(&self.proxies.http_port, "HTTP")?)
-                    } else {
-                        None
-                    };
-                    let mut config = config;
-                    self.proxies.dns.apply(
-                        &mut config,
-                        crate::config::parse_port(&self.proxies.socks_port, "SOCKS5")?,
-                        crate::config::parse_port(&self.proxies.http_port, "HTTP")?,
-                    )?;
-                    Worker::start(
-                        config,
-                        self.proxies.local_auth.clone(),
-                        self.proxies.dns.ecs()?,
-                        self.proxies.routing.clone(),
-                        port,
-                    )
-                }
+                let port = if self.proxies.system_proxy {
+                    Some(crate::config::parse_port(&self.proxies.http_port, "HTTP")?)
+                } else {
+                    None
+                };
                 #[cfg(not(windows))]
-                {
-                    Worker::start(config, self.proxies.local_auth.clone(), Default::default())
-                }
+                let port = None;
+                self.proxies.dns.apply(
+                    &mut config,
+                    crate::config::parse_port(&self.proxies.socks_port, "SOCKS5")?,
+                    crate::config::parse_port(&self.proxies.http_port, "HTTP")?,
+                )?;
+                Worker::start(
+                    config,
+                    self.proxies.local_auth.clone(),
+                    self.proxies.dns.ecs()?,
+                    self.proxies.routing.clone(),
+                    port,
+                )
             });
         match result {
             Ok(worker) => {
@@ -365,7 +327,6 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            #[cfg(windows)]
             Message::SaveProfile if self.worker.is_none() => {
                 match crate::storage::save(&self.proxies) {
                     Ok(()) => {
@@ -375,7 +336,6 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            #[cfg(windows)]
             Message::LoadProfile if self.worker.is_none() => {
                 self.notice = match crate::storage::load() {
                     Ok(Some(list)) => {
@@ -389,7 +349,6 @@ impl App {
                     Err(error) => error,
                 };
             }
-            #[cfg(windows)]
             Message::DeleteProfile if self.worker.is_none() => {
                 self.notice = match crate::storage::delete() {
                     Ok(()) => {
@@ -431,16 +390,13 @@ impl App {
                     );
                 }
             }
-            #[cfg(windows)]
             Message::SubscriptionUrl(url) => self.subscription_url = url,
-            #[cfg(windows)]
             Message::RefreshSubscription if self.worker.is_none() && !self.downloading => {
                 if let Some(source) = self.proxies.active().and_then(|p| p.subscription.as_ref()) {
                     self.subscription_url = source.clone();
                     return self.update(Message::FetchSubscription);
                 }
             }
-            #[cfg(windows)]
             Message::FetchSubscription if self.worker.is_none() && !self.downloading => {
                 self.downloading = true;
                 let url = Secret(self.subscription_url.0.trim().to_owned());
@@ -454,7 +410,6 @@ impl App {
                     move |result| Message::SubscriptionResult(source.clone(), result),
                 );
             }
-            #[cfg(windows)]
             Message::SubscriptionResult(source, result) => {
                 self.downloading = false;
                 self.notice = match result
@@ -469,7 +424,6 @@ impl App {
                     Err(error) => error,
                 };
             }
-            #[cfg(windows)]
             Message::UpdateRules if self.worker.is_none() && !self.downloading => {
                 self.downloading = true;
                 let include_geoip = self.proxies.routing.direct_geoip;
@@ -484,7 +438,6 @@ impl App {
                     Message::RulesUpdated,
                 );
             }
-            #[cfg(windows)]
             Message::RulesUpdated(result) => {
                 self.downloading = false;
                 self.notice = result
@@ -506,7 +459,6 @@ impl App {
                 self.proxies.start_minimized = enabled;
                 self.changed("Startup window setting updated.");
             }
-            #[cfg(windows)]
             Message::StartProxyOnLogin(enabled) if self.worker.is_none() => {
                 self.proxies.start_proxy_on_login = enabled;
                 self.changed("Startup proxy setting updated.");
@@ -516,19 +468,16 @@ impl App {
                 self.proxies.system_proxy = enabled;
                 self.changed("System proxy setting updated.");
             }
-            #[cfg(windows)]
             Message::RoutingEnabled(enabled) if self.worker.is_none() => {
                 self.proxies.routing.enabled = enabled;
                 self.changed("Routing setting updated.");
             }
-            #[cfg(windows)]
             Message::DirectGeoip(enabled) if self.worker.is_none() => {
                 self.proxies.routing.direct_geoip = enabled;
                 self.changed(
                     "Direct domain GeoIP option updated. Update routing databases if needed.",
                 );
             }
-            #[cfg(windows)]
             Message::DnsEnabled(enabled) if self.worker.is_none() => {
                 let mut staged = self.proxies.clone();
                 staged.dns.enabled = enabled;
@@ -540,11 +489,8 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            #[cfg(windows)]
             Message::DirectEcs(value) if self.worker.is_none() => self.direct_ecs = value,
-            #[cfg(windows)]
             Message::ProxyEcs(value) if self.worker.is_none() => self.proxy_ecs = value,
-            #[cfg(windows)]
             Message::ApplyEcs if self.worker.is_none() => {
                 let mut settings = self.proxies.dns.clone();
                 settings.direct_ecs = self.direct_ecs.trim().to_owned();
@@ -559,11 +505,8 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            #[cfg(windows)]
             Message::DirectRules(value) if self.worker.is_none() => self.direct_rules = value,
-            #[cfg(windows)]
             Message::ProxyRules(value) if self.worker.is_none() => self.proxy_rules = value,
-            #[cfg(windows)]
             Message::ApplyRules if self.worker.is_none() && !self.downloading => {
                 let mut policy = self.proxies.routing.clone();
                 policy.direct = crate::routing::parse_selectors(&self.direct_rules);
@@ -576,13 +519,11 @@ impl App {
                     Err(error) => self.notice = error,
                 }
             }
-            #[cfg(windows)]
             Message::DefaultRoute(route) if self.worker.is_none() => {
                 self.proxies.routing.default = route;
                 self.changed("Default route updated.");
             }
             Message::Start if self.worker.is_none() && !self.quitting => {
-                #[cfg(windows)]
                 if self.downloading {
                     return Task::none();
                 }
@@ -593,7 +534,6 @@ impl App {
                 self.changed("Proxy configuration validated.");
                 self.start_selected();
             }
-            #[cfg(windows)]
             Message::ResetLearning
                 if self.status == Status::Running && self.pending_switch.is_none() =>
             {
@@ -619,16 +559,20 @@ impl App {
                         }
                     }
                 }
-                #[cfg(windows)]
                 if std::mem::take(&mut self.startup_pending) {
+                    #[cfg(windows)]
+                    let recovered = !self.recovery_failed;
+                    #[cfg(not(windows))]
+                    let recovered = true;
                     if self.proxies.start_proxy_on_login
                         && self.auto_save
-                        && !self.recovery_failed
+                        && recovered
                         && self.proxies.selected.is_some()
                     {
                         self.start_selected();
                     }
-                    if self.proxies.start_minimized && self.has_tray() && !self.recovery_failed {
+                    #[cfg(windows)]
+                    if self.proxies.start_minimized && self.has_tray() && recovered {
                         return window::set_mode(id, window::Mode::Hidden);
                     }
                 }
@@ -649,8 +593,8 @@ impl App {
                 }
             }
             Message::Quit => return self.quit(),
+            #[cfg(windows)]
             Message::ProxySettings => {
-                #[cfg(windows)]
                 if std::process::Command::new("explorer.exe")
                     .arg("ms-settings:network-proxy")
                     .spawn()
@@ -707,7 +651,6 @@ impl App {
                         }
                     }
                 }
-                #[cfg(windows)]
                 Event::LearningReset(cleared) => {
                     if self.status == Status::Running {
                         self.notice = if cleared {
@@ -776,7 +719,6 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         let editable = self.worker.is_none() && !self.quitting;
-        #[cfg(windows)]
         let editable = editable && !self.downloading;
         let status = match self.status {
             Status::Idle => "Stopped",
@@ -823,7 +765,6 @@ impl App {
             text(self.profile.method).into()
         };
 
-        #[cfg(windows)]
         let profile_actions = row![
             button("Save configuration").on_press_maybe(editable.then_some(Message::SaveProfile)),
             button("Load configuration").on_press_maybe(editable.then_some(Message::LoadProfile)),
@@ -831,8 +772,6 @@ impl App {
                 .on_press_maybe(editable.then_some(Message::DeleteProfile)),
         ]
         .spacing(8);
-        #[cfg(not(windows))]
-        let profile_actions = row![];
 
         let selectable =
             editable || (self.status == Status::Running && self.pending_switch.is_none());
@@ -858,7 +797,6 @@ impl App {
         }
         let has_selected = editable && self.proxies.selected.is_some();
 
-        #[cfg(windows)]
         let routing_controls = column![
             text("Routing and subscriptions").size(22),
             row![
@@ -922,8 +860,6 @@ impl App {
             .size(13),
         ]
         .spacing(8);
-        #[cfg(not(windows))]
-        let routing_controls = column![];
 
         #[cfg(windows)]
         let system_proxy = button(if self.proxies.system_proxy {
@@ -933,7 +869,7 @@ impl App {
         })
         .on_press_maybe(editable.then_some(Message::SystemProxy(!self.proxies.system_proxy)));
         #[cfg(not(windows))]
-        let system_proxy = button("System proxy unavailable");
+        let system_proxy = text("Set your application's HTTP/SOCKS5 proxy manually.").size(14);
 
         #[cfg(windows)]
         let startup_controls = column![
@@ -963,9 +899,19 @@ impl App {
         ]
         .spacing(8);
         #[cfg(not(windows))]
-        let startup_controls = column![];
+        let startup_controls = column![
+            button(if self.proxies.start_proxy_on_login {
+                "Do not start proxy with --startup"
+            } else {
+                "Start proxy with --startup"
+            })
+            .on_press_maybe(editable.then_some(Message::StartProxyOnLogin(
+                !self.proxies.start_proxy_on_login
+            ))),
+            text("Use your desktop's startup launcher to run silvroute --startup.").size(13),
+        ]
+        .spacing(8);
 
-        #[cfg(windows)]
         let dns_controls = column![
             text("DNS relay").size(22),
             button(if self.proxies.dns.enabled {
@@ -984,16 +930,12 @@ impl App {
             button("Apply client subnets").on_press_maybe(editable.then_some(Message::ApplyEcs)),
             text("IPv4 or IPv6 CIDR. Each resolver receives only its configured subnet. Blank sends no ECS.")
                 .size(13),
-            text("Configure upstream DNS endpoints in config.toml. Windows DNS is not modified.")
+            text("Configure upstream DNS endpoints in config.toml. System DNS is not modified.")
                 .size(13),
         ]
         .spacing(8);
-        #[cfg(not(windows))]
-        let dns_controls = column![];
 
-        #[cfg(windows)]
         let diagnostics = column![
-            text(self.memory.summary()).size(13),
             text(
                 self.worker
                     .as_ref()
@@ -1016,8 +958,25 @@ impl App {
             ),
         ]
         .spacing(4);
+
+        #[cfg(windows)]
+        let diagnostics = diagnostics.push(text(self.memory.summary()).size(13));
         #[cfg(not(windows))]
-        let diagnostics = column![];
+        let diagnostics = diagnostics.push(
+            text("Network identity unavailable; learned direct promotion is disabled.").size(13),
+        );
+
+        #[cfg(windows)]
+        let platform_controls = column![
+            button("Open Windows proxy settings").on_press(Message::ProxySettings),
+            text("Automatic system proxy is opt-in. Original Windows LAN settings are restored when the local service stops.").size(14),
+        ]
+        .spacing(8);
+        #[cfg(not(windows))]
+        let platform_controls = text(
+            "Automatic system proxy and tray integration are not implemented on this platform.",
+        )
+        .size(14);
 
         let content = column![
             text("Silvroute").size(32),
@@ -1067,12 +1026,11 @@ impl App {
                 .on_input_maybe(editable.then_some(|value| Message::LocalPassword(Secret(value)))),
             button("Apply local authentication")
                 .on_press_maybe(editable.then_some(Message::ApplyLocalAuth)),
-            text("Blank username and password disable authentication. SOCKS5 UDP uses a private relay port returned by UDP ASSOCIATE. Windows system proxy clients must supply credentials themselves.").size(13),
+            text("Blank username and password disable authentication. SOCKS5 UDP uses a private relay port returned by UDP ASSOCIATE. Proxy clients must supply credentials themselves.").size(13),
             dns_controls,
             startup_controls,
             system_proxy,
-            button("Open Windows proxy settings").on_press(Message::ProxySettings),
-            text("Automatic system proxy is opt-in. Original Windows LAN settings are restored when the local service stops.").size(14),
+            platform_controls,
             text(&self.notice).size(15),
             text("Apply edits before starting or switching. Save once to enable auto-save.").size(13),
             text("config.toml stores credentials in plain text. Keep it private.").size(13),

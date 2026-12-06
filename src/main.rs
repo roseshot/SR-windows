@@ -1,14 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[cfg(windows)]
 mod adaptive;
 mod app;
 mod config;
-#[cfg(windows)]
 mod dns;
-#[cfg(windows)]
 mod downloads;
-#[cfg(windows)]
 mod geoip;
 mod inbound;
 #[cfg(windows)]
@@ -19,24 +15,18 @@ mod memory;
 mod network;
 mod probe;
 mod proxy;
-#[cfg(windows)]
 mod resources;
-#[cfg(windows)]
 mod route_stats;
-#[cfg(windows)]
 mod routing;
 mod service;
 #[cfg(windows)]
 mod startup;
+mod storage;
 #[cfg(windows)]
 mod system_proxy;
 mod traffic;
-
 #[cfg(windows)]
 mod tray;
-
-#[cfg(windows)]
-mod storage;
 
 fn main() -> iced::Result {
     #[cfg(windows)]

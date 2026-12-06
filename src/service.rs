@@ -16,7 +16,6 @@ pub enum Event {
     Ready(Arc<FlowStat>),
     Reconnected(Arc<FlowStat>),
     Switched(u64, Result<(), String>),
-    #[cfg(windows)]
     LearningReset(bool),
     Finished(Result<(), String>),
 }
@@ -32,11 +31,8 @@ pub struct Worker {
     stop: Option<oneshot::Sender<()>>,
     events: Receiver<Event>,
     switches: async_mpsc::Sender<(u64, Vec<ServerInstanceConfig>)>,
-    #[cfg(windows)]
     learning: Option<Arc<crate::adaptive::LearningStats>>,
-    #[cfg(windows)]
     routes: Option<Arc<crate::route_stats::RouteStats>>,
-    #[cfg(windows)]
     resets: async_mpsc::Sender<()>,
 }
 
@@ -45,28 +41,27 @@ impl Worker {
         config: Config,
         local_auth: crate::config::LocalAuth,
         ecs: shadowsocks_service::local::adaptive::DnsEcs,
-        #[cfg(windows)] policy: crate::routing::Policy,
-        #[cfg(windows)] system_proxy_port: Option<u16>,
+        policy: crate::routing::Policy,
+        system_proxy_port: Option<u16>,
     ) -> Result<Self, String> {
         local_auth.validate()?;
+        #[cfg(not(windows))]
+        if system_proxy_port.is_some() {
+            return Err("Automatic system proxy is not implemented on this platform.".into());
+        }
         let local_auth = Arc::new(local_auth);
         let (stop, mut cancellation) = oneshot::channel();
         let (sender, events) = mpsc::channel();
         let (switches, mut requests) = async_mpsc::channel::<(u64, Vec<ServerInstanceConfig>)>(1);
-        #[cfg(windows)]
         let learning = policy
             .adaptive
             .enabled
             .then(|| Arc::new(crate::adaptive::LearningStats::default()));
-        #[cfg(windows)]
         let generation_stats = learning.clone();
-        #[cfg(windows)]
         let routes = policy
             .enabled
             .then(|| Arc::new(crate::route_stats::RouteStats::default()));
-        #[cfg(windows)]
         let generation_routes = routes.clone();
-        #[cfg(windows)]
         let (resets, mut reset_requests) = async_mpsc::channel::<()>(1);
         thread::Builder::new()
             .name("shadowsocks-local".into())
@@ -84,20 +79,14 @@ impl Worker {
                     let mut lease = None;
 
                     let result = loop {
-                        #[cfg(windows)]
                         if let Some(stats) = &generation_stats {
                             stats.reset();
                         }
-                        #[cfg(windows)]
                         if let Some(stats) = &generation_routes {
                             stats.reset();
                         }
-                        #[cfg(windows)]
                         let (generation_config, _acl_file) =
                             crate::routing::configure(config.clone(), &policy)?;
-                        #[cfg(not(windows))]
-                        let generation_config = config.clone();
-                        #[cfg(windows)]
                         let router = {
                             use shadowsocks_service::{config::DnsConfig, local::dns::NameServerAddr};
 
@@ -107,8 +96,15 @@ impl Worker {
                                 return Err("Missing configured direct DNS endpoint.".into());
                             };
                             let mut settings = policy.adaptive.clone();
+                            #[cfg(windows)]
                             if network.is_none() {
                                 // An unknown network must never authorize learned direct access.
+                                settings.allow_direct_unknown = false;
+                            }
+                            // Until a platform supplies network identity, retain the
+                            // existing unknown-network policy. Explicit routes are unaffected.
+                            #[cfg(not(windows))]
+                            {
                                 settings.allow_direct_unknown = false;
                             }
                             let router = settings.router(*direct, generation_stats.clone());
@@ -127,8 +123,6 @@ impl Worker {
                                 router
                             }
                         };
-                        #[cfg(not(windows))]
-                        let router = None;
 
                         let runtime = tokio::runtime::Builder::new_current_thread()
                             .enable_all()
@@ -136,7 +130,6 @@ impl Worker {
                             .map_err(|_| "Unable to initialize the network runtime.".to_owned())?;
 
                         let exit = runtime.block_on(async {
-                            #[cfg(windows)]
                             let reset_router = router.clone();
                             let auth = local_auth.clone();
                             let factory: shadowsocks_service::local::InboundFactory =
@@ -187,17 +180,14 @@ impl Worker {
                             #[cfg(windows)]
                             let network_change = crate::network::changed(network);
                             #[cfg(not(windows))]
-                            let network_change = std::future::pending::<()>();
+                            let network_change = std::future::pending::<Option<u64>>();
 
                             // Pin both long-lived futures once. Handling a reset
                             // must not cancel/recreate the server or network watcher.
                             let server_run = server.run();
                             tokio::pin!(server_run, network_change);
                             loop {
-                                #[cfg(windows)]
                                 let reset = reset_requests.recv();
-                                #[cfg(not(windows))]
-                                let reset = std::future::pending::<Option<()>>();
                                 tokio::select! {
                                     biased;
                                     _ = &mut cancellation => break Ok(GenerationExit::Stop),
@@ -209,18 +199,15 @@ impl Worker {
                                         #[cfg(windows)]
                                         { break Ok(GenerationExit::Network(changed)); }
                                         #[cfg(not(windows))]
-                                        { let _ = changed; break Ok(GenerationExit::Stop); }
+                                        { let _ = changed; unreachable!("network identity provider is unavailable"); }
                                     },
                                     request = reset => {
                                         if request.is_none() {
                                             break Ok(GenerationExit::Stop);
                                         }
-                                        #[cfg(windows)]
-                                        {
-                                            let cleared = reset_router.as_ref().is_some_and(|router| router.reset_learning());
-                                            if sender.send(Event::LearningReset(cleared)).is_err() {
-                                                break Ok(GenerationExit::Stop);
-                                            }
+                                        let cleared = reset_router.as_ref().is_some_and(|router| router.reset_learning());
+                                        if sender.send(Event::LearningReset(cleared)).is_err() {
+                                            break Ok(GenerationExit::Stop);
                                         }
                                     },
                                     result = &mut server_run => break match result {
@@ -266,26 +253,20 @@ impl Worker {
             stop: Some(stop),
             events,
             switches,
-            #[cfg(windows)]
             learning,
-            #[cfg(windows)]
             routes,
-            #[cfg(windows)]
             resets,
         })
     }
 
-    #[cfg(windows)]
     pub fn learning_summary(&self) -> Option<String> {
         self.learning.as_ref().map(|stats| stats.summary())
     }
 
-    #[cfg(windows)]
     pub fn route_summary(&self) -> Option<String> {
         self.routes.as_ref().map(|stats| stats.summary())
     }
 
-    #[cfg(windows)]
     pub fn reset_learning(&self) -> Result<(), String> {
         if self.learning.is_none() {
             return Err("Learner is inactive.".into());
@@ -324,7 +305,7 @@ impl Drop for Worker {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{Profile, Secret};
@@ -422,6 +403,7 @@ mod tests {
     // This benchmark uses the optimized test executable, not the GUI binary.
     // Sample while waiting for actual worker lifecycle events, then after a
     // fixed settle period. Do not treat its peak as the client release gate.
+    #[cfg(windows)]
     #[test]
     #[ignore = "release-only lifecycle benchmark; run with --ignored --nocapture"]
     fn worker_lifecycle_memory_benchmark() {

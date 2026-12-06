@@ -1,15 +1,12 @@
 //! Manage saved proxy identities independently of the active local worker.
 
-#[cfg(windows)]
-use crate::config::Secret;
-use crate::config::{LocalAuth, Profile, parse_port};
+use crate::config::{LocalAuth, Profile, Secret, parse_port};
 
 #[derive(Clone)]
 pub struct Proxy {
     pub id: u64,
     pub name: String,
     pub profile: Profile,
-    #[cfg(windows)]
     pub subscription: Option<Secret>,
 }
 
@@ -20,15 +17,10 @@ pub struct ProxyList {
     pub socks_port: String,
     pub http_port: String,
     pub local_auth: LocalAuth,
-    #[cfg(windows)]
     pub routing: crate::routing::Policy,
-    #[cfg(windows)]
     pub dns: crate::dns::Settings,
-    #[cfg(windows)]
     pub system_proxy: bool,
-    #[cfg(windows)]
     pub start_minimized: bool,
-    #[cfg(windows)]
     pub start_proxy_on_login: bool,
 }
 
@@ -40,15 +32,10 @@ impl Default for ProxyList {
             socks_port: "1080".into(),
             http_port: "1081".into(),
             local_auth: LocalAuth::default(),
-            #[cfg(windows)]
             routing: crate::routing::Policy::default(),
-            #[cfg(windows)]
             dns: crate::dns::Settings::default(),
-            #[cfg(windows)]
             system_proxy: false,
-            #[cfg(windows)]
             start_minimized: false,
-            #[cfg(windows)]
             start_proxy_on_login: false,
         }
     }
@@ -80,13 +67,8 @@ impl ProxyList {
         let socks = parse_port(&self.socks_port, "SOCKS5")?;
         let http = parse_port(&self.http_port, "HTTP")?;
         self.local_auth.validate()?;
-        #[cfg(not(windows))]
-        let _ = (socks, http);
-        #[cfg(windows)]
-        {
-            self.routing.validate()?;
-            self.dns.validate(socks, http)?;
-        }
+        self.routing.validate()?;
+        self.dns.validate(socks, http)?;
         let mut ids = std::collections::HashSet::new();
         for proxy in &self.proxies {
             if proxy.id == 0 || proxy.id > i64::MAX as u64 || !ids.insert(proxy.id) {
@@ -125,7 +107,6 @@ impl ProxyList {
                 name.trim().to_owned()
             },
             profile,
-            #[cfg(windows)]
             subscription: None,
         });
         self.selected = Some(id);
@@ -145,10 +126,7 @@ impl ProxyList {
         }
         proxy.profile = profile;
         // A manually edited node no longer belongs to a remotely managed list.
-        #[cfg(windows)]
-        {
-            proxy.subscription = None;
-        }
+        proxy.subscription = None;
         Ok(())
     }
 
@@ -177,7 +155,6 @@ impl ProxyList {
         }
     }
 
-    #[cfg(windows)]
     pub fn sync_subscription(&mut self, source: &str, urls: &str) -> Result<usize, String> {
         if !source.starts_with("https://") {
             return Err("Subscription sources must use HTTPS.".into());
@@ -279,7 +256,6 @@ mod tests {
         assert_eq!(list.active().unwrap().name, "First");
     }
 
-    #[cfg(windows)]
     #[test]
     fn subscription_refresh_keeps_manual_nodes_and_stable_ids() {
         let mut list = ProxyList::default();

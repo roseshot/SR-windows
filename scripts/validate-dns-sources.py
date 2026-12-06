@@ -547,8 +547,8 @@ def run(executable, server_executable, output):
     auth_cases = []
     with tempfile.TemporaryDirectory(prefix="silvroute-dns-") as directory, ExitStack() as stack:
         folder = Path(directory)
-        binary = folder / "silvroute.exe"
-        shutil.copyfile(executable, binary)
+        binary = folder / executable.name
+        shutil.copy2(executable, binary)
         resources = folder / "resources"
         resources.mkdir()
         (resources / "geosite.dat").write_bytes(

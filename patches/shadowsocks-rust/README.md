@@ -26,7 +26,7 @@ python scripts/prepare-core.py --tag vX.Y.Z --output core-input
 
 Replace vX.Y.Z with the actual stable upstream tag. Candidate preparation uses
 the upstream lockfile and resolves required workspace dependency changes, rather
-than reapplying an old lockfile diff. Windows Validation accepts an upstream_tag
+than reapplying an old lockfile diff. Platform Validation accepts an upstream_tag
 input and checks the latest official stable release weekly. It distributes the
 same candidate receipt and lockfile to Windows client, core compatibility and
 Linux x64/ARM64 service validation. No release or automatic promotion occurs.

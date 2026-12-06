@@ -1,6 +1,6 @@
 # Silvroute
 
-A lightweight adaptive routing proxy for Windows with native HTTP/SOCKS5 ingress, independent DNS routing, [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust) transport, and an [Iced](https://github.com/iced-rs/iced) desktop interface.
+A lightweight cross-platform adaptive routing proxy with native HTTP/SOCKS5 ingress, independent DNS routing, [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust) transport, and an [Iced](https://github.com/iced-rs/iced) desktop interface.
 
 ## Features
 
@@ -19,9 +19,25 @@ A lightweight adaptive routing proxy for Windows with native HTTP/SOCKS5 ingress
 - Encrypted tunnel connectivity timing, share URL export, HTTPS subscription import, and verified routing database downloads.
 - Credentials and share URLs are excluded from application debug output.
 
+## Platforms
+
+Silvroute targets Windows, Linux and macOS using one Iced desktop frontend, one configuration format and one native proxy worker. Platform-specific desktop integration is not part of the routing core.
+
+| Capability | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| Native HTTP/SOCKS5, UDP, authentication | Shared | Shared | Shared |
+| Routing, DNS/ECS, subscriptions, GeoSite/GeoIP | Shared | Shared | Shared |
+| GUI, configuration, traffic and route diagnostics | Shared | Shared | Shared |
+| Network identity and automatic learned direct promotion | Windows implementation | Pending | Pending |
+| Automatic OS proxy, tray, login registration, private bytes | Windows implementation | Pending | Pending |
+
+The initial Linux GUI uses the X11 backend (including XWayland on Wayland desktops); a native Wayland backend is not yet enabled. Linux and macOS use the existing conservative unknown-network policy until reliable platform network identity is implemented: explicit routing and DNS selection still work; learned direct promotion is not authorized. Set application proxy endpoints manually. Use `silvroute --startup` with the desktop's own launcher and enable the corresponding configuration option to start the worker automatically. Closing the window stops the proxy when there is no tray.
+
+Native validation targets Windows x64, Linux x64/ARM64 and macOS ARM64. Platform support is subject to successful native builds and tests; macOS desktop behavior still needs interactive validation.
+
 ## Build
 
-Requires Windows 10/11, Git, Python 3, the Rust MSVC toolchain (Rust 1.100 or later), and Visual Studio Build Tools with the Desktop development with C++ workload.
+Git, Python 3 and the pinned Rust toolchain are required on all platforms. On Windows 10/11 use MSVC and Visual Studio Build Tools with the Desktop development with C++ workload.
 
     python scripts/prepare-core.py
     cargo build --release --target x86_64-pc-windows-msvc
@@ -30,17 +46,25 @@ The executable is produced at:
 
     target/x86_64-pc-windows-msvc/release/silvroute.exe
 
+On Linux install a native C toolchain and the desktop development libraries (fontconfig, XKB and X11; see Platform Validation). On macOS install Xcode Command Line Tools. Use the native target on either platform:
+
+    python3 scripts/prepare-core.py
+    cargo build --locked --release
+
+The native executable is `target/release/silvroute`. Keep the executable in a writable portable directory alongside its configuration and resources.
+
 The MSVC C runtime is configured for static linking. Tokio and the GUI renderer are linked into the application; they do not require a separately installed runtime. Verify native DLL dependencies with dumpbin /DEPENDENTS and test the release on a clean Windows VM before distribution.
 
-The build materializes the [selected official shadowsocks-rust tag](upstream/shadowsocks-rust.json), verifies its commit, and applies the version-independent repository-owned patch series before Cargo resolves local path dependencies. The resulting tree and patch hashes are recorded in a build receipt, not fixed in the patch series. No fork is fetched during builds. Patches are restricted to additive routing modules and narrow opt-in hooks, with regression tests and one opt-in Cargo feature declaration. Upstream transport, crypto, ACL storage, service launchers and existing public APIs remain unchanged; the opt-in embedding API supplies the native inbound frontend with the configured routing context and outbound tunnel primitive; upstream dependency versions, systemd units and packaging files remain unchanged. Candidate tags can be validated via Windows Validation's upstream_tag input; a weekly run checks the latest official stable release. Successful candidates can be promoted by updating the selected tag, commit and reviewed lockfiles without rewriting compatible patches. See [patch maintenance](patches/shadowsocks-rust/README.md). Selected-version CI and release builds use the committed exact Rust toolchain; candidate checks use current stable. The manifest records the current minimum supported compiler version.
+The build materializes the [selected official shadowsocks-rust tag](upstream/shadowsocks-rust.json), verifies its commit, and applies the version-independent repository-owned patch series before Cargo resolves local path dependencies. The resulting tree and patch hashes are recorded in a build receipt, not fixed in the patch series. No fork is fetched during builds. Patches are restricted to additive routing modules and narrow opt-in hooks, with regression tests and one opt-in Cargo feature declaration. Upstream transport, crypto, ACL storage, service launchers and existing public APIs remain unchanged; the opt-in embedding API supplies the native inbound frontend with the configured routing context and outbound tunnel primitive; upstream dependency versions, systemd units and packaging files remain unchanged. Candidate tags can be validated via Platform Validation's upstream_tag input; a weekly run checks the latest official stable release. Successful candidates can be promoted by updating the selected tag, commit and reviewed lockfiles without rewriting compatible patches. See [patch maintenance](patches/shadowsocks-rust/README.md). Selected-version CI and release builds use the committed exact Rust toolchain; candidate checks use current stable. The manifest records the current minimum supported compiler version.
 
-The [Windows Validation workflow](.github/workflows/windows-validation.yml) checks formatting, runs Clippy and tests, and verifies standalone executable linking in the debug profile. All Cargo compilation steps target x86_64-pc-windows-msvc to reuse debug dependencies within the same job. Optimized release compilation also runs on main for controlled performance and memory checks. Each platform reconstructs the upstream core independently and checks the canonical receipt hash; no Actions artifacts are used. The tests exercise configuration replacement, resource generation activation, and the worker lifecycle with ephemeral loopback listeners. The worker test does not modify Windows proxy or DNS settings or require a remote Shadowsocks server. The existing optimized-client loopback integration regression separately counts Direct DNS, Proxy DNS relay, and standalone-server hostname DNS. It verifies named SOCKS5 TCP/UDP, HTTP CONNECT and ordinary HTTP origin forwarding (including Host rewriting, proxy credential removal and hop-by-hop header handling) under explicit/default rules, independent ECS settings, shared and separate proxy ports with authentication enabled or disabled, rejected missing/wrong credentials and closed UDP control connections, and server-stop isolation (Direct continues, Proxy fails without fallback). The fixture uses only loopback and reserved synthetic names. The committed client Cargo.lock is required for selected-version validation and tagged builds.
+The [Platform Validation workflow](.github/workflows/platform-validation.yml) checks formatting, runs Clippy and tests, and verifies standalone executable linking in the debug profile. The Windows job uses x86_64-pc-windows-msvc, while Linux x64/ARM64 and macOS ARM64 jobs compile and test the same application natively. Linux exercises the loopback regression under Xvfb; macOS currently checks native linking and shared tests. Optimized Windows release compilation also runs on main for controlled performance and memory checks. Each platform reconstructs the upstream core independently and checks the canonical receipt hash; no Actions artifacts are used. The tests exercise configuration replacement, resource generation activation, and the worker lifecycle with ephemeral loopback listeners. The worker test does not modify Windows proxy or DNS settings or require a remote Shadowsocks server. The existing optimized-client loopback integration regression separately counts Direct DNS, Proxy DNS relay, and standalone-server hostname DNS. It verifies named SOCKS5 TCP/UDP, HTTP CONNECT and ordinary HTTP origin forwarding (including Host rewriting, proxy credential removal and hop-by-hop header handling) under explicit/default rules, independent ECS settings, shared and separate proxy ports with authentication enabled or disabled, rejected missing/wrong credentials and closed UDP control connections, and server-stop isolation (Direct continues, Proxy fails without fallback). The fixture uses only loopback and reserved synthetic names. The committed client Cargo.lock is required for selected-version validation and tagged builds.
 
 ## Releases
 
-Version tags matching `v*` trigger the [Windows Release Packaging workflow](.github/workflows/windows-release-packaging.yml). The same verified patched upstream tree is used for the Silvroute client and standalone Shadowsocks programs. After selected-version validation succeeds, the workflow creates an explicitly incomplete draft GitHub Release. Each platform builds and uploads its release files directly to that draft; a final job checks the complete asset set, matching core receipts, archive contents, PE/ELF target architectures, upstream licenses and unchanged systemd templates before generating checksums and marking the draft complete. It never publishes automatically. The completed draft contains:
+Version tags matching `v*` trigger the [Release Packaging workflow](.github/workflows/release-packaging.yml). The same verified patched upstream tree is used for the Silvroute client and standalone Shadowsocks programs. After selected-version validation succeeds, the workflow creates an explicitly incomplete draft GitHub Release. Each platform builds and uploads its release files directly to that draft; a final job checks the complete asset set, matching core receipts, archive contents, PE/ELF/Mach-O target architectures, upstream licenses and unchanged systemd templates before generating checksums and marking the draft complete. It never publishes automatically. The completed draft contains:
 
-- `silvroute.exe` (Windows client).
+- `silvroute.exe` (Windows x64 client).
+- `silvroute-linux-x64.tar.gz`, `silvroute-linux-arm64.tar.gz` and `silvroute-macos-arm64.tar.gz` (native desktop clients with licenses, example configuration and core receipt; the macOS package is a portable executable, not a signed/notarized app bundle).
 - `shadowsocks-rust-patched-windows-x64.zip` (`ssserver.exe`, `ssservice.exe`, `sswinservice.exe`).
 - `shadowsocks-rust-patched-linux-x64.tar.gz` and `shadowsocks-rust-patched-linux-arm64.tar.gz` (`ssserver`, `ssservice`, unmodified upstream systemd templates; native glibc builds, not universal static binaries).
 - `shadowsocks-rust-patched-source.tar.gz`, `UPSTREAM.json`, licenses and `SHA256SUMS.txt`.
@@ -54,13 +78,13 @@ Published downloads will be available under [Releases](https://github.com/rosesh
 1. Enter a name, server address, password/key and encryption method, then select **Add**, or import whitespace-separated ss:// URLs.
 2. Select a proxy, choose shared or separate local ports, and select **Start proxy**. Use **Apply edits** to commit editor changes. Switching while running rebuilds the local service generation without releasing the system proxy lease. Existing connections must reconnect.
 3. Configure an application to use SOCKS5 at 127.0.0.1:1080 or HTTP at 127.0.0.1:1081, using your selected ports if different.
-4. Enable automatic system proxy before starting to use the local HTTP listener as the Windows LAN proxy. Otherwise configure Windows manually and restore the settings before stopping.
-5. Close the window to hide it to the tray, or use **Quit** to stop the service and exit. If the tray cannot be created, closing the window quits.
+4. On Windows, optionally enable automatic system proxy before starting. On Linux and macOS configure your application or desktop proxy manually and restore it before stopping.
+5. Use **Quit** to stop the service and exit. On Windows, closing the window hides it to the tray if available; on other platforms it quits.
 
 Local readiness does not prove that the remote server is reachable or that its credentials are correct. Test with a trusted server, for example:
 
-    curl.exe --proxy socks5h://127.0.0.1:1080 https://example.com
-    curl.exe --proxy http://127.0.0.1:1081 https://example.com
+    curl --proxy socks5h://127.0.0.1:1080 https://example.com
+    curl --proxy http://127.0.0.1:1081 https://example.com
 
 ## Configuration
 
@@ -68,7 +92,7 @@ The only application configuration is config.toml beside the executable. Copy [c
 
 ```text
 Silvroute/
-  silvroute.exe
+  silvroute.exe (Windows) or silvroute (Linux/macOS)
   config.toml
   resources/
     geosite.dat
