@@ -3,7 +3,7 @@ name = "silvroute"
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.100"
-description = "A lightweight adaptive routing proxy with native HTTP and SOCKS5 ingress"
+description = "A lightweight Shadowsocks client with adaptive routing and native HTTP and SOCKS5 ingress"
 license = "AGPL-3.0-only"
 publish = false
 

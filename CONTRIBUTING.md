@@ -2,6 +2,10 @@
 
 Use English for repository content and commit messages.
 
+## Scope
+
+Silvroute is a client-only project. Do not implement or modify servers, add standalone server tests or distribute server binaries or deployment files. Use an unmodified official peer only as a local fixture for client interoperability and performance testing.
+
 ## Code quality
 
 - Prefer small, focused modules and clear names.

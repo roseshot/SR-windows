@@ -1,5 +1,10 @@
 # Silvroute V1 — native architecture
 
+Silvroute is exclusively a desktop Shadowsocks client. Server implementation,
+modification, standalone validation, packaging and deployment are out of scope.
+Official upstream peers are disposable fixtures for client interoperability,
+not products maintained or distributed by Silvroute.
+
 The single V1 delivery goal is zero upstream modifications. Silvroute owns the
 routing engine, resolution, DNS relay, inbound protocol handling, egress
 selection, observation and service lifecycle. Use unmodified official
@@ -71,7 +76,7 @@ upstream selector. Candidate validation uses an isolated checkout and can
 update only the disposable client manifest/lockfile; never modify official
 source. Promote candidates deliberately after testing. Tagged packaging requires
 the full validation workflow, exact receipts, matching archive metadata and
-PE/ELF/Mach-O architecture checks. Standalone servers/services use unmodified
-official source and the standard wire protocol. No Actions artifacts are
-stored; upload only to an incomplete draft release and never publish
-automatically.
+PE/ELF/Mach-O architecture checks. Publish only Silvroute client binaries,
+client packages, dependency identity, licenses and checksums. Users obtain
+standard Shadowsocks servers independently. No Actions artifacts are stored;
+upload only to an incomplete draft release and never publish automatically.

@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Resolve candidate or selected core
+      - name: Resolve candidate or selected client dependency
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
@@ -148,7 +148,7 @@ jobs:
       - name: Build optimized client for loopback validation
         if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || inputs.memory_baseline == true }}
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
-      - name: Build standalone official server fixture
+      - name: Build official peer for client interoperability tests
         if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || inputs.memory_baseline == true }}
         run: cargo build --locked --manifest-path official-upstream/Cargo.toml --target-dir target/workload-server --target x86_64-pc-windows-msvc --no-default-features --features server,hickory-dns,aead-cipher,aead-cipher-2022 --bin ssserver
       - name: Validate exclusive DNS and named TCP/UDP forwarding
@@ -262,7 +262,7 @@ jobs:
         run: cargo test --locked --all-targets
       - name: Link native application
         run: cargo build --locked
-      - name: Build loopback fixture server
+      - name: Build official loopback peer for client tests
         if: runner.os == 'Linux'
         run: cargo build --locked --manifest-path official-upstream/Cargo.toml --target-dir target/workload-server --no-default-features --features server,hickory-dns,aead-cipher,aead-cipher-2022 --bin ssserver
       - name: Exercise native Linux client under Xvfb
@@ -274,82 +274,3 @@ jobs:
       - name: Verify official source stayed unchanged
         if: ${{ always() }}
         run: git -C official-upstream diff --exit-code
-
-  windows-server:
-    needs: prepare
-    name: Check official Windows server and service programs
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Install resolved Rust toolchain
-        env:
-          TOOLCHAIN: ${{ needs.prepare.outputs.toolchain }}
-        run: |
-          rustup toolchain install $env:TOOLCHAIN --profile minimal
-          rustup default $env:TOOLCHAIN
-      - name: Fetch and verify unmodified official source
-        env:
-          CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
-          RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt_sha256 }}
-          UPSTREAM_COMMIT: ${{ needs.prepare.outputs.commit }}
-        run: |
-          $arguments = @('--commit', $env:UPSTREAM_COMMIT)
-          if ($env:CANDIDATE_TAG) { $arguments += @('--tag', $env:CANDIDATE_TAG, '--candidate-client') }
-          python scripts/fetch-official-source.py @arguments
-          if ($LASTEXITCODE -ne 0) { throw "Official source verification failed." }
-          if ((Get-FileHash official-receipt/UPSTREAM.json -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:RECEIPT_SHA256) {
-            throw "Official source differs from validation receipt."
-          }
-          Get-Content official-receipt/UPSTREAM.json
-      - name: Check official Windows server and service programs
-        working-directory: official-upstream
-        run: cargo check --locked --no-default-features --features service,winservice,logging,hickory-dns,dns-over-tls,dns-over-https,local-http-rustls,local-dns,multi-threaded,aead-cipher,aead-cipher-2022 --bin ssserver --bin ssservice --bin sswinservice
-
-  linux-core:
-    needs: prepare
-    name: Check official Linux server and services (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-22.04
-            arch: x64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Install resolved Rust toolchain
-        env:
-          TOOLCHAIN: ${{ needs.prepare.outputs.toolchain }}
-        run: |
-          rustup toolchain install "$TOOLCHAIN" --profile minimal
-          rustup default "$TOOLCHAIN"
-      - name: Fetch and verify unmodified official source
-        env:
-          CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
-          RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt_sha256 }}
-          UPSTREAM_COMMIT: ${{ needs.prepare.outputs.commit }}
-        run: |
-          set -euo pipefail
-          args=(--commit "$UPSTREAM_COMMIT")
-          if [ -n "$CANDIDATE_TAG" ]; then args+=(--tag "$CANDIDATE_TAG" --candidate-client); fi
-          python3 scripts/fetch-official-source.py "${args[@]}"
-          echo "$RECEIPT_SHA256  official-receipt/UPSTREAM.json" | sha256sum --check
-          cat official-receipt/UPSTREAM.json
-      - name: Check official server and services
-        working-directory: official-upstream
-        run: cargo check --locked --no-default-features --features service,logging,hickory-dns,dns-over-tls,dns-over-https,local-http-rustls,local-dns,multi-threaded,aead-cipher,aead-cipher-2022 --bin ssserver --bin ssservice
-      - name: Test upstream AEAD transport
-        working-directory: official-upstream
-        run: cargo test --locked -p shadowsocks --no-default-features --features aead-cipher,aead-cipher-2022 --lib
-      - name: Test upstream TCP integration
-        working-directory: official-upstream
-        run: cargo test --locked -p shadowsocks --no-default-features --features aead-cipher,aead-cipher-2022 --test tcp

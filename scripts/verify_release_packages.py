@@ -2,10 +2,8 @@
 """Check staged release payloads without extracting untrusted archive paths."""
 import argparse
 from pathlib import Path, PurePosixPath
-import stat
 import struct
 import tarfile
-import zipfile
 
 MAX_HEADER = 1024 * 1024
 MAX_BINARY = 128 * 1024 * 1024
@@ -66,26 +64,6 @@ def verify_member(stream, size, expected, label):
         require(stream.read(size + 1) == expected, f"Metadata content mismatch: {label}")
 
 
-def verify_zip(path, expected):
-    seen = set()
-    with zipfile.ZipFile(path) as archive:
-        for member in archive.infolist():
-            name = safe_name(member.filename)
-            mode = member.external_attr >> 16
-            require(not member.is_dir() and not stat.S_ISLNK(mode)
-                    and stat.S_IFMT(mode) in (0, stat.S_IFREG),
-                    f"Non-regular ZIP member: {name}")
-            require(name in expected and name not in seen, f"Unexpected/duplicate ZIP member: {name}")
-            seen.add(name)
-            with archive.open(member) as stream:
-                verify_member(stream, member.file_size, expected[name], f"{path.name}:{name}")
-                # Reading the rest validates the ZIP CRC, without allocating
-                # the full binary in memory.
-                while stream.read(64 * 1024):
-                    pass
-    require(seen == set(expected), f"Missing ZIP members: {set(expected) - seen}")
-
-
 def verify_tar(path, expected):
     seen = set()
     dirs = set()
@@ -97,7 +75,7 @@ def verify_tar(path, expected):
                     name = "."
                 else:
                     name = safe_name(name)
-                require(name in (".", "systemd") and name not in dirs,
+                require(name == "." and name not in dirs,
                         f"Unexpected/duplicate TAR directory: {name}")
                 dirs.add(name)
                 continue
@@ -112,52 +90,52 @@ def verify_tar(path, expected):
     require(seen == set(expected), f"Missing TAR members: {set(expected) - seen}")
 
 
-def verify(dist, core, client_license):
+CLIENT_ARCHIVES = (
+    ("linux-x64", "elf", 62),
+    ("linux-arm64", "elf", 183),
+    ("macos-arm64", "macho", 0x0100000c),
+)
+CLIENT_ASSETS = {
+    "silvroute.exe", "LICENSE-Silvroute.txt",
+    "LICENSE-shadowsocks-rust.txt", "UPSTREAM.json",
+    *(f"silvroute-{platform}.tar.gz" for platform, _, _ in CLIENT_ARCHIVES),
+}
+
+
+def verify(dist, dependency_license, client_license):
+    require({path.name for path in dist.iterdir()} == CLIENT_ASSETS,
+            "Unexpected or missing client release assets")
     receipt = (dist / "UPSTREAM.json").read_bytes()
-    license_bytes = (core / "LICENSE").read_bytes()
+    license_bytes = dependency_license.read_bytes()
     require(0 < len(receipt) <= MAX_METADATA and 0 < len(license_bytes) <= MAX_METADATA,
             "Invalid reference metadata")
-    # The client license is checked out separately on Windows. Permit only
-    # newline conversion, not textual changes.
+    # Windows may check out the client license with CRLF line endings.
     actual = (dist / "LICENSE-Silvroute.txt").read_bytes()
     require(actual.replace(b"\r\n", b"\n") == client_license.read_bytes().replace(b"\r\n", b"\n"),
             "Client license differs from source")
+    require((dist / "LICENSE-shadowsocks-rust.txt").read_bytes() == license_bytes,
+            "Windows dependency license differs from official source")
     executable = dist / "silvroute.exe"
     require(64 <= executable.stat().st_size <= MAX_BINARY, "Invalid client executable size")
     with executable.open("rb") as stream:
         binary_header(stream, "pe", 0x8664, executable.name)
-    common = {"LICENSE.txt": license_bytes, "UPSTREAM.json": receipt}
-    verify_zip(dist / "shadowsocks-rust-official-windows-x64.zip", {
-        **common, **{f"{name}.exe": ("pe", 0x8664) for name in ("ssserver", "ssservice", "sswinservice")},
-    })
-    templates = {f"systemd/{path.name}": path.read_bytes()
-                 for path in (core / "debian").glob("shadowsocks-rust*.service")}
-    require(bool(templates), "Missing upstream systemd templates")
-    for arch, machine in (("x64", 62), ("arm64", 183)):
-        verify_tar(dist / f"shadowsocks-rust-official-linux-{arch}.tar.gz", {
-            **common, **templates, "ssserver": ("elf", machine), "ssservice": ("elf", machine),
-        })
     client_common = {
         "LICENSE.txt": client_license.read_bytes(),
         "LICENSE-shadowsocks-rust.txt": license_bytes,
         "config.example.toml": (client_license.parent / "config.example.toml").read_bytes(),
         "UPSTREAM.json": receipt,
     }
-    for platform, kind, machine in (
-        ("linux-x64", "elf", 62),
-        ("linux-arm64", "elf", 183),
-        ("macos-arm64", "macho", 0x0100000c),
-    ):
+    for platform, kind, machine in CLIENT_ARCHIVES:
         verify_tar(dist / f"silvroute-{platform}.tar.gz", {
             **client_common, "silvroute": (kind, machine),
         })
-    print("Verified release PE/ELF/Mach-O architectures, exact archive members, embedded receipts, licenses and systemd templates.")
+    print("Verified client-only release assets, PE/ELF/Mach-O architectures, archive members, dependency receipts and licenses.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path, required=True)
-    parser.add_argument("--core", type=Path, required=True)
+    parser.add_argument("--dependency-license", type=Path, required=True)
     parser.add_argument("--client-license", type=Path, required=True)
     args = parser.parse_args()
-    verify(args.dist, args.core, args.client_license)
+    verify(args.dist, args.dependency_license, args.client_license)

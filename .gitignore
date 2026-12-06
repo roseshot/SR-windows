@@ -36,7 +36,7 @@ resources/set-*/
 # Unmodified official source for fixture and release builds
 /official-upstream/
 /dist/
-/core-package/
+/client-package/
 
 /official-receipt/
 

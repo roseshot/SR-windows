@@ -5,9 +5,8 @@ import struct
 import tarfile
 import tempfile
 import unittest
-import zipfile
 
-from verify_release_packages import binary_header, verify_zip, verify_tar
+from verify_release_packages import CLIENT_ARCHIVES, binary_header, verify, verify_tar
 
 
 def pe(machine=0x8664):
@@ -47,29 +46,54 @@ class PackageChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             binary_header(io.BytesIO(elf()), "elf", 183, "wrong")
 
-    def test_zip_receipt_and_extra_path(self):
-        expected = {"ssserver.exe": ("pe", 0x8664), "UPSTREAM.json": b"receipt"}
+    def test_client_only_asset_set_and_dependency_license(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "package.zip"
-            for receipt, extra in [(b"receipt", False), (b"altered", False), (b"receipt", True)]:
-                with zipfile.ZipFile(path, "w") as archive:
-                    archive.writestr("ssserver.exe", pe())
-                    archive.writestr("UPSTREAM.json", receipt)
-                    if extra:
-                        archive.writestr("../outside", b"unexpected")
-                if receipt == b"receipt" and not extra:
-                    verify_zip(path, expected)
-                else:
-                    with self.assertRaises(ValueError):
-                        verify_zip(path, expected)
+            root = Path(directory)
+            dist = root / "dist"
+            dist.mkdir()
+            license_path = root / "LICENSE"
+            dependency_license = root / "dependency-license"
+            license_path.write_bytes(b"client license")
+            dependency_license.write_bytes(b"dependency license")
+            config = b"[client]\n"
+            (root / "config.example.toml").write_bytes(config)
+            receipt = b'{"commit": "fixture"}\n'
+            (dist / "silvroute.exe").write_bytes(pe())
+            (dist / "LICENSE-Silvroute.txt").write_bytes(license_path.read_bytes())
+            (dist / "LICENSE-shadowsocks-rust.txt").write_bytes(dependency_license.read_bytes())
+            (dist / "UPSTREAM.json").write_bytes(receipt)
+            for platform, kind, machine in CLIENT_ARCHIVES:
+                binary = elf(machine) if kind == "elf" else macho(machine)
+                members = {
+                    "silvroute": binary,
+                    "LICENSE.txt": license_path.read_bytes(),
+                    "LICENSE-shadowsocks-rust.txt": dependency_license.read_bytes(),
+                    "config.example.toml": config,
+                    "UPSTREAM.json": receipt,
+                }
+                with tarfile.open(dist / f"silvroute-{platform}.tar.gz", "w:gz") as archive:
+                    for name, data in members.items():
+                        info = tarfile.TarInfo(name)
+                        info.size = len(data)
+                        info.mode = 0o755 if name == "silvroute" else 0o644
+                        archive.addfile(info, io.BytesIO(data))
+            verify(dist, dependency_license, license_path)
+            extra = dist / "ssserver.exe"
+            extra.write_bytes(pe())
+            with self.assertRaises(ValueError):
+                verify(dist, dependency_license, license_path)
+            extra.unlink()
+            (dist / "LICENSE-shadowsocks-rust.txt").write_bytes(b"altered")
+            with self.assertRaises(ValueError):
+                verify(dist, dependency_license, license_path)
 
     def test_tar_executable_mode_and_link(self):
-        expected = {"ssserver": ("elf", 62), "systemd/example.service": b"unit"}
+        expected = {"silvroute": ("elf", 62), "UPSTREAM.json": b"receipt"}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "package.tar.gz"
             for mode, link in [(0o755, False), (0o644, False), (0o755, True)]:
                 with tarfile.open(path, "w:gz") as archive:
-                    binary = tarfile.TarInfo("./ssserver")
+                    binary = tarfile.TarInfo("./silvroute")
                     binary.mode = mode
                     if link:
                         binary.type = tarfile.SYMTYPE
@@ -78,9 +102,9 @@ class PackageChecks(unittest.TestCase):
                     else:
                         binary.size = len(elf())
                         archive.addfile(binary, io.BytesIO(elf()))
-                    unit = tarfile.TarInfo("./systemd/example.service")
-                    unit.size = 4
-                    archive.addfile(unit, io.BytesIO(b"unit"))
+                    unit = tarfile.TarInfo("./UPSTREAM.json")
+                    unit.size = 7
+                    archive.addfile(unit, io.BytesIO(b"receipt"))
                 if mode == 0o755 and not link:
                     verify_tar(path, expected)
                 else:

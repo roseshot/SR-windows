@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Fetch unmodified official source for fixture servers and release packaging.
+"""Verify the official client dependency and obtain its license and test peer source.
 
 Normal client builds resolve the pinned Cargo git dependencies directly.
+No standalone upstream products are built, tested, or distributed by this script.
 """
 import argparse
 import hashlib

@@ -8,7 +8,7 @@ growth and regressions when useful.
 
 ## Procedure
 
-Build an optimized Windows x64 client, fetch pristine official standalone server source with scripts/fetch-official-source.py, and
+Build an optimized Windows x64 client, fetch the pinned dependency with scripts/fetch-official-source.py, build an unmodified official peer only for the client workload, and
 run the executable on a real Windows desktop. Use a test profile and a controlled
 server and resource data set. Do not enable the system proxy merely to benchmark.
 
@@ -77,7 +77,7 @@ measurements.
 
 ## DNS source isolation integration
 
-The release client and standalone ssserver are tested with two independently
+The release client is tested against a disposable official ssserver with two independently
 counted loopback DNS fixtures. Explicit direct/proxy selectors and unmatched
 names under both defaults, A/AAAA, inbound TCP/UDP, NXDOMAIN, SERVFAIL and
 delayed answers are exercised. Each fixture returns a distinct reserved IP.
@@ -332,8 +332,9 @@ benchmark's exact service.rs rustfmt difference is corrected.
 The no-artifact draft finalization job additionally validates native PE32+
 x64 and little-endian ELF64 x64/arm64 headers, executable mode on Linux,
 exact archive member sets (no links, traversal or duplicates), byte-identical
-embedded UPSTREAM.json and upstream LICENSE, and original systemd template
-bytes before creating SHA256SUMS. The standalone checker reads archive members
+embedded UPSTREAM.json and upstream LICENSE, the separate Windows dependency
+license, and the exact client-only asset set before creating SHA256SUMS. Server
+binaries, deployment files and standalone upstream archives are rejected. The standalone checker reads archive members
 without extracting paths, and ordinary Windows validation runs synthetic
 positive and negative archive tests. Header validation is not a substitute
 for running the packaged executables or auditing all third-party licenses.
