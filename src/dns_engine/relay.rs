@@ -18,10 +18,28 @@ use shadowsocks_service::{
 };
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream, UdpSocket},
     sync::{Semaphore, mpsc},
 };
+
+// Bound an entire DNS response write, including the length prefix. A local
+// client that stops reading must not permanently occupy a relay permit.
+const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn write_tcp_response<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    response: &[u8],
+    timeout: Duration,
+) -> io::Result<()> {
+    let len = u16::try_from(response.len()).map_err(io::Error::other)?;
+    tokio::time::timeout(timeout, async {
+        stream.write_u16(len).await?;
+        stream.write_all(response).await
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS response write timed out"))?
+}
 
 struct Relay {
     outbound: Arc<Outbound>,
@@ -153,9 +171,7 @@ impl Relay {
                 .await
                 .to_vec()
                 .map_err(io::Error::other)?;
-            let len = u16::try_from(response.len()).map_err(io::Error::other)?;
-            stream.write_u16(len).await?;
-            stream.write_all(&response).await?;
+            write_tcp_response(&mut stream, &response, TCP_WRITE_TIMEOUT).await?;
         }
     }
 }
@@ -215,4 +231,30 @@ pub(crate) async fn bind(config: LocalConfig, outbound: Arc<Outbound>) -> io::Re
             }
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dns_tcp_response_preserves_wire_framing() {
+        let (mut reader, mut writer) = tokio::io::duplex(32);
+        write_tcp_response(&mut writer, b"answer", Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(reader.read_u16().await.unwrap(), 6);
+        let mut bytes = [0; 6];
+        reader.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(&bytes, b"answer");
+    }
+
+    #[tokio::test]
+    async fn dns_tcp_slow_reader_cannot_hold_relay_permit_forever() {
+        let (_reader, mut writer) = tokio::io::duplex(2);
+        let error = write_tcp_response(&mut writer, b"answer", Duration::from_millis(20))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
 }
