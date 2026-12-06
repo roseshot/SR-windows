@@ -133,7 +133,7 @@ jobs:
       - name: Build standalone server fixture from the verified core
         if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || inputs.memory_baseline == true }}
         run: cargo build --locked --manifest-path .upstream/shadowsocks-rust/Cargo.toml --target-dir target/workload-server --target x86_64-pc-windows-msvc --no-default-features --features server,hickory-dns,aead-cipher,aead-cipher-2022 --bin ssserver
-      - name: Validate exclusive DNS source selection over real local relay
+      - name: Validate exclusive DNS and named TCP/UDP forwarding
         if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || inputs.memory_baseline == true }}
         run: python scripts/validate-dns-sources.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
       - name: Test memory sampler against the current PowerShell process

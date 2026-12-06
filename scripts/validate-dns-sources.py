@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Exclusive DNS source integration regression, entirely on loopback.
+"""Exclusive DNS and named-target forwarding integration regression on loopback.
 
-Two independently counted resolvers return different synthetic answers.
-The remote resolver is reached through a separate Shadowsocks server.
-No external DNS, system proxy modification, or real domain names.
+Direct DNS, Proxy DNS relay and standalone server DNS are counted independently.
+Exercise the optimized client over SOCKS5 TCP/UDP and HTTP CONNECT, including
+server-stop isolation. No external DNS or system proxy modification.
 """
 from contextlib import ExitStack
 import argparse
@@ -19,7 +19,10 @@ import tempfile
 import threading
 import time
 
-from memory_fixture import read_exact, reserve_ports, stop_process
+from memory_fixture import (
+    Echo, EchoServer, UdpEcho, connect_socks, exchange, read_exact, reserve_ports,
+    stop_process, udp_associate,
+)
 
 
 def name_at(packet, offset, allow_pointer=True):
@@ -115,6 +118,13 @@ class Resolver:
         with self.lock:
             return set(self.subnets.get((name, qtype), ()))
 
+    def observations(self, name):
+        with self.lock:
+            return {
+                qtype: (count, set(self.subnets[(host, qtype)]))
+                for (host, qtype), count in self.counts.items() if host == name
+            }
+
     def reply(self, packet, transport):
         name, qtype, end = question(packet)
         options = ecs_options(packet, end)
@@ -139,10 +149,14 @@ class Resolver:
             return ident + struct.pack("!5H", flags | 0x0200, 1, 0, 0, 0) + packet[12:end]
         if transport == "udp" and label.startswith("wrong-id"):
             ident = bytes([ident[0] ^ 1, ident[1]])
-        header = ident + struct.pack("!5H", flags, 1, int(rcode == 0), 0, 0)
+        # Named forwarding uses the actual loopback echo endpoint. Return
+        # NODATA for AAAA so that the fixture works without IPv6 listeners.
+        is_target = label.startswith("target-")
+        has_answer = rcode == 0 and (not is_target or qtype == 1)
+        header = ident + struct.pack("!5H", flags, 1, int(has_answer), 0, 0)
         answer = b""
-        if rcode == 0:
-            value = ipaddress.ip_address(marker(self.source, qtype)).packed
+        if has_answer:
+            value = ipaddress.ip_address("127.0.0.1" if is_target else marker(self.source, qtype)).packed
             answer = b"\xc0\x0c" + struct.pack("!HHIH", qtype, 1, 30, len(value)) + value
         return header + packet[12:end] + answer
 
@@ -240,9 +254,11 @@ def field(number, data):
     return varint(number * 8 + 2) + varint(len(data)) + data
 
 
-def category(code, suffix):
+def category(code, *suffixes):
     # Domain type 2 = suffix rule.
-    return field(1, field(1, code.encode()) + field(2, b"\x08\x02" + field(2, suffix.encode())))
+    return field(1, field(1, code.encode()) + b"".join(
+        field(2, b"\x08\x02" + field(2, suffix.encode())) for suffix in suffixes
+    ))
 
 
 def wait_listener(client, socks):
@@ -297,9 +313,78 @@ method = "aes-256-gcm"
 ''', encoding="utf-8")
 
 
+def forward(ports, target, name, protocol):
+    """Check real payload delivery, not just a successful proxy handshake."""
+    if protocol == "socks-tcp":
+        with connect_socks(ports[0], target, host=name) as stream:
+            exchange(stream)
+    elif protocol == "http-connect":
+        with socket.create_connection(("127.0.0.1", ports[1]), timeout=5) as stream:
+            authority = f"{name}:{target}"
+            stream.sendall(
+                f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode("ascii")
+            )
+            # Read exactly the CONNECT response, without consuming tunnel bytes.
+            header = bytearray()
+            while not header.endswith(b"\r\n\r\n"):
+                header.extend(read_exact(stream, 1))
+            status = bytes(header).split(b"\r\n", 1)[0].split()
+            if len(status) < 2 or status[1] != b"200":
+                raise ConnectionError(f"HTTP CONNECT rejected: {status}")
+            exchange(stream)
+    elif protocol == "socks-udp":
+        with ExitStack() as stack:
+            _, udp, response_header = udp_associate(stack, ports[0], target)
+            encoded = name.encode("ascii")
+            header = bytes([0, 0, 0, 3, len(encoded)]) + encoded + struct.pack("!H", target)
+            payload = f"SR-named-UDP:{name}".encode("ascii")
+            # Two exchanges also exercise the established UDP destination pin.
+            for sequence in range(2):
+                data = bytes([sequence]) + payload
+                udp.send(header + data)
+                response = udp.recv(65535)
+                # The SOCKS reply may identify the numeric sender or retain
+                # the original domain, depending on the upstream relay.
+                if response not in (response_header + data, header + data):
+                    raise AssertionError(f"UDP response address or payload mismatch: {name}")
+    else:
+        raise ValueError(f"Unknown protocol: {protocol}")
+
+
+def check_forwarding_dns(row, resolvers):
+    name, source = row["name"], row["source"]
+    selected = "direct" if source == "direct" else "server"
+    for label, resolver in resolvers.items():
+        observed = resolver.observations(name)
+        if label != selected:
+            if observed:
+                raise AssertionError(f"Unexpected {label} DNS for {name}: {observed}")
+            continue
+        if 1 not in observed:
+            raise AssertionError(f"No A lookup at {selected} for {name}")
+        expected = expected_ecs(row["ecs"])
+        for qtype, (_, options) in observed.items():
+            if options != {expected}:
+                raise AssertionError(f"Incorrect {label} ECS for {name}, type {qtype}")
+    row["dns_queries"] = {
+        label: sum(count for count, _ in resolver.observations(name).values())
+        for label, resolver in resolvers.items()
+    }
+
+
+def expect_forwarding_failure(ports, target, name, protocol):
+    try:
+        forward(ports, target, name, protocol)
+    except OSError:
+        return
+    raise AssertionError(f"Proxy traffic survived server stop: {name}")
+
+
 def run(executable, server_executable, output):
     output.mkdir(parents=True, exist_ok=True)
     results = []
+    forwarding = []
+    stopped = []
     with tempfile.TemporaryDirectory(prefix="sr-dns-") as directory, ExitStack() as stack:
         folder = Path(directory)
         binary = folder / "sr-windows.exe"
@@ -307,15 +392,24 @@ def run(executable, server_executable, output):
         resources = folder / "resources"
         resources.mkdir()
         (resources / "geosite.dat").write_bytes(
-            category("DIRECT", "direct.invalid") + category("PROXY", "proxy.invalid")
+            category("DIRECT", "direct.invalid", "direct.example.com")
+            + category("PROXY", "proxy.invalid", "proxy.example.com")
         )
         direct, direct_port = start_resolver(stack, "direct")
         remote, remote_port = start_resolver(stack, "remote")
+        server_dns, server_dns_port = start_resolver(stack, "server")
+        resolvers = {"direct": direct, "remote": remote, "server": server_dns}
+        tcp_echo = stack.enter_context(EchoServer(("127.0.0.1", 0), Echo))
+        target = tcp_echo.server_address[1]
+        udp_echo = stack.enter_context(UdpResolver(("127.0.0.1", target), UdpEcho))
+        serve(stack, tcp_echo)
+        serve(stack, udp_echo)
         server_port, *ports = reserve_ports(4)
         server_config = folder / "server.json"
         server_config.write_text(json.dumps({
             "server": "127.0.0.1", "server_port": server_port,
             "password": "ci-fixture-only", "method": "aes-256-gcm", "mode": "tcp_and_udp",
+            "dns": f"udp://127.0.0.1:{server_dns_port}",
         }), encoding="utf-8")
         server = subprocess.Popen([str(server_executable), "-c", str(server_config)], cwd=folder)
         stack.callback(stop_process, server)
@@ -376,12 +470,62 @@ def run(executable, server_executable, output):
                         "qtype": qtype, "transport": transport, "rcode": rcode,
                         "direct_queries": local_count, "remote_queries": remote_count,
                     })
-        # Recheck after both client processes are stopped, including late retries.
+                # Each transport uses a new named destination. Server-side
+                # target DNS must not inherit the client's Proxy DNS ECS.
+                for protocol in ("socks-tcp", "http-connect", "socks-udp"):
+                    for rule in ("direct", "proxy", "unknown"):
+                        source = ("remote" if rule == "proxy" or
+                                  (rule == "unknown" and default == "proxy") else "direct")
+                        # Hickory handles .invalid locally as NXDOMAIN. Use
+                        # reserved example.com names for real server DNS lookups.
+                        name = f"target-{scenario}-{protocol}.{rule}.example.com"
+                        forward(ports, target, name, protocol)
+                        row = {
+                            "name": name, "ecs_scenario": scenario, "protocol": protocol,
+                            "rule": rule, "source": source,
+                            "ecs": direct_ecs if source == "direct" else "",
+                        }
+                        check_forwarding_dns(row, resolvers)
+                        forwarding.append(row)
+                if scenario == "proxy-only":
+                    # Both echo listeners stay up. Stop only the encrypted
+                    # server, then use fresh names to avoid cached resolutions.
+                    stop_process(server)
+                    for protocol in ("socks-tcp", "http-connect", "socks-udp"):
+                        direct_name = f"target-stopped-{protocol}.direct.example.com"
+                        proxy_name = f"target-stopped-{protocol}.proxy.example.com"
+                        forward(ports, target, direct_name, protocol)
+                        row = {
+                            "name": direct_name, "ecs_scenario": scenario,
+                            "protocol": protocol, "rule": "direct", "source": "direct",
+                            "ecs": direct_ecs,
+                        }
+                        check_forwarding_dns(row, resolvers)
+                        forwarding.append(row)
+                        expect_forwarding_failure(ports, target, proxy_name, protocol)
+                        stopped.append({"protocol": protocol, "name": proxy_name})
+                    if client.poll() is not None:
+                        raise RuntimeError("Client exited during server-stop isolation")
+        # All clients are stopped. Recheck the independently counted sources
+        # for late requests, including ordinary server hostname resolution.
         for row in results:
-            forbidden = remote if row["source"] == "direct" else direct
-            if forbidden.count(row["name"], row["qtype"]):
-                raise AssertionError(f"Late cross-source DNS query: {row['name']}")
-    report = {"cases": results, "cross_source_queries": 0, "status": "passed"}
+            selected = "direct" if row["source"] == "direct" else "remote"
+            expected = direct if selected == "direct" else remote
+            for label, resolver in resolvers.items():
+                if label != selected and resolver.observations(row["name"]):
+                    raise AssertionError(f"Late cross-source relay DNS: {row['name']}")
+            if not expected.count(row["name"], row["qtype"]):
+                raise AssertionError(f"Missing relay query: {row['name']}")
+        for row in forwarding:
+            check_forwarding_dns(row, resolvers)
+        for row in stopped:
+            if any(resolver.observations(row["name"]) for resolver in resolvers.values()):
+                raise AssertionError(f"Unexpected resolution after server stop: {row['name']}")
+    report = {
+        "cases": results, "named_forwarding": forwarding,
+        "server_stop_negative_control": stopped,
+        "cross_source_queries": 0, "status": "passed",
+    }
     (output / "dns-source-validation.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
 
