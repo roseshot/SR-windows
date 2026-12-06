@@ -2030,32 +2030,61 @@ diff --git a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.r
          match server_opt {
              Some(server) => {
                  let svr_cfg = server.server_config();
-@@ -296,6 +304,29 @@
+@@ -296,6 +304,58 @@
              return Ok(());
          }
  
 +        #[cfg(feature = "local-routing-extension")]
-+        let _udp_lease = if let Some(peers) = self.auth.udp_peers() {
-+            // In an authenticated relay, accepting wildcard source ports would
-+            // authorize unrelated local processes sharing the loopback IP.
++        if self.auth.auth_required() {
 +            let peer = stream.peer_addr()?;
-+            let lease = match &client_addr {
++            let source_port = match &client_addr {
 +                Address::SocketAddress(address)
-+                    if address.port() != 0 && (address.ip().is_unspecified() || address.ip() == peer.ip()) =>
-+                {
-+                    peers.authorize(SocketAddr::new(peer.ip(), address.port()))
++                    if address.ip().is_unspecified() || address.ip() == peer.ip() => address.port(),
++                _ => {
++                    let rh = TcpResponseHeader::new(Reply::ConnectionNotAllowed, client_addr);
++                    rh.write_to(&mut stream).await?;
++                    return Ok(());
 +                }
-+                _ => None,
 +            };
-+            let Some(lease) = lease else {
-+                let rh = TcpResponseHeader::new(Reply::ConnectionNotAllowed, client_addr);
-+                rh.write_to(&mut stream).await?;
-+                return Ok(());
++            let listener_addr = stream.local_addr()?;
++            let local = SocketAddr::new(listener_addr.ip(), 0);
++            let bind_relay = || super::Socks5UdpServerBuilder::new(
++                self.context.clone(),
++                local.into(),
++                None,
++                None,
++                self.balancer.clone(),
++            ).build();
++            let relay = async {
++                let first = bind_relay().await?;
++                // TCP and UDP have separate port spaces. Keep a coincidental
++                // allocation of the public TCP port bound while choosing another.
++                if first.local_addr()?.port() == listener_addr.port() {
++                    bind_relay().await
++                } else {
++                    Ok(first)
++                }
++            }.await;
++            let mut relay = match relay {
++                Ok(relay) => relay,
++                Err(err) => {
++                    let rh = TcpResponseHeader::new(Reply::GeneralFailure, Address::SocketAddress(local));
++                    rh.write_to(&mut stream).await?;
++                    return Err(err);
++                }
 +            };
-+            Some(lease)
-+        } else {
-+            None
-+        };
++            relay.restrict_peer(SocketAddr::new(peer.ip(), source_port));
++            let rh = TcpResponseHeader::new(Reply::Succeeded, Address::SocketAddress(relay.local_addr()?));
++            rh.write_to(&mut stream).await?;
++
++            // Do not spawn a detached relay: cancellation drops its association
++            // manager and aborts the upstream UDP forwarding tasks.
++            return tokio::select! {
++                biased;
++                _ = ignore_until_end(&mut stream) => Ok(()),
++                result = relay.run() => result,
++            };
++        }
 +
          // shadowsocks accepts both TCP and UDP from the same address
  
@@ -3109,46 +3138,7 @@ new file mode 100644
 diff --git a/crates/shadowsocks-service/src/local/socks/config.rs b/crates/shadowsocks-service/src/local/socks/config.rs
 --- a/crates/shadowsocks-service/src/local/socks/config.rs
 +++ b/crates/shadowsocks-service/src/local/socks/config.rs
-@@ -31,6 +31,8 @@
- #[derive(Debug, Clone)]
- pub struct Socks5AuthConfig {
-     pub passwd: Socks5AuthPasswdConfig,
-+    #[cfg(feature = "local-routing-extension")]
-+    udp_peers: std::sync::Arc<UdpPeers>,
- }
- 
- impl Socks5AuthConfig {
-@@ -38,6 +40,8 @@
-     pub fn new() -> Self {
-         Self {
-             passwd: Socks5AuthPasswdConfig::new(),
-+            #[cfg(feature = "local-routing-extension")]
-+            udp_peers: Default::default(),
-         }
-     }
- 
-@@ -78,9 +82,19 @@
-             }
-         }
- 
--        Ok(Self { passwd })
-+        Ok(Self {
-+            passwd,
-+            #[cfg(feature = "local-routing-extension")]
-+            udp_peers: Default::default(),
-+        })
-     }
- 
-+    /// Share the per-listener set of authenticated UDP source endpoints.
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn udp_peers(&self) -> Option<std::sync::Arc<UdpPeers>> {
-+        self.auth_required().then(|| self.udp_peers.clone())
-+    }
-+
-     /// Check if authentication is required
-     pub fn auth_required(&self) -> bool {
-         self.passwd.total_users() > 0
-@@ -96,11 +110,17 @@
+@@ -96,11 +96,17 @@
  /// SOCKS5 server User/Password Authentication configuration
  ///
  /// RFC1929 https://datatracker.ietf.org/doc/html/rfc1929
@@ -3167,65 +3157,6 @@ diff --git a/crates/shadowsocks-service/src/local/socks/config.rs b/crates/shado
  impl Socks5AuthPasswdConfig {
      /// Create an empty `Passwd` configuration
      pub fn new() -> Self {
-@@ -139,3 +159,58 @@
-         Self::new()
-     }
- }
-+
-+// Each authenticated UDP association owns one exact source endpoint for the
-+// lifetime of its authenticated TCP control connection.
-+#[cfg(feature = "local-routing-extension")]
-+#[derive(Debug, Default)]
-+pub(crate) struct UdpPeers(std::sync::Mutex<std::collections::HashSet<std::net::SocketAddr>>);
-+
-+#[cfg(feature = "local-routing-extension")]
-+impl UdpPeers {
-+    pub(crate) fn authorize(self: &std::sync::Arc<Self>, peer: std::net::SocketAddr) -> Option<UdpLease> {
-+        if peer.port() == 0 || !self.0.lock().ok()?.insert(peer) { return None; }
-+        Some(UdpLease { peers: self.clone(), peer })
-+    }
-+
-+    pub(crate) fn contains(&self, peer: &std::net::SocketAddr) -> bool {
-+        self.0.lock().is_ok_and(|peers| peers.contains(peer))
-+    }
-+}
-+
-+#[cfg(feature = "local-routing-extension")]
-+pub(crate) struct UdpLease {
-+    peers: std::sync::Arc<UdpPeers>,
-+    peer: std::net::SocketAddr,
-+}
-+
-+#[cfg(feature = "local-routing-extension")]
-+impl Drop for UdpLease {
-+    fn drop(&mut self) {
-+        if let Ok(mut peers) = self.peers.0.lock() { peers.remove(&self.peer); }
-+    }
-+}
-+
-+#[cfg(all(test, feature = "local-routing-extension"))]
-+mod routing_extension_tests {
-+    use super::*;
-+
-+    #[test]
-+    fn authenticated_udp_peer_is_exact_and_expires_with_control_connection() {
-+        let mut auth = Socks5AuthConfig::default();
-+        assert!(auth.udp_peers().is_none());
-+        auth.passwd.add_user("user", "password");
-+        let peers = auth.udp_peers().unwrap();
-+        let other = auth.clone().udp_peers().unwrap();
-+        let peer = "127.0.0.1:32001".parse().unwrap();
-+        assert!(!other.contains(&peer));
-+        assert!(peers.authorize("127.0.0.1:0".parse().unwrap()).is_none());
-+        let lease = peers.authorize(peer).unwrap();
-+        assert!(other.contains(&peer));
-+        assert!(!other.contains(&"127.0.0.1:32002".parse().unwrap()));
-+        assert!(other.authorize(peer).is_none());
-+        drop(lease);
-+        assert!(!other.contains(&peer));
-+        assert!(other.authorize(peer).is_some());
-+    }
-+}
 diff --git a/crates/shadowsocks-service/src/local/http/config.rs b/crates/shadowsocks-service/src/local/http/config.rs
 --- a/crates/shadowsocks-service/src/local/http/config.rs
 +++ b/crates/shadowsocks-service/src/local/http/config.rs
@@ -3283,106 +3214,121 @@ diff --git a/crates/shadowsocks-service/src/local/socks/server/server.rs b/crate
 diff --git a/crates/shadowsocks-service/src/local/socks/server/mod.rs b/crates/shadowsocks-service/src/local/socks/server/mod.rs
 --- a/crates/shadowsocks-service/src/local/socks/server/mod.rs
 +++ b/crates/shadowsocks-service/src/local/socks/server/mod.rs
-@@ -142,6 +142,8 @@
-                 builder.set_launchd_socket_name(s);
-             }
+@@ -127,7 +127,18 @@
+             .clone();
  
-+            #[cfg(feature = "local-routing-extension")]
-+            builder.set_udp_peers(self.socks5_auth.udp_peers());
-             let server = builder.build().await?;
-             udp_server = Some(server);
-         }
+         let mut udp_server = None;
+-        if self.mode.enable_udp() {
++        let shared_udp = self.mode.enable_udp();
++        #[cfg(feature = "local-routing-extension")]
++        let shared_udp = if self.socks5_auth.auth_required() && shared_udp {
++            if !self.mode.enable_tcp() {
++                return Err(io::Error::other("Authenticated UDP requires a TCP control listener"));
++            }
++            // A private relay is bound only after an authenticated UDP ASSOCIATE.
++            false
++        } else {
++            shared_udp
++        };
++        if shared_udp {
+             #[allow(unused_mut)]
+             let mut builder = Socks5UdpServerBuilder::new(
+                 self.context.clone(),
 diff --git a/crates/shadowsocks-service/src/local/socks/server/socks5/udprelay.rs b/crates/shadowsocks-service/src/local/socks/server/socks5/udprelay.rs
 --- a/crates/shadowsocks-service/src/local/socks/server/socks5/udprelay.rs
 +++ b/crates/shadowsocks-service/src/local/socks/server/socks5/udprelay.rs
-@@ -28,7 +28,12 @@
-     net::utils::to_ipv4_mapped,
- };
- 
-+#[cfg(feature = "local-routing-extension")]
-+use crate::local::socks::config::UdpPeers;
-+
- pub struct Socks5UdpServerBuilder {
-+    #[cfg(feature = "local-routing-extension")]
-+    peers: Option<Arc<UdpPeers>>,
-     context: Arc<ServiceContext>,
-     client_config: ServerAddr,
-     time_to_live: Option<Duration>,
-@@ -47,6 +52,8 @@
-         balancer: PingBalancer,
-     ) -> Self {
-         Self {
-+            #[cfg(feature = "local-routing-extension")]
-+            peers: None,
-             context,
-             client_config,
-             time_to_live,
-@@ -57,6 +64,11 @@
-         }
-     }
- 
-+    #[cfg(feature = "local-routing-extension")]
-+    pub(crate) fn set_udp_peers(&mut self, peers: Option<Arc<UdpPeers>>) {
-+        self.peers = peers;
-+    }
-+
-     /// macOS launchd activate socket
-     #[cfg(target_os = "macos")]
-     pub fn set_launchd_socket_name(&mut self, n: String) {
-@@ -83,6 +95,8 @@
+@@ -83,6 +83,8 @@
          }
  
          Ok(Socks5UdpServer {
 +            #[cfg(feature = "local-routing-extension")]
-+            peers: self.peers,
++            expected_peer: None,
              context: self.context,
              time_to_live: self.time_to_live,
              capacity: self.capacity,
-@@ -94,11 +108,17 @@
- 
- #[derive(Clone)]
- struct Socks5UdpInboundWriter {
-+    #[cfg(feature = "local-routing-extension")]
-+    peers: Option<Arc<UdpPeers>>,
-     inbound: Arc<UdpSocket>,
- }
- 
- impl UdpInboundWrite for Socks5UdpInboundWriter {
-     async fn send_to(&self, peer_addr: SocketAddr, remote_addr: &Address, data: &[u8]) -> io::Result<()> {
-+        #[cfg(feature = "local-routing-extension")]
-+        if self.peers.as_ref().is_some_and(|peers| !peers.contains(&peer_addr)) {
-+            return Ok(());
-+        }
-         let remote_addr = match remote_addr {
-             Address::SocketAddress(sa) => {
-                 // Try to convert IPv4 mapped IPv6 address if server is running on dual-stack mode
-@@ -129,6 +149,8 @@
+@@ -129,6 +131,8 @@
  
  /// SOCKS5 UDP server instance
  pub struct Socks5UdpServer {
 +    #[cfg(feature = "local-routing-extension")]
-+    peers: Option<Arc<UdpPeers>>,
++    expected_peer: Option<SocketAddr>,
      context: Arc<ServiceContext>,
      time_to_live: Option<Duration>,
      capacity: Option<usize>,
-@@ -149,6 +171,8 @@
-         let (mut manager, cleanup_interval, mut keepalive_rx) = UdpAssociationManager::new(
-             self.context.clone(),
-             Socks5UdpInboundWriter {
-+                #[cfg(feature = "local-routing-extension")]
-+                peers: self.peers.clone(),
-                 inbound: self.listener.clone(),
-             },
-             self.time_to_live,
-@@ -181,6 +205,11 @@
+@@ -136,7 +140,18 @@
+     balancer: PingBalancer,
+ }
+ 
++#[cfg(feature = "local-routing-extension")]
++fn peer_matches(expected: SocketAddr, actual: SocketAddr) -> bool {
++    expected.ip() == actual.ip() && (expected.port() == 0 || expected.port() == actual.port())
++}
++
+ impl Socks5UdpServer {
++    /// Restrict a private authenticated relay to its control connection's peer.
++    #[cfg(feature = "local-routing-extension")]
++    pub(crate) fn restrict_peer(&mut self, peer: SocketAddr) {
++        self.expected_peer = Some(peer);
++    }
++
+     /// Server's listen address
+     pub fn local_addr(&self) -> io::Result<SocketAddr> {
+         self.listener.local_addr()
+@@ -158,6 +173,8 @@
+ 
+         let mut buffer = [0u8; MAXIMUM_UDP_PAYLOAD_SIZE];
+         let mut cleanup_timer = time::interval(cleanup_interval);
++        #[cfg(feature = "local-routing-extension")]
++        let mut expected_peer = self.expected_peer;
+ 
+         loop {
+             tokio::select! {
+@@ -181,6 +198,11 @@
                          }
                      };
  
 +                    #[cfg(feature = "local-routing-extension")]
-+                    if self.peers.as_ref().is_some_and(|peers| !peers.contains(&peer_addr)) {
++                    if expected_peer.is_some_and(|expected| !peer_matches(expected, peer_addr)) {
 +                        continue;
 +                    }
 +
                      let data = &buffer[..n];
  
                      // PKT = UdpAssociateHeader + PAYLOAD
+@@ -198,6 +220,13 @@
+                         continue;
+                     }
+ 
++                    // RFC 1928 permits an unknown source port. Pin the first
++                    // well-formed datagram from the expected client IP.
++                    #[cfg(feature = "local-routing-extension")]
++                    if expected_peer.is_some_and(|expected| expected.port() == 0) {
++                        expected_peer = Some(peer_addr);
++                    }
++
+                     let pos = cur.position() as usize;
+                     let payload = &data[pos..];
+ 
+@@ -221,3 +250,22 @@
+         }
+     }
+ }
++
++#[cfg(all(test, feature = "local-routing-extension"))]
++mod routing_extension_tests {
++    use super::*;
++
++    #[test]
++    fn private_udp_peer_accepts_unknown_port_then_pins_exact_endpoint() {
++        let expected = "127.0.0.1:0".parse().unwrap();
++        let first = "127.0.0.1:32001".parse().unwrap();
++        let other_port = "127.0.0.1:32002".parse().unwrap();
++        let other_ip = "127.0.0.2:32001".parse().unwrap();
++        assert!(peer_matches(expected, first));
++        assert!(peer_matches(expected, other_port));
++        assert!(!peer_matches(expected, other_ip));
++        assert!(peer_matches(first, first));
++        assert!(!peer_matches(first, other_port));
++        assert!(!peer_matches(first, other_ip));
++    }
++}

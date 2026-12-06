@@ -98,14 +98,17 @@ def connect_socks(socks, target, host=None, credentials=None):
         raise
 
 
-def udp_associate(stack, socks, target, credentials=None):
+def udp_associate(stack, socks, target, credentials=None, unknown_source=False):
     control = stack.enter_context(socket.create_connection(("127.0.0.1", socks), timeout=5))
     udp = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
     udp.bind(("127.0.0.1", 0))
     udp.settimeout(3)
     authenticate_socks(control, credentials)
-    # RFC 1928: declare the UDP client's actual source address and port.
-    control.sendall(bytes([5, 3, 0, 1, 127, 0, 0, 1]) + struct.pack("!H", udp.getsockname()[1]))
+    # RFC 1928 permits an all-zero address/port when not yet known.
+    if unknown_source:
+        control.sendall(bytes([5, 3, 0, 1, 0, 0, 0, 0, 0, 0]))
+    else:
+        control.sendall(bytes([5, 3, 0, 1, 127, 0, 0, 1]) + struct.pack("!H", udp.getsockname()[1]))
     if read_exact(control, 4) != bytes([5, 0, 0, 1]):
         raise ConnectionError("Expected an IPv4 UDP relay from the IPv4 SOCKS listener")
     ip = socket.inet_ntoa(read_exact(control, 4))

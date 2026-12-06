@@ -423,12 +423,6 @@ def check_local_auth(ports, target, scenario, credentials, resolvers):
         # Also exercise HTTP on the SOCKS port in separate-port mode.
         name = f"target-auth-http-{scenario}-{port}.direct.example.com"
         forward((socks, port, ports[2]), target, name, "http-connect", credentials)
-    with socket.create_connection(("127.0.0.1", socks), timeout=5) as stream:
-        authenticate_socks(stream, credentials)
-        stream.sendall(bytes([5, 3, 0, 1, 0, 0, 0, 0, 0, 0]))
-        if read_exact(stream, 4) != bytes([5, 2, 0, 1]):
-            raise AssertionError("Authenticated wildcard UDP source was not rejected")
-
     def denied_udp(udp, name):
         encoded = name.encode("ascii")
         header = bytes([0, 0, 0, 3, len(encoded)]) + encoded + struct.pack("!H", target)
@@ -436,7 +430,8 @@ def check_local_auth(ports, target, scenario, credentials, resolvers):
         udp.send(header + b"unauthorized")
         try:
             udp.recv(65535)
-        except TimeoutError:
+        except (TimeoutError, ConnectionResetError, ConnectionRefusedError):
+            # Windows may report ICMP port unreachable for a closed relay.
             pass
         else:
             raise AssertionError("Unauthenticated UDP was forwarded")
@@ -447,14 +442,30 @@ def check_local_auth(ports, target, scenario, credentials, resolvers):
         udp.connect(("127.0.0.1", socks))
         denied_udp(udp, f"target-rejected-{scenario}-udp.direct.example.com")
     with ExitStack() as stack:
-        control, udp, header = udp_associate(stack, socks, target, credentials)
-        udp.send(header + b"authorized")
-        if udp.recv(65535) != header + b"authorized":
-            raise AssertionError("Authenticated UDP echo failed")
-        control.shutdown(socket.SHUT_WR)
-        if control.recv(1) != b"":
+        explicit_control, explicit_udp, header = udp_associate(stack, socks, target, credentials)
+        wildcard_control, wildcard_udp, _ = udp_associate(
+            stack, socks, target, credentials, unknown_source=True,
+        )
+        explicit_relay = explicit_udp.getpeername()
+        wildcard_relay = wildcard_udp.getpeername()
+        if explicit_relay == wildcard_relay or socks in (explicit_relay[1], wildcard_relay[1]):
+            raise AssertionError("Authenticated associations did not get private relay ports")
+        for udp in (explicit_udp, wildcard_udp):
+            udp.send(header + b"authorized")
+            if udp.recv(65535) != header + b"authorized":
+                raise AssertionError("Authenticated UDP echo failed")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+            other.bind(("127.0.0.1", 0))
+            other.connect(wildcard_relay)
+            denied_udp(other, f"target-rejected-{scenario}-other-port.direct.example.com")
+        wildcard_control.shutdown(socket.SHUT_WR)
+        if wildcard_control.recv(1) != b"":
             raise AssertionError("UDP control connection did not close")
-        denied_udp(udp, f"target-rejected-{scenario}-closed.direct.example.com")
+        denied_udp(wildcard_udp, f"target-rejected-{scenario}-closed.direct.example.com")
+        # Closing one control connection does not affect the other relay.
+        explicit_udp.send(header + b"still-authorized")
+        if explicit_udp.recv(65535) != header + b"still-authorized":
+            raise AssertionError("Closing another UDP association interrupted forwarding")
     for name in rejected:
         if any(resolver.observations(name) for resolver in resolvers.values()):
             raise AssertionError(f"Rejected request reached DNS: {name}")

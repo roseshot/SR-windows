@@ -173,7 +173,8 @@ impl App {
     }
 
     fn sync_draft(&mut self) {
-        self.local_username.clone_from(&self.proxies.local_auth.username);
+        self.local_username
+            .clone_from(&self.proxies.local_auth.username);
         self.local_password = self.proxies.local_auth.password.clone();
         #[cfg(windows)]
         {
@@ -1065,7 +1066,7 @@ impl App {
                 .on_input_maybe(editable.then_some(|value| Message::LocalPassword(Secret(value)))),
             button("Apply local authentication")
                 .on_press_maybe(editable.then_some(Message::ApplyLocalAuth)),
-            text("Blank username and password disable authentication. SOCKS5 authenticated UDP requires a declared source port. Windows system proxy clients must supply credentials themselves.").size(13),
+            text("Blank username and password disable authentication. Authenticated SOCKS5 UDP uses a private relay port returned by UDP ASSOCIATE. Windows system proxy clients must supply credentials themselves.").size(13),
             dns_controls,
             startup_controls,
             system_proxy,
