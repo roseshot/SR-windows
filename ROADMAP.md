@@ -63,8 +63,10 @@ Preserve native Windows x64, Linux x64/ARM64 and macOS ARM64 builds and tests.
 Run formatting, Clippy, shared unit tests, native linking and named loopback
 HTTP/SOCKS5 TCP/UDP/DNS regressions, including independent ECS, authentication,
 CNAME, same-source retries, server-stop isolation and association lifetime.
-Run client memory, decision-latency and paired throughput diagnostics on main
-pushes. Report actual phase outcomes separately from functional validation;
+Run client memory, decision-latency and paired throughput diagnostics only
+when explicitly requested via manual workflow dispatch with memory_baseline.
+Keep development, scheduled and release validation free of performance runs.
+Report actual phase outcomes separately from functional validation;
 failed or skipped measurements do not establish performance. Earlier patched-core
 measurements are historical and do not establish V1 performance. Optimize only
 against measured bottlenecks; no hard performance threshold on shared runners.

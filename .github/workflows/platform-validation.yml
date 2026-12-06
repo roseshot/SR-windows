@@ -14,7 +14,7 @@ on:
         required: false
         type: string
       memory_baseline:
-        description: "Run memory and throughput diagnostics outside normal main-push validation"
+        description: "Explicitly opt in to client memory and throughput diagnostics (manual runs only)"
         type: boolean
         default: false
   schedule:
@@ -138,36 +138,36 @@ jobs:
       - name: Check Python memory workload syntax
         run: python -m py_compile scripts/memory_fixture.py scripts/measure-client-workload.py scripts/measure-proxy-workload.py scripts/generate-geosite-fixture.py scripts/validate-dns-sources.py scripts/measure-ml-feedback.py scripts/measure-throughput.py
       - name: Build optimized client for loopback validation
-        if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || (github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true) }}
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
       - name: Build official peer for client interoperability tests
-        if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || (github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true) }}
         run: cargo build --locked --manifest-path official-upstream/Cargo.toml --target-dir target/workload-server --target x86_64-pc-windows-msvc --no-default-features --features server,hickory-dns,aead-cipher,aead-cipher-2022 --bin ssserver
       - name: Validate exclusive DNS and named TCP/UDP forwarding
-        if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' || (github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true) }}
         run: python scripts/validate-dns-sources.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
       - name: Test memory sampler against the current PowerShell process
         id: sampler
-        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true }}
         timeout-minutes: 2
         continue-on-error: true
         run: |
           ./scripts/measure-memory.ps1 -ProcessId $PID -Phase sampler-smoke -WarmupSeconds 0 -Samples 2 -IntervalMilliseconds 100
       - name: Measure optimized adaptive decision P99 and history cache latency
         id: decision_latency
-        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true }}
         timeout-minutes: 25
         continue-on-error: true
         run: cargo test --locked --release --target x86_64-pc-windows-msvc --bin silvroute route_latency_benchmark -- --ignored --nocapture
       - name: Measure optimized worker lifecycle process memory
         id: worker_lifecycle
-        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true }}
         timeout-minutes: 5
         continue-on-error: true
         run: cargo test --locked --release --target x86_64-pc-windows-msvc --bin silvroute worker_lifecycle_memory_benchmark -- --ignored --nocapture
       - name: Sample release client at idle, with local core and GeoSite rules
         id: idle_memory
-        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true }}
         timeout-minutes: 8
         continue-on-error: true
         run: |
@@ -176,36 +176,36 @@ jobs:
           ./scripts/measure-client-baseline.ps1 -Executable target/x86_64-pc-windows-msvc/release/silvroute.exe
       - name: Sample concurrent local direct TCP traffic
         id: direct_tcp
-        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true }}
         timeout-minutes: 5
         continue-on-error: true
         run: python scripts/measure-client-workload.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe
       - name: Sample concurrent encrypted proxy TCP and UDP traffic
         id: proxy_aead
-        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true }}
         timeout-minutes: 5
         continue-on-error: true
         run: python scripts/measure-proxy-workload.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
       - name: Sample AEAD-2022 with GeoSite, GeoIP, DNS relay and adaptive enabled
         id: proxy_aead_2022
-        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true }}
         timeout-minutes: 5
         continue-on-error: true
         run: python scripts/measure-proxy-workload.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe --method 2022-blake3-aes-256-gcm --combined
       - name: Sample named encrypted TCP feedback in the release client
         id: named_feedback
-        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true }}
         timeout-minutes: 5
         continue-on-error: true
         run: python scripts/measure-ml-feedback.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
       - name: Diagnose paired TCP forwarding throughput
         id: tcp_throughput
-        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.memory_baseline == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true }}
         timeout-minutes: 15
         continue-on-error: true
         run: python scripts/measure-throughput.py --executable target/x86_64-pc-windows-msvc/release/silvroute.exe --server target/workload-server/x86_64-pc-windows-msvc/debug/ssserver.exe
       - name: Report performance diagnostic outcomes
-        if: ${{ always() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.memory_baseline == true) }}
+        if: ${{ always() && (github.event_name == 'workflow_dispatch' && inputs.memory_baseline == true) }}
         env:
           CLIENT_COMMIT: ${{ github.sha }}
           DEPENDENCY_COMMIT: ${{ needs.prepare.outputs.commit }}

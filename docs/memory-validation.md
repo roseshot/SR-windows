@@ -45,8 +45,9 @@ credentials or payload. Compare post-stop/post-switch memory against earlier
 phases to detect sustained growth. Use a controlled server and an externally
 driven workload; this sampler does not generate network traffic.
 
-Main pushes automatically enable the Windows client performance diagnostics.
-For other runs, the memory_baseline workflow input enables them on demand.
+Windows client performance diagnostics are strictly opt-in: manually dispatch
+Platform Validation with memory_baseline enabled (default false). Pushes, pull
+requests, scheduled checks and release validation do not run these diagnostics.
 The diagnostic steps reuse the optimized client and official loopback test peer
 already built by functional validation, including a sampler smoke test against PowerShell. It builds
 an optimized release client and samples isolated processes: unconfigured GUI
