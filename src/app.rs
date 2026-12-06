@@ -728,9 +728,7 @@ impl App {
                     self.worker = None;
                     self.status = Status::Idle;
                     self.pending_switch = None;
-                    self.notice = result
-                        .err()
-                        .unwrap_or_else(|| "Disconnected.".into());
+                    self.notice = result.err().unwrap_or_else(|| "Disconnected.".into());
                     if self.quitting {
                         return self.close_window();
                     }
@@ -934,7 +932,8 @@ impl App {
         .on_press_maybe(editable.then_some(Message::SystemProxy(!self.proxies.system_proxy)));
         #[cfg(not(windows))]
         let system_proxy =
-            text("Optional loopback proxies can be configured in individual applications.").size(14);
+            text("Optional loopback proxies can be configured in individual applications.")
+                .size(14);
 
         #[cfg(windows)]
         let startup_controls = column![

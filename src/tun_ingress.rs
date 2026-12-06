@@ -132,6 +132,10 @@ pub(crate) struct Ingress {
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) use plane::bind;
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[path = "tun_icmp.rs"]
+mod icmp;
+
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub(crate) fn bind(_: &Settings, _: Arc<Outbound>, _: Arc<Relay>) -> io::Result<Ingress> {
     Err(io::Error::other(
@@ -281,13 +285,14 @@ mod plane {
             None
         };
         let ipv6 = settings.ipv6;
+        let echo = super::icmp::LocalEcho::new(settings, mtu);
         let device = device.into_framed();
         let run: ListenerRun = Box::pin(async move {
             #[cfg(any(windows, target_os = "macos"))]
             let _lease = lease;
             tokio::select! {
                 result = runner => result,
-                result = pump(device, stack, ipv6) => result,
+                result = pump(device, stack, ipv6, echo) => result,
                 result = tcp_flows(tcp, outbound.clone(), dns.clone()) => result,
                 result = udp_flows(udp, outbound, dns, mtu) => result,
             }
@@ -341,9 +346,9 @@ mod plane {
             _ => return false,
         };
         match protocol {
-            6 => netstack_smoltcp::smoltcp::wire::TcpPacket::new_checked(payload).is_ok(),
+            6 => smoltcp::wire::TcpPacket::new_checked(payload).is_ok(),
             17 => {
-                netstack_smoltcp::smoltcp::wire::UdpPacket::new_checked(payload).is_ok()
+                smoltcp::wire::UdpPacket::new_checked(payload).is_ok()
                     && payload.len() >= 8
                     && usize::from(u16::from_be_bytes([payload[4], payload[5]])) == payload.len()
                     && (version == 4 || payload[6..8] != [0, 0])
@@ -357,30 +362,47 @@ mod plane {
         usize::from(mtu).saturating_sub(header + 8)
     }
 
-    async fn pump<D, S>(device: D, stack: S, ipv6: bool) -> io::Result<()>
+    async fn pump<D, S>(
+        device: D,
+        stack: S,
+        ipv6: bool,
+        echo: super::icmp::LocalEcho,
+    ) -> io::Result<()>
     where
         D: Stream<Item = io::Result<Vec<u8>>> + Sink<Vec<u8>, Error = io::Error> + Unpin,
         S: Stream<Item = io::Result<Vec<u8>>> + Sink<Vec<u8>, Error = io::Error> + Unpin,
     {
         let (mut device_tx, mut device_rx) = device.split();
         let (mut stack_tx, mut stack_rx) = stack.split();
+        // Both local ICMP replies and stack packets share the device writer.
+        // Backpressure is bounded; no detached task or second device owner.
+        let (reply_tx, mut reply_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
         // Independent directions: backpressure on one must not block the
         // other. Both futures are cancelled when their generation stops.
         tokio::select! {
             result = async {
                 while let Some(packet) = device_rx.next().await {
                     let packet = packet?;
-                    if supported_packet(&packet, ipv6) {
+                    if let Some(reply) = echo.reply(&packet) {
+                        reply_tx.send(reply).await.map_err(io::Error::other)?;
+                    } else if supported_packet(&packet, ipv6) {
                         stack_tx.send(packet).await?;
                     }
                 }
                 Err(io::Error::other("TUN device closed"))
             } => result,
             result = async {
-                while let Some(packet) = stack_rx.next().await {
-                    device_tx.send(packet?).await?;
+                loop {
+                    let packet = tokio::select! {
+                        packet = stack_rx.next() => {
+                            packet.ok_or_else(|| io::Error::other("TUN IP stack closed"))??
+                        }
+                        reply = reply_rx.recv() => {
+                            reply.ok_or_else(|| io::Error::other("TUN ICMP reply channel closed"))?
+                        }
+                    };
+                    device_tx.send(packet).await?;
                 }
-                Err(io::Error::other("TUN IP stack closed"))
             } => result,
         }
     }

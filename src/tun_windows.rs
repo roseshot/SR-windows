@@ -63,7 +63,9 @@ pub(crate) fn discover_egress() -> io::Result<String> {
     // SAFETY: the name is a live NUL-terminated string. Verify the exact
     // interface name accepted by the official outbound socket binding.
     if unsafe { if_nametoindex(c_name.as_ptr().cast()) } != index {
-        return Err(io::Error::other("Unable to resolve physical interface name"));
+        return Err(io::Error::other(
+            "Unable to resolve physical interface name",
+        ));
     }
     check_egress(index)?;
     Ok(name)

@@ -86,6 +86,10 @@ intermediate commits, pull requests or development branches.
   Normalize IPv4-mapped UDP responses only into IPv4 pins; preserve native
   IPv6 pins and reject cross-family, unrelated and wrong-egress replies.
   DNS UDP truncation and reply limits account for the actual IP family.
+  Native smoltcp IP/ICMP wire representations terminate Echo Requests
+  only at the designated local virtual peers, with verified checksums.
+  Never fabricate remote ping success or fall back from Proxy to Direct.
+  Raw Direct ICMP and end-to-end PMTU error propagation remain out of scope.
   Linux automatic IPv4 capture is opt-in and owns a fresh nonpersistent TUN
   link, two add-only /1 routes and systemd-resolved per-link DNS. Closing the
   link removes its routes and DNS state; the physical default and other links

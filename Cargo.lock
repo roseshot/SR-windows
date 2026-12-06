@@ -3453,6 +3453,7 @@ dependencies = [
  "sha2",
  "shadowsocks",
  "shadowsocks-service",
+ "smoltcp",
  "tempfile",
  "tokio",
  "tokio-rustls",

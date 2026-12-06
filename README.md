@@ -374,10 +374,22 @@ its routes. Readiness requires the synthetic resolver to appear in scutil
 --dns. Resolver visibility does not establish exclusive DNS selection.
 No automatic fallback to manual mode.
 
+Local ICMP Echo uses the native smoltcp 0.14 IP/ICMP wire representations,
+including IPv4 header and ICMP checksums and IPv6 pseudo-header checksums.
+With the default IPv4 address/prefix, the synthetic peer 198.18.0.2 answers
+Echo Requests from 198.18.0.1. With IPv6 ingress enabled and the operator
+assigning fd7a:51b2:8c93::1/64, the local virtual peer
+fd7a:51b2:8c93::2 answers IPv6 Echo Requests. These replies indicate only
+local tunnel ingress health, not remote reachability. Requests to any other
+destination are not answered or forwarded. Standard Shadowsocks does not
+carry raw ICMP; Direct ICMP, PMTU error propagation and ICMPv6 control
+messages remain outside this implementation. The netstack adapter continues
+to serve TCP/UDP, without blanket ICMP auto-replies.
+
 System proxy mode and TUN mode are mutually exclusive. The optional local
 listeners may coexist with TUN without enabling system proxy. This is an
 OpenVPN-like client experience over Shadowsocks TCP/UDP, not a raw IP
-tunneling protocol or an OpenVPN server-compatible client. Non-TCP/UDP traffic,
+tunneling protocol or an OpenVPN server-compatible client. Other non-TCP/UDP traffic,
 fragmentation, zero-length UDP responses (the IP stack currently omits them),
 automatic IPv6 system capture and Windows driver packaging remain outside this stage.
 Linux CI exercises real IPv4 route ownership in a disposable network namespace
