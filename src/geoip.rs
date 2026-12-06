@@ -200,15 +200,16 @@ impl AdaptiveRouter for Policy {
         host: Option<&str>,
         up: u64,
         down: u64,
+        epoch: u64,
     ) {
         if let Some(inner) = &self.inner {
-            inner.observe_tunnel(address, direct, host, up, down);
+            inner.observe_tunnel(address, direct, host, up, down, epoch);
         }
     }
 
-    fn observe_dns_failure(&self, address: &Address, failure: DnsFailure) {
+    fn observe_dns_failure(&self, address: &Address, failure: DnsFailure, epoch: u64) {
         if let Some(inner) = &self.inner {
-            inner.observe_dns_failure(address, failure);
+            inner.observe_dns_failure(address, failure, epoch);
         }
     }
 
@@ -217,9 +218,10 @@ impl AdaptiveRouter for Policy {
         address: &Address,
         connected: bool,
         elapsed: std::time::Duration,
+        epoch: u64,
     ) {
         if let Some(inner) = &self.inner {
-            inner.observe_direct_dial(address, connected, elapsed);
+            inner.observe_direct_dial(address, connected, elapsed, epoch);
         }
     }
 }

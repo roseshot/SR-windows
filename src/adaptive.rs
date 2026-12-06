@@ -28,7 +28,6 @@ pub struct Settings {
 
 #[derive(Default)]
 pub struct LearningStats {
-    epoch: AtomicU64,
     direct: AtomicU64,
     proxy: AtomicU64,
     dns_failures: AtomicU64,
@@ -87,7 +86,7 @@ impl Settings {
             Arc::new(Router {
                 allow_direct: self.allow_direct_unknown,
                 dns: direct_dns,
-                state: Mutex::new(None),
+                state: Mutex::new(LearningState::default()),
                 stats: stats.unwrap_or_default(),
             }) as Arc<dyn AdaptiveRouter>
         })
@@ -305,42 +304,17 @@ impl HistoryCache {
     }
 }
 
+#[derive(Default)]
 struct State {
     direct: Model,
     proxy: Model,
     history: HistoryCache,
     last_probe: Option<Instant>,
-    epoch: Instant,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self::new(Instant::now())
-    }
 }
 
 impl State {
-    fn new(now: Instant) -> Self {
-        Self {
-            direct: Model::default(),
-            proxy: Model::default(),
-            history: HistoryCache::default(),
-            last_probe: None,
-            epoch: now,
-        }
-    }
-
-    fn expire(&mut self, now: Instant) {
-        if now.duration_since(self.epoch) >= HISTORY_TTL {
-            // Bound cross-destination model aging as well as exact history.
-            // Worker rebuilds isolate network and node generations. In-flight
-            // observations within a generation are not time-epoch tagged.
-            *self = Self::new(now);
-        }
-    }
 
     fn choose(&mut self, target: &Target, now: Instant) -> bool {
-        self.expire(now);
         let Some(history) = self.history.touch(target, now) else {
             return false;
         };
@@ -372,7 +346,6 @@ impl State {
     }
 
     fn dns_failure(&mut self, target: &Target, failure: DnsFailure, now: Instant) {
-        self.expire(now);
         let seconds = match failure {
             DnsFailure::Busy => 1,
             DnsFailure::Timeout
@@ -390,7 +363,6 @@ impl State {
     }
 
     fn direct_dial(&mut self, target: &Target, connected: bool, elapsed: Duration, now: Instant) {
-        self.expire(now);
         let history = self.history.observe(target, now);
         if connected {
             let ms = (elapsed.as_secs_f32() * 1000.0).min(4000.0);
@@ -403,7 +375,6 @@ impl State {
     }
 
     fn tunnel(&mut self, target: &Target, direct: bool, mismatch: bool, now: Instant) {
-        self.expire(now);
         let history = self.history.observe(target, now);
         // An untrusted SNI or HTTP Host mismatch can only restrict direct access.
         // It is neither a positive nor a negative transport reward.
@@ -421,25 +392,75 @@ impl State {
     }
 }
 
+// One lock owns the feedback token, the period and the optional model.
+// Aging and manual reset invalidate the same token. No model is allocated
+// until a current, eligible observation needs one.
+struct LearningState {
+    started: Instant,
+    epoch: u64,
+    model: Option<State>,
+}
+
+impl Default for LearningState {
+    fn default() -> Self {
+        Self {
+            started: Instant::now(),
+            epoch: 0,
+            model: None,
+        }
+    }
+}
+
+impl LearningState {
+    fn advance(&mut self, now: Instant) {
+        self.started = now;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.model = None;
+    }
+
+    fn refresh(&mut self, now: Instant, stats: &LearningStats) {
+        if now.duration_since(self.started) >= HISTORY_TTL {
+            self.advance(now);
+            stats.history_entries.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
 struct Router {
     allow_direct: bool,
     dns: SocketAddr,
-    state: Mutex<Option<State>>,
+    state: Mutex<LearningState>,
     stats: Arc<LearningStats>,
+}
+
+impl Router {
+    // Refresh before admitting any feedback, even if no decision occurred
+    // since the period ended. The token check and state mutation share a lock.
+    fn feedback(&self, epoch: u64, apply: impl FnOnce(&mut LearningState, Instant)) {
+        if let Ok(mut state) = self.state.lock() {
+            let now = Instant::now();
+            state.refresh(now, &self.stats);
+            if state.epoch == epoch {
+                apply(&mut state, now);
+            }
+        }
+    }
 }
 
 impl AdaptiveRouter for Router {
     fn learning_epoch(&self) -> u64 {
-        self.stats.epoch.load(Ordering::Relaxed)
+        self.state.lock().map_or(u64::MAX, |mut state| {
+            state.refresh(Instant::now(), &self.stats);
+            state.epoch
+        })
     }
 
     fn reset_learning(&self) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        *state = None;
+        state.advance(Instant::now());
         self.stats.reset();
-        self.stats.epoch.fetch_add(1, Ordering::Relaxed);
         true
     }
 
@@ -451,14 +472,19 @@ impl AdaptiveRouter for Router {
         let direct = if self.allow_direct
             && let Some(target) = Target::from_address(address)
             && let Ok(mut state) = self.state.lock()
-            && let Some(state) = state.as_mut()
         {
-            let before = state.history.entries.len();
-            let decision = state.choose(&target, Instant::now());
-            if state.history.entries.len() != before {
-                self.stats.history_size(state);
+            let now = Instant::now();
+            state.refresh(now, &self.stats);
+            if let Some(model) = state.model.as_mut() {
+                let before = model.history.entries.len();
+                let decision = model.choose(&target, now);
+                if model.history.entries.len() != before {
+                    self.stats.history_size(model);
+                }
+                decision
+            } else {
+                false
             }
-            decision
         } else {
             false
         };
@@ -466,31 +492,37 @@ impl AdaptiveRouter for Router {
         Some(direct)
     }
 
-    fn observe_dns_failure(&self, address: &Address, failure: DnsFailure) {
+    fn observe_dns_failure(&self, address: &Address, failure: DnsFailure, epoch: u64) {
         if let Some(target) = Target::from_address(address) {
-            self.stats.dns_failures.fetch_add(1, Ordering::Relaxed);
-            if self.allow_direct
-                && let Ok(mut state) = self.state.lock()
-            {
-                let state = state.get_or_insert_with(State::default);
-                state.dns_failure(&target, failure, Instant::now());
-                self.stats.history_size(state);
-            }
+            self.feedback(epoch, |state, now| {
+                self.stats.dns_failures.fetch_add(1, Ordering::Relaxed);
+                if self.allow_direct {
+                    let model = state.model.get_or_insert_with(State::default);
+                    model.dns_failure(&target, failure, now);
+                    self.stats.history_size(model);
+                }
+            });
         }
     }
 
-    fn observe_direct_dial(&self, address: &Address, connected: bool, elapsed: Duration) {
+    fn observe_direct_dial(
+        &self,
+        address: &Address,
+        connected: bool,
+        elapsed: Duration,
+        epoch: u64,
+    ) {
         if let Some(target) = Target::from_address(address) {
-            if !connected {
-                self.stats.dial_failures.fetch_add(1, Ordering::Relaxed);
-            }
-            if self.allow_direct
-                && let Ok(mut state) = self.state.lock()
-            {
-                let state = state.get_or_insert_with(State::default);
-                state.direct_dial(&target, connected, elapsed, Instant::now());
-                self.stats.history_size(state);
-            }
+            self.feedback(epoch, |state, now| {
+                if !connected {
+                    self.stats.dial_failures.fetch_add(1, Ordering::Relaxed);
+                }
+                if self.allow_direct {
+                    let model = state.model.get_or_insert_with(State::default);
+                    model.direct_dial(&target, connected, elapsed, now);
+                    self.stats.history_size(model);
+                }
+            });
         }
     }
 
@@ -501,6 +533,7 @@ impl AdaptiveRouter for Router {
         host: Option<&str>,
         up: u64,
         down: u64,
+        epoch: u64,
     ) {
         if let Some(target) = Target::from_address(address) {
             let two_way = up != 0 && down != 0;
@@ -508,20 +541,19 @@ impl AdaptiveRouter for Router {
             // No observed metadata or missing bytes are not negative rewards.
             let observed = host.and_then(canonical_host);
             let mismatch = host.is_some() && observed.as_ref() != Some(&target.host);
-            if two_way {
-                self.stats.two_way.fetch_add(1, Ordering::Relaxed);
-            }
-            if mismatch {
-                self.stats.host_mismatches.fetch_add(1, Ordering::Relaxed);
-            }
-            if (two_way || mismatch)
-                && self.allow_direct
-                && let Ok(mut state) = self.state.lock()
-            {
-                let state = state.get_or_insert_with(State::default);
-                state.tunnel(&target, direct, mismatch, Instant::now());
-                self.stats.history_size(state);
-            }
+            self.feedback(epoch, |state, now| {
+                if two_way {
+                    self.stats.two_way.fetch_add(1, Ordering::Relaxed);
+                }
+                if mismatch {
+                    self.stats.host_mismatches.fetch_add(1, Ordering::Relaxed);
+                }
+                if (two_way || mismatch) && self.allow_direct {
+                    let model = state.model.get_or_insert_with(State::default);
+                    model.tunnel(&target, direct, mismatch, now);
+                    self.stats.history_size(model);
+                }
+            });
         }
     }
 }
@@ -550,7 +582,7 @@ mod tests {
         let router = settings.router(direct, None).unwrap();
         let address = Address::DomainNameAddress("example.com".into(), 443);
         for _ in 0..100 {
-            router.observe_tunnel(&address, false, None, 10, 10);
+            router.observe_tunnel(&address, false, None, 10, 10, router.learning_epoch());
             assert_eq!(router.bypass(&address), Some(false));
         }
         assert_eq!(router.direct_dns_endpoint(), None);
@@ -575,9 +607,14 @@ mod tests {
         .unwrap();
         let address = Address::DomainNameAddress("example.com".into(), 443);
         assert_eq!(router.bypass(&address), Some(false));
-        router.observe_dns_failure(&address, DnsFailure::Timeout);
-        router.observe_direct_dial(&address, false, Duration::from_secs(1));
-        router.observe_tunnel(&address, false, None, 1, 1);
+        router.observe_dns_failure(&address, DnsFailure::Timeout, router.learning_epoch());
+        router.observe_direct_dial(
+            &address,
+            false,
+            Duration::from_secs(1),
+            router.learning_epoch(),
+        );
+        router.observe_tunnel(&address, false, None, 1, 1, router.learning_epoch());
         drop(router);
         assert_eq!(stats.proxy.load(Ordering::Relaxed), 1);
         assert_eq!(stats.dns_failures.load(Ordering::Relaxed), 1);
@@ -596,25 +633,30 @@ mod tests {
         let mut router = Router {
             allow_direct: false,
             dns: "223.5.5.5:53".parse().unwrap(),
-            state: Mutex::new(None),
+            state: Mutex::new(LearningState::default()),
             stats: Arc::new(LearningStats::default()),
         };
         for _ in 0..100 {
             assert_eq!(router.bypass(&address), Some(false));
-            router.observe_dns_failure(&address, DnsFailure::Timeout);
-            router.observe_direct_dial(&address, false, Duration::from_secs(1));
-            router.observe_tunnel(&address, false, None, 1, 1);
+            router.observe_dns_failure(&address, DnsFailure::Timeout, router.learning_epoch());
+            router.observe_direct_dial(
+                &address,
+                false,
+                Duration::from_secs(1),
+                router.learning_epoch(),
+            );
+            router.observe_tunnel(&address, false, None, 1, 1, router.learning_epoch());
         }
-        assert!(router.state.lock().unwrap().is_none());
+        assert!(router.state.lock().unwrap().model.is_none());
 
         // A fresh authorized router still allocates nothing for cold decisions.
         router.allow_direct = true;
         assert_eq!(router.bypass(&address), Some(false));
-        assert!(router.state.lock().unwrap().is_none());
-        router.observe_tunnel(&address, false, None, 1, 0);
-        assert!(router.state.lock().unwrap().is_none());
-        router.observe_tunnel(&address, false, None, 1, 1);
-        assert!(router.state.lock().unwrap().is_some());
+        assert!(router.state.lock().unwrap().model.is_none());
+        router.observe_tunnel(&address, false, None, 1, 0, router.learning_epoch());
+        assert!(router.state.lock().unwrap().model.is_none());
+        router.observe_tunnel(&address, false, None, 1, 1, router.learning_epoch());
+        assert!(router.state.lock().unwrap().model.is_some());
         assert_eq!(router.bypass(&address), Some(false));
     }
 
@@ -623,26 +665,29 @@ mod tests {
         let router = Router {
             allow_direct: true,
             dns: "127.0.0.1:53".parse().unwrap(),
-            state: Mutex::new(None),
+            state: Mutex::new(LearningState::default()),
             stats: Arc::new(LearningStats::default()),
         };
         let address = Address::DomainNameAddress("reset.example.invalid".into(), 443);
         for _ in 0..16 {
-            router.observe_tunnel(&address, false, None, 64, 64);
-            router.observe_tunnel(&address, true, None, 64, 64);
+            router.observe_tunnel(&address, false, None, 64, 64, router.learning_epoch());
+            router.observe_tunnel(&address, true, None, 64, 64, router.learning_epoch());
         }
-        assert!(router.state.lock().unwrap().is_some());
+        assert!(router.state.lock().unwrap().model.is_some());
         assert_eq!(router.stats.history_entries.load(Ordering::Relaxed), 1);
         let epoch = router.learning_epoch();
         assert!(router.reset_learning());
         assert_ne!(router.learning_epoch(), epoch);
+        router.observe_dns_failure(&address, DnsFailure::Timeout, epoch);
+        router.observe_direct_dial(&address, false, Duration::from_secs(1), epoch);
+        router.observe_tunnel(&address, true, None, 64, 64, epoch);
         assert_eq!(router.stats.history_entries.load(Ordering::Relaxed), 0);
-        assert!(router.state.lock().unwrap().is_none());
+        assert!(router.state.lock().unwrap().model.is_none());
         assert_eq!(router.stats.summary(), LearningStats::default().summary());
         assert_eq!(router.bypass(&address), Some(false));
-        assert!(router.state.lock().unwrap().is_none());
-        router.observe_tunnel(&address, false, None, 64, 64);
-        assert!(router.state.lock().unwrap().is_some());
+        assert!(router.state.lock().unwrap().model.is_none());
+        router.observe_tunnel(&address, false, None, 64, 64, router.learning_epoch());
+        assert!(router.state.lock().unwrap().model.is_some());
     }
 
     #[test]
@@ -662,7 +707,7 @@ mod tests {
     #[test]
     fn exploration_requires_evidence_and_is_rate_limited() {
         let now = Instant::now();
-        let mut state = State::new(now);
+        let mut state = State::default();
         let a = target("a.example.com");
         let b = target("b.example.com");
         assert!(!state.choose(&a, now));
@@ -679,7 +724,7 @@ mod tests {
     #[test]
     fn bounded_weak_evidence_and_latency_are_used_without_double_counting() {
         let now = Instant::now();
-        let mut state = State::new(now);
+        let mut state = State::default();
         let key = target("example.com");
         proxy_evidence(&mut state, &key, now);
         for _ in 0..8 {
@@ -700,7 +745,7 @@ mod tests {
     #[test]
     fn dns_and_host_restrictions_do_not_train_transport() {
         let now = Instant::now();
-        let mut state = State::new(now);
+        let mut state = State::default();
         let key = target("example.com");
         proxy_evidence(&mut state, &key, now);
         state.dns_failure(&key, DnsFailure::PolicyFiltered, now);
@@ -720,16 +765,30 @@ mod tests {
         let router = Router {
             allow_direct: true,
             dns: "127.0.0.1:53".parse().unwrap(),
-            state: Mutex::new(None),
+            state: Mutex::new(LearningState::default()),
             stats: Arc::new(LearningStats::default()),
         };
         let address = Address::DomainNameAddress("example.com".into(), 80);
-        router.observe_tunnel(&address, false, Some("EXAMPLE.COM"), 100, 0);
-        assert!(router.state.lock().unwrap().is_none());
-        router.observe_tunnel(&address, true, Some("other.example.com"), 100, 0);
+        router.observe_tunnel(
+            &address,
+            false,
+            Some("EXAMPLE.COM"),
+            100,
+            0,
+            router.learning_epoch(),
+        );
+        assert!(router.state.lock().unwrap().model.is_none());
+        router.observe_tunnel(
+            &address,
+            true,
+            Some("other.example.com"),
+            100,
+            0,
+            router.learning_epoch(),
+        );
         let target = Target::from_address(&address).unwrap();
         let state = router.state.lock().unwrap();
-        let state = state.as_ref().unwrap();
+        let state = state.model.as_ref().unwrap();
         assert!(state.history.entries[&target].blocked(Instant::now()));
         assert_eq!(state.history.entries[&target].direct.count(), 0.0);
         assert_eq!(state.direct.predict(&target.features()), 0.5);
@@ -755,15 +814,66 @@ mod tests {
     }
 
     #[test]
-    fn epoch_expiry_discards_stale_evidence_and_weights() {
-        let now = Instant::now();
-        let mut state = State::new(now);
-        let key = target("example.com");
-        proxy_evidence(&mut state, &key, now);
-        assert!(state.proxy.predict(&key.features()) > 0.5);
-        assert!(!state.choose(&key, now + HISTORY_TTL));
-        assert!(state.history.entries.is_empty());
-        assert_eq!(state.proxy.predict(&key.features()), 0.5);
+    fn epoch_expiry_discards_stale_feedback_and_releases_model() {
+        let router = Router {
+            allow_direct: true,
+            dns: "127.0.0.1:53".parse().unwrap(),
+            state: Mutex::new(LearningState::default()),
+            stats: Arc::new(LearningStats::default()),
+        };
+        let address = Address::DomainNameAddress("example.com".into(), 443);
+        let old_epoch = router.learning_epoch();
+        router.observe_tunnel(&address, false, None, 64, 64, old_epoch);
+        router.observe_tunnel(&address, false, None, 64, 64, old_epoch);
+        assert_eq!(router.bypass(&address), Some(true));
+        // Expire the period without sleeping or a new route decision.
+        {
+            let mut state = router.state.lock().unwrap();
+            let boundary = state.started + HISTORY_TTL;
+            state.refresh(boundary, &router.stats);
+        }
+        router.observe_tunnel(&address, true, None, 64, 64, old_epoch);
+        assert!(router.state.lock().unwrap().model.is_none());
+        assert_eq!(router.stats.history_entries.load(Ordering::Relaxed), 0);
+        assert_eq!(router.stats.two_way.load(Ordering::Relaxed), 2);
+        let current_epoch = router.learning_epoch();
+        assert_ne!(old_epoch, current_epoch);
+        router.observe_dns_failure(&address, DnsFailure::Timeout, old_epoch);
+        router.observe_direct_dial(&address, false, Duration::from_secs(1), old_epoch);
+        router.observe_tunnel(&address, true, Some("other.example.com"), 64, 0, old_epoch);
+        assert!(router.state.lock().unwrap().model.is_none());
+        assert_eq!(router.stats.dns_failures.load(Ordering::Relaxed), 0);
+        assert_eq!(router.stats.dial_failures.load(Ordering::Relaxed), 0);
+        assert_eq!(router.stats.host_mismatches.load(Ordering::Relaxed), 0);
+        assert_eq!(router.bypass(&address), Some(false));
+        router.observe_tunnel(&address, false, None, 64, 64, current_epoch);
+        assert_eq!(router.bypass(&address), Some(false));
+        router.observe_tunnel(&address, false, None, 64, 64, current_epoch);
+        assert_eq!(router.bypass(&address), Some(true));
+    }
+
+    #[test]
+    fn cold_period_expires_without_allocating_model() {
+        let router = Router {
+            allow_direct: true,
+            dns: "127.0.0.1:53".parse().unwrap(),
+            state: Mutex::new(LearningState::default()),
+            stats: Arc::new(LearningStats::default()),
+        };
+        let address = Address::DomainNameAddress("cold.example.com".into(), 443);
+        let old_epoch = router.learning_epoch();
+        {
+            let mut state = router.state.lock().unwrap();
+            let boundary = state.started + HISTORY_TTL;
+            state.refresh(boundary, &router.stats);
+        }
+        router.observe_dns_failure(&address, DnsFailure::Timeout, old_epoch);
+        assert!(router.state.lock().unwrap().model.is_none());
+        assert_eq!(router.stats.dns_failures.load(Ordering::Relaxed), 0);
+        let current_epoch = router.learning_epoch();
+        assert_ne!(old_epoch, current_epoch);
+        router.observe_direct_dial(&address, true, Duration::from_millis(10), current_epoch);
+        assert!(router.state.lock().unwrap().model.is_some());
     }
 
     fn measure_decisions(label: &str, expected: bool, mut operation: impl FnMut() -> bool) {
@@ -799,7 +909,7 @@ mod tests {
         let router = Router {
             allow_direct: false,
             dns: "127.0.0.1:53".parse().unwrap(),
-            state: Mutex::new(None),
+            state: Mutex::new(LearningState::default()),
             stats: Arc::new(LearningStats::default()),
         };
         measure_decisions("clock_floor", false, || std::hint::black_box(false));
@@ -817,19 +927,20 @@ mod tests {
         // Synthetic callbacks exercise the same learner without external traffic.
         for index in 0..MAX_HISTORY - 1 {
             let target = Address::DomainNameAddress(format!("{index}.example.invalid"), 443);
-            router.observe_tunnel(&target, false, None, 64, 64);
+            router.observe_tunnel(&target, false, None, 64, 64, router.learning_epoch());
         }
         for _ in 0..2 {
-            router.observe_tunnel(&address, false, None, 64, 64);
+            router.observe_tunnel(&address, false, None, 64, 64, router.learning_epoch());
         }
         for _ in 0..8 {
-            router.observe_tunnel(&address, true, None, 64, 64);
+            router.observe_tunnel(&address, true, None, 64, 64, router.learning_epoch());
         }
         assert_eq!(
             router
                 .state
                 .lock()
                 .unwrap()
+                .model
                 .as_ref()
                 .unwrap()
                 .history
@@ -857,7 +968,7 @@ mod tests {
         // separately from domain normalization and the complete decision.
         let target = Target::from_address(&address).unwrap();
         let mut state = router.state.lock().unwrap();
-        let history = &mut state.as_mut().unwrap().history;
+        let history = &mut state.model.as_mut().unwrap().history;
         measure_decisions("history_cache_touch", true, || {
             history
                 .touch(std::hint::black_box(&target), Instant::now())
