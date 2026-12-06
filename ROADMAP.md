@@ -89,10 +89,11 @@ intermediate commits, pull requests or development branches.
   Native smoltcp IP/ICMP wire representations terminate Echo Requests
   only at the designated local virtual peers, with verified checksums.
   Never fabricate remote ping success or fall back from Proxy to Direct.
-  Linux Direct Echo uses interface-bound kernel ping sockets after the
-  shared numeric non-TCP policy decision; reply correlation precedes
-  reconstruction with smoltcp. Bound only ICMP control work, not TCP/UDP
-  admission. Windows/macOS Direct Echo and end-to-end PMTU error
+  Direct Echo uses interface-bound Linux kernel ping sockets or Windows/macOS
+  raw ICMP sockets after the shared numeric non-TCP policy decision; reply
+  correlation precedes reconstruction with smoltcp. Raw sockets use
+  independent randomized wire identities. Bound only ICMP control work, not
+  TCP/UDP admission. Privileged Windows/macOS Echo and end-to-end PMTU error
   propagation remain separate acceptance work.
   Linux automatic IPv4 capture is opt-in and owns a fresh nonpersistent TUN
   link, two add-only /1 routes and systemd-resolved per-link DNS. Closing the

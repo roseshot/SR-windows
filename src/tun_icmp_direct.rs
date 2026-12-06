@@ -1,4 +1,4 @@
-//! Linux kernel ping sockets: one interface-bound request, one verified reply.
+//! Native interface-bound ICMP sockets: one request, one verified reply.
 //! This is not a Shadowsocks transport and is only entered for Direct policy.
 
 use super::{LOCAL_V6, LocalEcho, PEER_V4, PEER_V6, encode_v4, encode_v6};
@@ -18,7 +18,9 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{net::UdpSocket, sync::mpsc, task::JoinSet, time};
+#[cfg(target_os = "linux")]
+use tokio::net::UdpSocket;
+use tokio::{sync::mpsc, task::JoinSet, time};
 
 const MAX_PENDING: usize = 32;
 const DEADLINE: Duration = Duration::from_secs(3);
@@ -166,6 +168,7 @@ impl Request {
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn probe(interface: &str, request: &Request) -> io::Result<()> {
     if interface.is_empty() {
         return Err(io::Error::other("Missing ICMP egress interface"));
@@ -200,13 +203,184 @@ async fn probe(interface: &str, request: &Request) -> io::Result<()> {
     if local.port() == 0 || local.ip().is_unspecified() {
         return Err(io::Error::other("ICMP socket has no assigned identity"));
     }
+    let message = message(local.ip(), request, local.port(), request.sequence)?;
+    socket.set_nonblocking(true)?;
+    let socket = UdpSocket::from_std(socket.into())?;
+    if socket.send(&message).await? != message.len() {
+        return Err(io::Error::other("Incomplete ICMP send"));
+    }
+    let mut buffer = vec![0; message.len() + 1];
+    loop {
+        let (n, remote) = socket.recv_from(&mut buffer).await?;
+        if remote.ip() == request.destination
+            && matching_reply(
+                &buffer[..n],
+                local.ip(),
+                request,
+                local.port(),
+                request.sequence,
+            )
+        {
+            return Ok(());
+        }
+    }
+}
+
+// Raw sockets deliver IPv4 with an IP header, but IPv6 with only ICMPv6.
+// Darwin changes the IPv4 length/fragment fields to host order; use the
+// actual receive length and header offset, then verify the ICMP checksum.
+#[cfg(any(windows, target_os = "macos"))]
+fn raw_payload(bytes: &[u8], local: IpAddr, remote: IpAddr) -> Option<&[u8]> {
+    match (local, remote) {
+        (IpAddr::V4(local), IpAddr::V4(remote)) => {
+            if bytes.len() < 20 || bytes[0] >> 4 != 4 || bytes[9] != 1 {
+                return None;
+            }
+            let header = usize::from(bytes[0] & 0x0f) * 4;
+            if header < 20
+                || bytes.len() < header + 8
+                || bytes[12..16] != remote.octets()
+                || bytes[16..20] != local.octets()
+            {
+                return None;
+            }
+            Some(&bytes[header..])
+        }
+        (IpAddr::V6(_), IpAddr::V6(_)) => Some(bytes),
+        _ => None,
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn bind_raw_interface(socket: &Socket, interface: &str, ipv4: bool) -> io::Result<()> {
+    let name = std::ffi::CString::new(interface).map_err(io::Error::other)?;
+    #[cfg(target_os = "macos")]
+    // SAFETY: name is NUL-terminated and remains live for the lookup.
+    let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+    #[cfg(windows)]
+    // SAFETY: name is NUL-terminated and remains live for the lookup.
+    let index = unsafe {
+        windows_sys::Win32::NetworkManagement::IpHelper::if_nametoindex(name.as_ptr().cast())
+    };
+    let index = std::num::NonZeroU32::new(index)
+        .ok_or_else(|| io::Error::other("Missing ICMP egress interface"))?;
+    #[cfg(target_os = "macos")]
+    {
+        if ipv4 {
+            socket.bind_device_by_index_v4(Some(index))
+        } else {
+            socket.bind_device_by_index_v6(Some(index))
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{
+            IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, SOCKET_ERROR,
+            WSAGetLastError, setsockopt,
+        };
+        // Winsock IPv4 expects network byte order; IPv6 expects host order.
+        let (level, option, value) = if ipv4 {
+            (IPPROTO_IP, IP_UNICAST_IF, index.get().to_be())
+        } else {
+            (IPPROTO_IPV6, IPV6_UNICAST_IF, index.get())
+        };
+        // SAFETY: the socket is live and value is a four-byte option buffer.
+        let status = unsafe {
+            setsockopt(
+                socket.as_raw_socket() as usize,
+                level,
+                option,
+                (&value as *const u32).cast(),
+                4,
+            )
+        };
+        if status == SOCKET_ERROR {
+            // SAFETY: reads the calling thread's last Winsock error.
+            Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+async fn probe(interface: &str, request: &Request) -> io::Result<()> {
+    let ipv4 = request.destination.is_ipv4();
+    let (domain, protocol) = if ipv4 {
+        (Domain::IPV4, Protocol::ICMPV4)
+    } else {
+        (Domain::IPV6, Protocol::ICMPV6)
+    };
+    let socket = Socket::new(domain, Type::RAW, Some(protocol))?;
+    bind_raw_interface(&socket, interface, ipv4)?;
+    if ipv4 {
+        socket.set_ttl_v4(u32::from(request.hop_limit))?;
+    } else {
+        socket.set_unicast_hops_v6(u32::from(request.hop_limit))?;
+    }
+    socket.set_nonblocking(true)?;
+    socket.connect(&SockAddr::from(SocketAddr::new(request.destination, 0)))?;
+    let local = socket
+        .local_addr()?
+        .as_socket()
+        .ok_or_else(|| io::Error::other("ICMP socket has no local address"))?
+        .ip();
+    if local.is_unspecified() || local.is_ipv4() != ipv4 {
+        return Err(io::Error::other("ICMP socket has no selected source"));
+    }
+    // Raw sockets share protocol delivery. Use an independently randomized
+    // wire identity and sequence to isolate concurrent requests.
+    let identity: u32 = rand::random();
+    let identifier = (identity >> 16) as u16;
+    let sequence = identity as u16;
+    let message = message(local, request, identifier, sequence)?;
+    // No blocking worker survives generation cancellation. The outer
+    // deadline bounds both send and receive, including a congested socket.
+    loop {
+        match socket.send(&message) {
+            Ok(n) if n == message.len() => break,
+            Ok(_) => return Err(io::Error::other("Incomplete ICMP send")),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let mut buffer = vec![std::mem::MaybeUninit::<u8>::uninit(); message.len() + 61];
+    loop {
+        match socket.recv_from(&mut buffer) {
+            Ok((n, source)) => {
+                // SAFETY: recv_from initialized exactly the first n bytes.
+                let bytes =
+                    unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), n) };
+                if source
+                    .as_socket()
+                    .is_some_and(|source| source.ip() == request.destination)
+                    && let Some(payload) = raw_payload(bytes, local, request.destination)
+                    && matching_reply(payload, local, request, identifier, sequence)
+                {
+                    return Ok(());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(error) => return Err(error),
+        }
+        // Even a stream of unrelated packets must yield to the deadline.
+        tokio::task::yield_now().await;
+    }
+}
+
+fn message(local: IpAddr, request: &Request, ident: u16, sequence: u16) -> io::Result<Vec<u8>> {
     let caps = ChecksumCapabilities::default();
     let mut message = vec![0; 8 + request.data.len()];
-    match (local.ip(), request.destination) {
+    match (local, request.destination) {
         (IpAddr::V4(_), IpAddr::V4(_)) => {
             Icmpv4Repr::EchoRequest {
-                ident: local.port(),
-                seq_no: request.sequence,
+                ident,
+                seq_no: sequence,
                 data: &request.data,
             }
             .emit(
@@ -216,8 +390,8 @@ async fn probe(interface: &str, request: &Request) -> io::Result<()> {
         }
         (IpAddr::V6(src), IpAddr::V6(dst)) => {
             Icmpv6Repr::EchoRequest {
-                ident: local.port(),
-                seq_no: request.sequence,
+                ident,
+                seq_no: sequence,
                 data: &request.data,
             }
             .emit(
@@ -229,23 +403,18 @@ async fn probe(interface: &str, request: &Request) -> io::Result<()> {
         }
         _ => return Err(io::Error::other("ICMP socket address family mismatch")),
     }
-    socket.set_nonblocking(true)?;
-    let socket = UdpSocket::from_std(socket.into())?;
-    if socket.send(&message).await? != message.len() {
-        return Err(io::Error::other("Incomplete ICMP send"));
-    }
-    let mut buffer = vec![0; message.len() + 1];
-    loop {
-        let (n, remote) = socket.recv_from(&mut buffer).await?;
-        if remote.ip() == request.destination && matching_reply(&buffer[..n], local, request) {
-            return Ok(());
-        }
-    }
+    Ok(message)
 }
 
-fn matching_reply(bytes: &[u8], local: SocketAddr, request: &Request) -> bool {
+fn matching_reply(
+    bytes: &[u8],
+    local: IpAddr,
+    request: &Request,
+    identifier: u16,
+    sequence: u16,
+) -> bool {
     let caps = ChecksumCapabilities::default();
-    match (request.destination, local.ip()) {
+    match (request.destination, local) {
         (IpAddr::V4(_), IpAddr::V4(_)) => {
             let Ok(packet) = Icmpv4Packet::new_checked(bytes) else {
                 return false;
@@ -253,7 +422,7 @@ fn matching_reply(bytes: &[u8], local: SocketAddr, request: &Request) -> bool {
             matches!(
                 Icmpv4Repr::parse(&packet, &caps),
                 Ok(Icmpv4Repr::EchoReply { ident, seq_no, data })
-                    if ident == local.port() && seq_no == request.sequence && data == request.data
+                    if ident == identifier && seq_no == sequence && data == request.data
             )
         }
         (IpAddr::V6(src), IpAddr::V6(dst)) => {
@@ -263,7 +432,7 @@ fn matching_reply(bytes: &[u8], local: SocketAddr, request: &Request) -> bool {
             matches!(
                 Icmpv6Repr::parse(&src, &dst, &packet, &caps),
                 Ok(Icmpv6Repr::EchoReply { ident, seq_no, data })
-                    if ident == local.port() && seq_no == request.sequence && data == request.data
+                    if ident == identifier && seq_no == sequence && data == request.data
             )
         }
         _ => false,
@@ -329,6 +498,38 @@ mod tests {
         }
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn raw_ipv4_header_must_match_both_endpoints() {
+        let local = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
+        let remote = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+        let mut bytes = [0; 28];
+        bytes[0] = 0x45;
+        bytes[9] = 1;
+        bytes[12..16].copy_from_slice(&[192, 0, 2, 1]);
+        bytes[16..20].copy_from_slice(&[192, 0, 2, 2]);
+        assert_eq!(raw_payload(&bytes, local, remote), Some(&bytes[20..]));
+        assert!(raw_payload(&bytes[..27], local, remote).is_none());
+        assert!(raw_payload(&bytes, remote, local).is_none());
+        bytes[0] = 0x4f;
+        assert!(raw_payload(&bytes, local, remote).is_none());
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "requires administrator/root and an explicit loopback interface name"]
+    async fn privileged_raw_echo_uses_bound_kernel_socket() {
+        let interface = std::env::var("SILVROUTE_ICMP_TEST_INTERFACE").unwrap();
+        for destination in ["127.0.0.1", "::1"] {
+            let request = request(destination.parse().unwrap());
+            time::timeout(DEADLINE, probe(&interface, &request))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(probe("silv-missing", &request).await.is_err());
+        }
+    }
+
     #[test]
     fn reply_correlation_checks_identity_sequence_and_payload() {
         let request = request("192.0.2.1".parse().unwrap());
@@ -350,7 +551,16 @@ mod tests {
                 &mut Icmpv4Packet::new_unchecked(bytes.as_mut_slice()),
                 &caps,
             );
-            assert_eq!(matching_reply(&bytes, local, &request), expected);
+            assert_eq!(
+                matching_reply(
+                    &bytes,
+                    local.ip(),
+                    &request,
+                    local.port(),
+                    request.sequence,
+                ),
+                expected
+            );
         }
         let reply = request.reply().unwrap();
         let ip = Ipv4Packet::new_checked(reply.as_slice()).unwrap();
@@ -370,12 +580,12 @@ mod tests {
         let mut rules = tempfile::NamedTempFile::new().unwrap();
         rules.write_all(b"[bypass_all]\n").unwrap();
         let acl = Arc::new(AccessControl::load_from_file(rules.path()).unwrap());
-        let engine =
-            crate::routing_engine::Engine::new(Some(acl), None, Default::default(), false);
+        let engine = crate::routing_engine::Engine::new(Some(acl), None, Default::default(), false);
         assert!(allowed(&engine, "192.0.2.1".parse().unwrap()).await);
         assert!(allowed(&engine, "2001:db8::1".parse().unwrap()).await);
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     #[ignore = "requires root in a disposable network namespace"]
     async fn privileged_ping_socket_uses_kernel_echo_and_bound_egress() {

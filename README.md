@@ -382,8 +382,11 @@ assigning fd7a:51b2:8c93::1/64, the local virtual peer
 fd7a:51b2:8c93::2 answers IPv6 Echo Requests. These replies indicate only
 local tunnel ingress health, not remote reachability.
 
-Linux Direct ICMP Echo uses a kernel ICMP datagram socket bound to the
-selected physical interface before sending. Numeric targets use the shared
+Direct ICMP Echo uses kernel ICMP datagram sockets on Linux and raw ICMP
+sockets on Windows/macOS, bound to the selected physical interface before
+sending. Windows uses IP_UNICAST_IF/IPV6_UNICAST_IF, macOS uses
+IP_BOUND_IF/IPV6_BOUND_IF. Raw sockets use randomized wire identifiers and
+sequences, with no external ping process or unbound fallback. Numeric targets use the shared
 non-TCP routing policy, including conservative DNS provenance. Proxy targets
 are never sent via this path. Native smoltcp verifies the reply's checksum,
 identifier, sequence, payload and address family; the kernel socket's actual
@@ -393,7 +396,12 @@ queue keep ping requests from blocking TCP/UDP; overload drops ICMP requests.
 IPv6 requires the manually configured virtual address described above.
 The reconstructed packet has a local hop limit, not the remote TTL. Linux
 CI exercises the kernel ping socket in an isolated namespace using loopback,
-not a public internet endpoint. Windows/macOS remote Echo, PMTU error
+not a public internet endpoint. Windows/macOS have packet correlation
+tests and an opt-in elevated kernel loopback test. Set
+SILVROUTE_ICMP_TEST_INTERFACE to the actual loopback interface name
+(macOS lo0; Windows name accepted by if_nametoindex), then run
+`cargo test --locked --bin silvroute tun_ingress::icmp::direct::tests::privileged_raw_echo_uses_bound_kernel_socket -- --ignored --exact --nocapture`
+with administrator/root privileges. This checks Echo only; PMTU error
 propagation and other ICMP control messages remain outside this implementation.
 Standard Shadowsocks cannot carry raw ICMP. The netstack adapter continues
 to serve TCP/UDP, without blanket ICMP auto-replies.

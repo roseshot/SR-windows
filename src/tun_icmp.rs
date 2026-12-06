@@ -10,9 +10,8 @@ use smoltcp::{
 };
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-#[cfg(target_os = "linux")]
-#[path = "tun_icmp_linux.rs"]
-pub(super) mod linux;
+#[path = "tun_icmp_direct.rs"]
+pub(super) mod direct;
 
 const LOCAL_V4: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 const PEER_V4: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
