@@ -13,7 +13,6 @@ mod inbound;
 mod instance;
 #[cfg(windows)]
 mod memory;
-#[cfg(windows)]
 mod network;
 mod observe;
 mod outbound;

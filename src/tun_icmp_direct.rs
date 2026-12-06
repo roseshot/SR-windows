@@ -12,11 +12,13 @@ use smoltcp::{
     },
 };
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+#[cfg(any(target_os = "linux", test))]
+use std::net::Ipv4Addr;
 #[cfg(target_os = "linux")]
 use std::net::Ipv6Addr;
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
 };

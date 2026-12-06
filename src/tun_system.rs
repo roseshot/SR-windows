@@ -162,12 +162,7 @@ fn install_ipv6(name: &str, physical: &str, plan: AddressPlan) -> io::Result<()>
     check_ipv6_egress(physical)
 }
 
-pub(crate) fn acquire(
-    name: &str,
-    index: u32,
-    physical: &str,
-    plan: AddressPlan,
-) -> io::Result<()> {
+pub(crate) fn acquire(name: &str, index: u32, physical: &str, plan: AddressPlan) -> io::Result<()> {
     if plan.v6.is_some() {
         install_ipv6(name, physical, plan)?;
     }
@@ -206,7 +201,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             calls,
-            ["dns 42 198.18.18.54", "domain 42 ~.", "default-route 42 yes"]
+            [
+                "dns 42 198.18.18.54",
+                "domain 42 ~.",
+                "default-route 42 yes"
+            ]
         );
     }
 
@@ -246,12 +245,20 @@ mod tests {
         ip(&["-6", "route", "add", "default", "dev", "fixture0"]).unwrap();
 
         assert!(addresses_available(plan).unwrap());
+        // The capture prefixes and owned interface must not look like a
+        // physical network change. Use a stable fixture without IPv6 DAD.
+        let before = crate::network::snapshot_excluding(None).unwrap();
         for _ in 0..2 {
             let device = fixture_device(plan);
             assert!(!addresses_available(plan).unwrap());
             let name = device.tun_name().unwrap();
             install_ipv6(&name, "fixture0", plan).unwrap();
             install_routes(&name, "fixture0").unwrap();
+            let excluded = u64::try_from(device.tun_index().unwrap()).unwrap();
+            assert_eq!(
+                crate::network::snapshot_excluding(Some(excluded)),
+                Some(before)
+            );
             for destination in IPV6_PROBES {
                 let destination = destination.to_string();
                 assert_eq!(route_device(&destination, None).unwrap(), name);
@@ -260,7 +267,10 @@ mod tests {
                     "fixture0"
                 );
             }
-            assert_eq!(route_device(&plan.v6.unwrap().1.to_string(), None).unwrap(), name);
+            assert_eq!(
+                route_device(&plan.v6.unwrap().1.to_string(), None).unwrap(),
+                name
+            );
             drop(device);
             for destination in IPV6_PROBES {
                 assert_eq!(
@@ -269,6 +279,12 @@ mod tests {
                 );
             }
         }
+
+        ip(&[
+            "-4", "route", "replace", "default", "dev", "fixture0", "metric", "42",
+        ])
+        .unwrap();
+        assert_ne!(crate::network::snapshot_excluding(None), Some(before));
 
         // A conflicting upper-half route must survive failed acquisition.
         ip(&["-6", "route", "add", "8000::/1", "dev", "fixture0"]).unwrap();
@@ -310,7 +326,10 @@ mod tests {
                     "fixture0"
                 );
             }
-            assert_eq!(route_device(&plan.dns_peer().to_string(), None).unwrap(), name);
+            assert_eq!(
+                route_device(&plan.dns_peer().to_string(), None).unwrap(),
+                name
+            );
             drop(device);
             for destination in PROBES {
                 assert_eq!(route_device(destination, None).unwrap(), "fixture0");

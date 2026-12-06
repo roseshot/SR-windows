@@ -9,8 +9,7 @@ use std::{io, sync::Arc};
 pub(crate) struct Generation {
     pub(crate) outbound: Arc<Outbound>,
     listeners: Vec<ListenerRun>,
-    #[cfg(windows)]
-    pub(crate) tun_luid: Option<u64>,
+    pub(crate) network_exclusion: Option<u64>,
 }
 impl Generation {
     pub(crate) async fn bind(
@@ -32,14 +31,10 @@ impl Generation {
             let addr = std::net::SocketAddr::from(([127, 0, 0, 1], dns.port));
             listeners.push(crate::dns_engine::relay::bind(addr, relay.clone()).await?);
         }
-        #[cfg(windows)]
-        let mut tun_luid = None;
+        let mut network_exclusion = None;
         if tun.enabled {
             let ingress = crate::tun_ingress::bind(tun, outbound.clone(), relay)?;
-            #[cfg(windows)]
-            {
-                tun_luid = ingress.luid;
-            }
+            network_exclusion = ingress.network_exclusion;
             listeners.push(ingress.run);
         }
         if listeners.is_empty() {
@@ -48,8 +43,7 @@ impl Generation {
         Ok(Self {
             outbound,
             listeners,
-            #[cfg(windows)]
-            tun_luid,
+            network_exclusion,
         })
     }
     pub(crate) async fn run(self) -> io::Result<()> {

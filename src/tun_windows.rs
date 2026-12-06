@@ -71,9 +71,7 @@ fn best_interface_any(destination: &SOCKADDR_INET) -> io::Result<u32> {
     let mut index = 0;
     // SAFETY: SOCKADDR_INET contains the initialized IPv4 or IPv6 socket address.
     // The API reads the family-specific socket address and writes the index.
-    status(unsafe {
-        GetBestInterfaceEx(std::ptr::from_ref(destination).cast(), &mut index)
-    })?;
+    status(unsafe { GetBestInterfaceEx(std::ptr::from_ref(destination).cast(), &mut index) })?;
     Ok(index)
 }
 

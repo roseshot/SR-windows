@@ -138,8 +138,11 @@ failed or skipped measurements do not establish performance. Earlier patched-cor
 measurements are historical and do not establish V1 performance. Optimize only
 against measured bottlenecks; no hard performance threshold on shared runners.
 
-Linux/macOS network identity and desktop integration remain conservative where
-not implemented; X11/XWayland is the initial Linux backend. macOS desktop
+Cross-platform best-effort network change detection excludes the generation's
+TUN adapter, debounces two matching samples, and performs bounded cancellable
+recovery with fresh egress and addresses. Linux/macOS learned Direct promotion
+remains disabled; macOS gateway/DNS-only changes and Linux DNS-only changes
+are not detected. Desktop integration remains conservative where not implemented; X11/XWayland is the initial Linux backend. macOS desktop
 behavior still needs interactive testing. Future features must extend native
 modules without reintroducing upstream source changes.
 

@@ -45,7 +45,9 @@ impl AddressPlan {
                 return Ok(plan);
             }
         }
-        Err(io::Error::other("No conflict-free virtual address pair found"))
+        Err(io::Error::other(
+            "No conflict-free virtual address pair found",
+        ))
     }
 
     pub(crate) fn dns_peer(self) -> Ipv4Addr {
@@ -215,8 +217,7 @@ impl Settings {
 
 pub(crate) struct Ingress {
     pub(crate) run: ListenerRun,
-    #[cfg(windows)]
-    pub(crate) luid: Option<u64>,
+    pub(crate) network_exclusion: Option<u64>,
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -242,11 +243,7 @@ mod plane {
     use netstack_smoltcp::{StackBuilder, TcpListener, UdpSocket, udp::WriteHalf};
     use shadowsocks::relay::Address;
     use shadowsocks_service::local::net::{UdpAssociationManager, UdpInboundWrite};
-    use std::{
-        ffi::CString,
-        net::SocketAddr,
-        sync::OnceLock,
-    };
+    use std::{ffi::CString, net::SocketAddr, sync::OnceLock};
     use tokio::{sync::Mutex, task::JoinSet, time};
     use tun::AbstractDevice;
     #[cfg(windows)]
@@ -413,7 +410,9 @@ mod plane {
         Ok(Ingress {
             run,
             #[cfg(windows)]
-            luid,
+            network_exclusion: luid,
+            #[cfg(unix)]
+            network_exclusion: Some(u64::try_from(index).map_err(io::Error::other)?),
         })
     }
 

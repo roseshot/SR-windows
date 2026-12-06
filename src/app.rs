@@ -81,6 +81,7 @@ enum Status {
     Idle,
     Starting,
     Running,
+    Reconnecting,
     Stopping,
 }
 
@@ -693,7 +694,18 @@ impl App {
                     };
                 }
                 Event::Ready(_) => {}
-                Event::Reconnected(flow) if self.status == Status::Running => {
+                Event::Reconnecting(reason)
+                    if matches!(self.status, Status::Running | Status::Reconnecting) =>
+                {
+                    self.traffic.detach();
+                    self.status = Status::Reconnecting;
+                    self.notice = reason;
+                }
+                Event::Reconnecting(_) => {}
+                Event::Reconnected(flow)
+                    if matches!(self.status, Status::Running | Status::Reconnecting) =>
+                {
+                    self.status = Status::Running;
                     self.traffic.attach(flow);
                     self.notice =
                         "Network or profile changed. Connections re-established on demand.".into();
@@ -784,6 +796,7 @@ impl App {
         let status = match self.status {
             Status::Idle => "Disconnected",
             Status::Starting => "Connecting",
+            Status::Reconnecting => "Reconnecting",
             Status::Running if self.proxies.tun.enabled => "System tunnel active",
             Status::Running => "Local proxy active",
             Status::Stopping => "Disconnecting",
@@ -1058,7 +1071,7 @@ impl App {
         let diagnostics = diagnostics.push(text(self.memory.summary()).size(13));
         #[cfg(not(windows))]
         let diagnostics = diagnostics.push(
-            text("Network identity unavailable; learned direct promotion is disabled.").size(13),
+            text("Network changes are monitored; learned direct promotion remains disabled.").size(13),
         );
 
         #[cfg(windows)]

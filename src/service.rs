@@ -14,6 +14,7 @@ use tokio::sync::{mpsc as async_mpsc, oneshot};
 pub enum Event {
     Ready(Arc<FlowStat>),
     Reconnected(Arc<FlowStat>),
+    Reconnecting(String),
     Switched(u64, Result<(), String>),
     LearningReset(bool),
     Finished(Result<(), String>),
@@ -22,8 +23,21 @@ pub enum Event {
 enum GenerationExit {
     Stop,
     Switch(u64, Vec<ServerInstanceConfig>),
-    #[cfg(windows)]
-    Network(Option<u64>),
+    Network,
+}
+
+const MAX_RECOVERY_ATTEMPTS: u32 = 6;
+
+fn retry_delay(attempt: u32) -> Duration {
+    Duration::from_secs((1u64 << attempt.min(4)).min(15))
+}
+
+async fn retry_wait(attempt: u32, cancellation: &mut oneshot::Receiver<()>) -> bool {
+    tokio::select! {
+        biased;
+        _ = cancellation => false,
+        _ = tokio::time::sleep(retry_delay(attempt)) => true,
+    }
 }
 
 pub struct Worker {
@@ -75,12 +89,25 @@ impl Worker {
                     let mut config = config;
                     let mut pending_switch = None;
                     let mut first = true;
-                    #[cfg(windows)]
-                    let mut network = crate::network::snapshot();
+                    let mut recovering = false;
+                    let mut attempts = 0;
                     #[cfg(windows)]
                     let mut lease = None;
 
                     let result = loop {
+                        if recovering {
+                            if attempts == MAX_RECOVERY_ATTEMPTS {
+                                break Err("Network recovery exhausted; reconnect manually.".into());
+                            }
+                            let wait = tokio::runtime::Builder::new_current_thread()
+                                .enable_time()
+                                .build()
+                                .map_err(|_| "Unable to initialize recovery timer.".to_owned())?;
+                            if !wait.block_on(retry_wait(attempts, &mut cancellation)) {
+                                break Ok(());
+                            }
+                            attempts += 1;
+                        }
                         if let Some(stats) = &generation_stats {
                             stats.reset();
                         }
@@ -91,7 +118,16 @@ impl Worker {
                             crate::routing::configure(config.clone(), &policy)?;
                         // Discover the actual physical egress before installing
                         // any capture routes, on every fresh generation.
-                        let generation_tun = tun.resolve_egress()?;
+                        let generation_tun = match tun.resolve_egress() {
+                            Ok(settings) => settings,
+                            Err(error) if recovering => {
+                                if sender.send(Event::Reconnecting(error)).is_err() {
+                                    break Ok(());
+                                }
+                                continue;
+                            }
+                            Err(error) => break Err(error),
+                        };
                         generation_tun.apply_egress(&mut generation_config);
                         let router = {
                             use shadowsocks_service::{config::DnsConfig, local::dns::NameServerAddr};
@@ -103,7 +139,7 @@ impl Worker {
                             };
                             let mut settings = policy.adaptive.clone();
                             #[cfg(windows)]
-                            if network.is_none() {
+                            if crate::network::snapshot_excluding(None).is_none() {
                                 // An unknown network must never authorize learned direct access.
                                 settings.allow_direct_unknown = false;
                             }
@@ -130,6 +166,7 @@ impl Worker {
                             }
                         };
 
+                        let baseline = crate::network::snapshot_excluding(None);
                         let runtime = tokio::runtime::Builder::new_current_thread()
                             .enable_all()
                             .build()
@@ -161,6 +198,8 @@ impl Worker {
                             }
 
                             let flow = generation.outbound.context.flow_stat();
+                            recovering = false;
+                            attempts = 0;
                             let event = if first {
                                 Event::Ready(flow)
                             } else {
@@ -176,17 +215,15 @@ impl Worker {
                                 return Ok(GenerationExit::Stop);
                             }
 
-                            #[cfg(windows)]
-                            let network_change = crate::network::changed_excluding(
-                                if generation.tun_luid.is_some() {
-                                    crate::network::snapshot_excluding(generation.tun_luid)
-                                } else {
-                                    network
-                                },
-                                generation.tun_luid,
-                            );
-                            #[cfg(not(windows))]
-                            let network_change = std::future::pending::<Option<u64>>();
+                            let exclusion = generation.network_exclusion;
+                            let previous = if generation_tun.enabled && !generation_tun.automatic {
+                                // A manual named device may already exist before bind.
+                                crate::network::snapshot_excluding(exclusion)
+                            } else {
+                                baseline
+                            };
+                            let network_change =
+                                crate::network::changed_excluding(previous, exclusion);
 
                             // Pin both long-lived futures once. Handling a reset
                             // must not cancel/recreate the server or network watcher.
@@ -201,12 +238,7 @@ impl Worker {
                                         Some((id, servers)) => GenerationExit::Switch(id, servers),
                                         None => GenerationExit::Stop,
                                     }),
-                                    changed = &mut network_change => {
-                                        #[cfg(windows)]
-                                        { break Ok(GenerationExit::Network(changed)); }
-                                        #[cfg(not(windows))]
-                                        { let _ = changed; unreachable!("network identity provider is unavailable"); }
-                                    },
+                                    _ = &mut network_change => break Ok(GenerationExit::Network),
                                     request = reset => {
                                         if request.is_none() {
                                             break Ok(GenerationExit::Stop);
@@ -232,14 +264,20 @@ impl Worker {
                             Ok(GenerationExit::Switch(id, servers)) => {
                                 config.server = servers;
                                 pending_switch = Some(id);
-                                #[cfg(windows)]
-                                {
-                                    network = crate::network::snapshot();
+                            }
+                            Ok(GenerationExit::Network) => {
+                                recovering = true;
+                                attempts = 0;
+                                if sender.send(Event::Reconnecting(
+                                    "Network changed; rebuilding connection.".into(),
+                                )).is_err() {
+                                    break Ok(());
                                 }
                             }
-                            #[cfg(windows)]
-                            Ok(GenerationExit::Network(current)) => {
-                                network = current;
+                            Err(error) if recovering => {
+                                if sender.send(Event::Reconnecting(error)).is_err() {
+                                    break Ok(());
+                                }
                             }
                             Err(error) => break Err(error),
                         }
@@ -335,6 +373,16 @@ mod tests {
         config
     }
 
+    #[tokio::test]
+    async fn recovery_delay_is_bounded_and_cancelable() {
+        assert_eq!(retry_delay(0), Duration::from_secs(1));
+        assert_eq!(retry_delay(2), Duration::from_secs(4));
+        assert_eq!(retry_delay(100), Duration::from_secs(15));
+        let (stop, mut cancellation) = oneshot::channel();
+        stop.send(()).unwrap();
+        assert!(!retry_wait(100, &mut cancellation).await);
+    }
+
     #[test]
     fn worker_starts_switches_and_stops_without_system_proxy() {
         let mut worker = Worker::start(
@@ -350,7 +398,10 @@ mod tests {
         let previous_flow = match ready {
             Event::Ready(flow) => flow,
             Event::Finished(result) => panic!("Worker exited before readiness: {result:?}"),
-            Event::Switched(..) | Event::Reconnected(_) | Event::LearningReset(_) => {
+            Event::Switched(..)
+            | Event::Reconnected(_)
+            | Event::Reconnecting(_)
+            | Event::LearningReset(_) => {
                 panic!("Unexpected reconnect event before readiness")
             }
         };
