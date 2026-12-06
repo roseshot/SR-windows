@@ -2,10 +2,10 @@ diff --git a/crates/shadowsocks-service/src/local/adaptive.rs b/crates/shadowsoc
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/adaptive.rs
-@@ -0,0 +1,473 @@
+@@ -0,0 +1,534 @@
 +//! Optional, instance-scoped routing extension for v1 local services.
 +//!
-+//! Implementations must be nonblocking. Only bounded TLS handshake metadata is exposed.
++//! Implementations must be nonblocking. Only passive TLS SNI or HTTP Host metadata is exposed.
 +//! A direct dial observation does not establish TLS or application success.
 +
 +use std::{
@@ -179,8 +179,9 @@ new file mode 100644
 +    /// Clear local learning on the owning runtime, without changing routing rules.
 +    fn reset_learning(&self) -> bool { false }
 +
-+    /// Observe a completed tunnel. Byte counts are transport evidence, not TLS validation.
-+    fn observe_tunnel(&self, _address: &Address, _direct: bool, _sni: Option<&str>, _up: u64, _down: u64) {}
++    /// Observe a completed tunnel. The optional host is an untrusted SNI or HTTP Host hint.
++    /// Byte counts are transport evidence, not application validation.
++    fn observe_tunnel(&self, _address: &Address, _direct: bool, _host: Option<&str>, _up: u64, _down: u64) {}
 +
 +    /// No eligible DNS candidate was obtained. Not evidence of a TCP dial failure.
 +    fn observe_dns_failure(&self, _address: &Address, _failure: DnsFailure) {}
@@ -192,22 +193,23 @@ new file mode 100644
 +use std::{io, pin::Pin, sync::Arc, task::{Context, Poll}};
 +use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 +
++mod http_host;
++
 +/// Bounded, passive observation of the original stream. No TLS termination or mutation.
 +pub(crate) struct ObservedStream<T> {
 +    inner: T,
 +    router: Arc<dyn AdaptiveRouter>,
 +    target: Address,
 +    direct: bool,
-+    sniffer: ClientHelloSniffer,
++    sniffer: ProtocolSniffer,
 +    epoch: u64,
 +    up: u64,
 +    down: u64,
 +}
 +
 +impl<T> ObservedStream<T> {
-+    pub(crate) fn new(inner: T, router: Arc<dyn AdaptiveRouter>, target: Address, direct: bool) -> Self {
-+        let epoch = router.learning_epoch();
-+        Self { inner, router, target, direct, sniffer: ClientHelloSniffer::default(), epoch, up: 0, down: 0 }
++    pub(crate) fn new(inner: T, router: Arc<dyn AdaptiveRouter>, target: Address, direct: bool, epoch: u64) -> Self {
++        Self { inner, router, target, direct, sniffer: ProtocolSniffer::default(), epoch, up: 0, down: 0 }
 +    }
 +}
 +
@@ -243,7 +245,46 @@ new file mode 100644
 +impl<T> Drop for ObservedStream<T> {
 +    fn drop(&mut self) {
 +        if self.epoch == self.router.learning_epoch() {
-+            self.router.observe_tunnel(&self.target, self.direct, self.sniffer.sni.as_deref(), self.up, self.down);
++            self.router.observe_tunnel(&self.target, self.direct, self.sniffer.host(), self.up, self.down);
++        }
++    }
++}
++
++// Pick one parser from the initial client bytes; never inspect subsequent
++// requests or application records. Drop parser storage as soon as it finishes.
++#[derive(Default)]
++enum ProtocolSniffer {
++    #[default]
++    Initial,
++    Tls(ClientHelloSniffer),
++    Http(http_host::HostSniffer),
++    Done(Option<String>),
++}
++
++impl ProtocolSniffer {
++    fn host(&self) -> Option<&str> {
++        if let Self::Done(host) = self { host.as_deref() } else { None }
++    }
++
++    fn feed(&mut self, bytes: &[u8]) {
++        if matches!(self, Self::Initial) {
++            let Some(&first) = bytes.first() else { return; };
++            *self = match first {
++                22 => Self::Tls(ClientHelloSniffer::default()),
++                b'A'..=b'Z' => Self::Http(http_host::HostSniffer::default()),
++                _ => Self::Done(None),
++            };
++        }
++        match self {
++            Self::Tls(parser) => {
++                parser.feed(bytes);
++                if parser.done { *self = Self::Done(parser.sni.take()); }
++            }
++            Self::Http(parser) => {
++                parser.feed(bytes);
++                if parser.done { *self = Self::Done(parser.take_host()); }
++            }
++            _ => {}
 +        }
 +    }
 +}
@@ -420,7 +461,8 @@ new file mode 100644
 +        let observer = Arc::new(ResetObserver::default());
 +        let target = Address::DomainNameAddress("example.invalid".into(), 443);
 +        let (stream, mut peer) = tokio::io::duplex(64);
-+        let mut observed = ObservedStream::new(stream, observer.clone(), target.clone(), false);
++        let epoch = observer.learning_epoch();
++        let mut observed = ObservedStream::new(stream, observer.clone(), target.clone(), false, epoch);
 +        peer.write_all(b"before").await.unwrap();
 +        let mut bytes = [0; 6];
 +        observed.read_exact(&mut bytes).await.unwrap();
@@ -433,8 +475,27 @@ new file mode 100644
 +        drop(observed);
 +        assert_eq!(observer.feedback.load(Ordering::Relaxed), 0);
 +        let (stream, _) = tokio::io::duplex(64);
-+        drop(ObservedStream::new(stream, observer.clone(), target, false));
++        drop(ObservedStream::new(stream, observer.clone(), target.clone(), false, epoch));
++        assert_eq!(observer.feedback.load(Ordering::Relaxed), 0);
++        let (stream, _) = tokio::io::duplex(64);
++        drop(ObservedStream::new(stream, observer.clone(), target, false, observer.learning_epoch()));
 +        assert_eq!(observer.feedback.load(Ordering::Relaxed), 1);
++    }
++
++    #[test]
++    fn protocol_selection_reports_only_the_first_complete_host() {
++        let mut sniffer = ProtocolSniffer::default();
++        sniffer.feed(b"");
++        sniffer.feed(b"GET / HTTP/1.1\r\nHost: Example.COM:80\r\n");
++        assert!(sniffer.host().is_none());
++        sniffer.feed(b"\r\nGET / HTTP/1.1\r\nHost: other.invalid\r\n\r\n");
++        assert_eq!(sniffer.host(), Some("example.com"));
++        let mut sniffer = ProtocolSniffer::default();
++        for byte in record(&hello(false, 0)) { sniffer.feed(&[byte]); }
++        assert_eq!(sniffer.host(), Some("example.com"));
++        let mut sniffer = ProtocolSniffer::default();
++        sniffer.feed(&record(&hello(true, 0)));
++        assert!(sniffer.host().is_none());
 +    }
 +
 +    #[test]
@@ -474,6 +535,210 @@ new file mode 100644
 +            assert!(sniffer.done);
 +            assert!(sniffer.sni.is_none());
 +        }
++    }
++}
+diff --git a/crates/shadowsocks-service/src/local/adaptive/http_host.rs b/crates/shadowsocks-service/src/local/adaptive/http_host.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/shadowsocks-service/src/local/adaptive/http_host.rs
+@@ -0,0 +1,199 @@
++//! Passive first-request HTTP/1.x Host observation.
++//! No request bodies, unrelated header values, paths or credentials are retained.
++
++#[derive(Clone, Copy, Default)]
++enum Phase {
++    #[default]
++    Method,
++    TargetStart,
++    Target,
++    Asterisk,
++    Version(usize),
++    RequestCr,
++    RequestLf,
++    Name,
++    Value,
++    HeaderLf,
++    EndLf,
++}
++
++#[derive(Default)]
++pub(super) struct HostSniffer {
++    phase: Phase,
++    method_started: bool,
++    name_len: usize,
++    name_matches: bool,
++    host_seen: bool,
++    host_value: Vec<u8>,
++    trailing_space: bool,
++    host: Option<String>,
++    pub(super) done: bool,
++}
++
++fn token(byte: u8) -> bool {
++    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_\x60|~".contains(&byte)
++}
++
++fn hostname(value: &[u8]) -> Option<String> {
++    let value = std::str::from_utf8(value).ok()?;
++    let host = match value.rsplit_once(':') {
++        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
++            port.parse::<u16>().ok()?;
++            host
++        }
++        Some(_) => return None,
++        None => value,
++    };
++    let host = host.strip_suffix('.').unwrap_or(host);
++    if host.is_empty() || host.len() > 253 || host.parse::<std::net::IpAddr>().is_ok()
++        || !host.split('.').all(|label| !label.is_empty() && label.len() <= 63
++            && !label.starts_with('-') && !label.ends_with('-')
++            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
++    {
++        return None;
++    }
++    Some(host.to_ascii_lowercase())
++}
++
++impl HostSniffer {
++    pub(super) fn take_host(&mut self) -> Option<String> {
++        self.host.take()
++    }
++
++    fn finish(&mut self, valid: bool) {
++        self.done = true;
++        self.host_value = Vec::new();
++        if !valid { self.host = None; }
++    }
++
++    pub(super) fn feed(&mut self, bytes: &[u8]) {
++        for &byte in bytes {
++            if self.done { break; }
++            if !self.step(byte) { self.finish(false); }
++        }
++    }
++
++    fn step(&mut self, byte: u8) -> bool {
++        use Phase::*;
++        self.phase = match self.phase {
++            Method if token(byte) => {
++                self.method_started = true;
++                Method
++            }
++            Method if byte == b' ' && self.method_started => TargetStart,
++            // Only origin-form and asterisk-form are interpreted. In absolute-form
++            // and CONNECT, the request-target authority has different semantics.
++            TargetStart if byte == b'/' => Target,
++            TargetStart if byte == b'*' => Asterisk,
++            Asterisk if byte == b' ' => Version(0),
++            Target if byte == b' ' => Version(0),
++            Target if (0x21..=0x7e).contains(&byte) => Target,
++            Version(index) if index < 7 && b"HTTP/1."[index] == byte => Version(index + 1),
++            Version(7) if matches!(byte, b'0' | b'1') => RequestCr,
++            RequestCr if byte == b'\r' => RequestLf,
++            RequestLf if byte == b'\n' => {
++                self.name_matches = true;
++                Name
++            }
++            Name if byte == b'\r' && self.name_len == 0 => EndLf,
++            Name if token(byte) => {
++                self.name_matches &= b"host".get(self.name_len).is_some_and(|expected| byte.to_ascii_lowercase() == *expected);
++                // Only the four-byte Host name needs to be recognized.
++                self.name_len = (self.name_len + 1).min(5);
++                Name
++            }
++            Name if byte == b':' && self.name_len != 0 => {
++                self.name_matches &= self.name_len == 4;
++                if self.name_matches {
++                    if self.host_seen { return false; }
++                    self.host_seen = true;
++                    self.trailing_space = false;
++                }
++                Value
++            }
++            Value if byte == b'\r' => {
++                if self.name_matches {
++                    self.host = hostname(&self.host_value);
++                    self.host_value = Vec::new();
++                    if self.host.is_none() { return false; }
++                }
++                HeaderLf
++            }
++            Value if byte == b' ' || byte == b'\t' => {
++                if self.name_matches && !self.host_value.is_empty() {
++                    self.trailing_space = true;
++                }
++                Value
++            }
++            Value if byte >= 0x21 && byte != 0x7f => {
++                if self.name_matches {
++                    // DNS name (including a root dot), colon, and decimal port.
++                    // Unsupported authorities simply yield no metadata.
++                    if self.trailing_space || self.host_value.len() == 260 { return false; }
++                    self.host_value.push(byte);
++                }
++                Value
++            }
++            HeaderLf if byte == b'\n' => {
++                self.name_len = 0;
++                self.name_matches = true;
++                Name
++            }
++            EndLf if byte == b'\n' => {
++                self.finish(true);
++                EndLf
++            }
++            _ => return false,
++        };
++        true
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn sniff(bytes: &[u8], chunk_size: usize) -> Option<String> {
++        let mut sniffer = HostSniffer::default();
++        for chunk in bytes.chunks(chunk_size) {
++            sniffer.feed(chunk);
++        }
++        assert!(sniffer.done);
++        assert_eq!(sniffer.host_value.capacity(), 0);
++        sniffer.take_host()
++    }
++
++    #[test]
++    fn fragmented_header_ignores_other_fields_and_body() {
++        let mut request = b"POST /path?secret=never-retained HTTP/1.1\r\nCookie: ".to_vec();
++        request.extend(std::iter::repeat_n(b'x', 100_000));
++        request.extend_from_slice(b"\r\nhOsT:\tExample.COM.:8443 \t\r\nContent-Length: 99\r\n\r\nHost: body.invalid\r\n");
++        for chunk in [1, 13, 4096, request.len()] {
++            assert_eq!(sniff(&request, chunk).as_deref(), Some("example.com"));
++        }
++    }
++
++    #[test]
++    fn ambiguous_or_unsupported_request_never_yields_host() {
++        for request in [
++            &b"GET / HTTP/1.1\r\nHost: first.example\r\nHost: second.example\r\n\r\n"[..],
++            b"GET / HTTP/1.1\r\nHost: example.com\r\n folded\r\n\r\n",
++            b"GET / HTTP/1.1\r\nHost : example.com\r\n\r\n",
++            b"GET http://different.example/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
++            b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n",
++            b"GET / HTTP/2.0\r\nHost: example.com\r\n\r\n",
++            b"GET / HTTP/1.1\r\nHost: [::1]:80\r\n\r\n",
++            b"GET / HTTP/1.1\r\nHost: example.com:99999\r\n\r\n",
++            b"GET / HTTP/1.0\r\nX-Other: value\r\n\r\n",
++        ] {
++            assert!(sniff(request, 1).is_none());
++        }
++    }
++
++    #[test]
++    fn incomplete_headers_do_not_yield_host() {
++        let mut sniffer = HostSniffer::default();
++        sniffer.feed(b"GET / HTTP/1.1\r\nHost: example.com\r\n");
++        assert!(!sniffer.done);
 +    }
 +}
 diff --git a/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
@@ -1295,26 +1560,28 @@ index 0000000000000000000000000000000000000000..89dce09cdd667a02c1f4ce3c273f1b52
 +    }
 +}
 diff --git a/crates/shadowsocks-service/src/local/http/http_service.rs b/crates/shadowsocks-service/src/local/http/http_service.rs
-index 5901dfffc64f22502623c07ad09edb027a07afac..508e475c94d5025ff274072eda274be55c6624c8 100644
 --- a/crates/shadowsocks-service/src/local/http/http_service.rs
 +++ b/crates/shadowsocks-service/src/local/http/http_service.rs
-@@ -118,6 +118,8 @@ impl HttpService {
+@@ -118,6 +118,11 @@ impl HttpService {
              // Connect to Shadowsocks' remote
              //
              // FIXME: What STATUS should I return for connection error?
 +            #[cfg(feature = "local-routing-extension")]
-+            let observer = self.context.adaptive_router();
++            let observer = self.context.adaptive_router().map(|router| {
++                let epoch = router.learning_epoch();
++                (router, epoch)
++            });
              let (mut stream, server_opt) = match connect_host(self.context, &host, Some(&self.balancer)).await {
                  Ok(s) => s,
                  Err(err) => {
-@@ -139,6 +141,21 @@ impl HttpService {
+@@ -139,6 +144,21 @@ impl HttpService {
                      Ok(upgraded) => {
                          trace!("CONNECT tunnel upgrade success, {} <-> {}", client_addr, host);
  
 +                        #[cfg(feature = "local-routing-extension")]
-+                        if let Some(observer) = observer {
++                        if let Some((observer, epoch)) = observer {
 +                            let mut upgraded_io = crate::local::adaptive::ObservedStream::new(
-+                                TokioIo::new(upgraded), observer, host.clone(), stream.is_bypassed(),
++                                TokioIo::new(upgraded), observer, host.clone(), stream.is_bypassed(), epoch,
 +                            );
 +                            let _ = match server_opt {
 +                                Some(server) => establish_tcp_tunnel(
@@ -1398,28 +1665,30 @@ diff --git a/crates/shadowsocks-service/src/local/net/udp/association.rs b/crate
  
          trace!(
 diff --git a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs b/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
-index 61a18751636f5731285025328cda58b3dccd97f0..48d1341125fb6c17af9682b11e156019e06eb3ed 100644
 --- a/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
 +++ b/crates/shadowsocks-service/src/local/socks/server/socks5/tcprelay.rs
-@@ -233,6 +233,8 @@ impl Socks5TcpHandler {
+@@ -233,6 +233,11 @@ impl Socks5TcpHandler {
              return Ok(());
          }
  
 +        #[cfg(feature = "local-routing-extension")]
-+        let observer = self.context.adaptive_router();
++        let observer = self.context.adaptive_router().map(|router| {
++            let epoch = router.learning_epoch();
++            (router, epoch)
++        });
          let mut server_opt = None;
          let remote_result = if self.balancer.is_empty() {
              AutoProxyClientStream::connect_bypassed(self.context.clone(), &target_addr).await
-@@ -277,6 +279,21 @@ impl Socks5TcpHandler {
+@@ -277,6 +282,21 @@ impl Socks5TcpHandler {
              }
          };
  
 +        #[cfg(feature = "local-routing-extension")]
-+        if let Some(observer) = observer {
++        if let Some((observer, epoch)) = observer {
 +            use crate::local::net::AutoProxyIo;
 +            let direct = remote.is_bypassed();
 +            let mut stream = crate::local::adaptive::ObservedStream::new(
-+                stream, observer, target_addr.clone(), direct,
++                stream, observer, target_addr.clone(), direct, epoch,
 +            );
 +            return match server_opt {
 +                Some(server) => {

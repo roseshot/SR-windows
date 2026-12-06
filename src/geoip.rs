@@ -197,12 +197,12 @@ impl AdaptiveRouter for Policy {
         &self,
         address: &Address,
         direct: bool,
-        sni: Option<&str>,
+        host: Option<&str>,
         up: u64,
         down: u64,
     ) {
         if let Some(inner) = &self.inner {
-            inner.observe_tunnel(address, direct, sni, up, down);
+            inner.observe_tunnel(address, direct, host, up, down);
         }
     }
 

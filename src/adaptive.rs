@@ -16,7 +16,7 @@ const HISTORY_TTL: Duration = Duration::from_secs(30 * 60);
 const GLOBAL_PROBE_INTERVAL: Duration = Duration::from_secs(10);
 const TARGET_PROBE_INTERVAL: Duration = Duration::from_secs(60);
 const DIAL_COOLDOWN: Duration = Duration::from_secs(120);
-const SNI_COOLDOWN: Duration = Duration::from_secs(300);
+const HOST_MISMATCH_COOLDOWN: Duration = Duration::from_secs(300);
 const WEAK_SUCCESS: f32 = 0.75;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -34,6 +34,7 @@ pub struct LearningStats {
     dns_failures: AtomicU64,
     dial_failures: AtomicU64,
     two_way: AtomicU64,
+    host_mismatches: AtomicU64,
     history_entries: AtomicU64,
 }
 
@@ -45,6 +46,7 @@ impl LearningStats {
             &self.dns_failures,
             &self.dial_failures,
             &self.two_way,
+            &self.host_mismatches,
             &self.history_entries,
         ] {
             counter.store(0, Ordering::Relaxed);
@@ -63,12 +65,13 @@ impl LearningStats {
 
     pub fn summary(&self) -> String {
         format!(
-            "Learner: direct {} / proxy {} | DNS failures {} | dial failures {} | two-way observations {} | history {}/{MAX_HISTORY}",
+            "Learner: direct {} / proxy {} | DNS failures {} | dial failures {} | two-way observations {} | host mismatches {} | history {}/{MAX_HISTORY}",
             self.direct.load(Ordering::Relaxed),
             self.proxy.load(Ordering::Relaxed),
             self.dns_failures.load(Ordering::Relaxed),
             self.dial_failures.load(Ordering::Relaxed),
             self.two_way.load(Ordering::Relaxed),
+            self.host_mismatches.load(Ordering::Relaxed),
             self.history_entries.load(Ordering::Relaxed),
         )
     }
@@ -399,13 +402,13 @@ impl State {
         }
     }
 
-    fn tunnel(&mut self, target: &Target, direct: bool, sni: Option<&str>, now: Instant) {
+    fn tunnel(&mut self, target: &Target, direct: bool, mismatch: bool, now: Instant) {
         self.expire(now);
         let history = self.history.observe(target, now);
-        // SNI is an untrusted consistency hint: a mismatch can only restrict
-        // direct access. Matching SNI contributes no additional positive label.
-        if sni.is_some_and(|name| canonical_host(name).as_ref() != Some(&target.host)) {
-            history.block(now, SNI_COOLDOWN);
+        // An untrusted SNI or HTTP Host mismatch can only restrict direct access.
+        // It is neither a positive nor a negative transport reward.
+        if mismatch {
+            history.block(now, HOST_MISMATCH_COOLDOWN);
             return;
         }
         let (model, evidence) = if direct {
@@ -495,21 +498,28 @@ impl AdaptiveRouter for Router {
         &self,
         address: &Address,
         direct: bool,
-        sni: Option<&str>,
+        host: Option<&str>,
         up: u64,
         down: u64,
     ) {
-        // Missing bytes are unknown, not a negative reward.
-        if up == 0 || down == 0 {
-            return;
-        }
         if let Some(target) = Target::from_address(address) {
-            self.stats.two_way.fetch_add(1, Ordering::Relaxed);
-            if self.allow_direct
+            let two_way = up != 0 && down != 0;
+            // An observed mismatch is meaningful even if the peer never replies.
+            // No observed metadata or missing bytes are not negative rewards.
+            let observed = host.and_then(canonical_host);
+            let mismatch = host.is_some() && observed.as_ref() != Some(&target.host);
+            if two_way {
+                self.stats.two_way.fetch_add(1, Ordering::Relaxed);
+            }
+            if mismatch {
+                self.stats.host_mismatches.fetch_add(1, Ordering::Relaxed);
+            }
+            if (two_way || mismatch)
+                && self.allow_direct
                 && let Ok(mut state) = self.state.lock()
             {
                 let state = state.get_or_insert_with(State::default);
-                state.tunnel(&target, direct, sni, Instant::now());
+                state.tunnel(&target, direct, mismatch, Instant::now());
                 self.stats.history_size(state);
             }
         }
@@ -526,7 +536,7 @@ mod tests {
 
     fn proxy_evidence(state: &mut State, target: &Target, now: Instant) {
         for _ in 0..2 {
-            state.tunnel(target, false, None, now);
+            state.tunnel(target, false, false, now);
         }
     }
 
@@ -673,7 +683,7 @@ mod tests {
         let key = target("example.com");
         proxy_evidence(&mut state, &key, now);
         for _ in 0..8 {
-            state.tunnel(&key, true, Some("EXAMPLE.COM"), now);
+            state.tunnel(&key, true, false, now);
         }
         assert!(state.history.entries[&key].direct.proven());
         assert_eq!(state.history.entries[&key].direct.count(), 8.0);
@@ -688,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn dns_and_sni_restrictions_do_not_train_transport() {
+    fn dns_and_host_restrictions_do_not_train_transport() {
         let now = Instant::now();
         let mut state = State::new(now);
         let key = target("example.com");
@@ -700,9 +710,31 @@ mod tests {
         assert_eq!(state.direct.predict(&key.features()), 0.5);
         assert_eq!(state.history.entries[&key].direct.count(), 0.0);
         assert!(!state.choose(&key, now));
-        state.tunnel(&key, true, Some("other.example.com"), now);
+        state.tunnel(&key, true, true, now);
         assert_eq!(state.history.entries[&key].direct.count(), 0.0);
         assert!(!state.choose(&key, now + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn one_way_mismatch_restricts_learning_without_transport_reward() {
+        let router = Router {
+            allow_direct: true,
+            dns: "127.0.0.1:53".parse().unwrap(),
+            state: Mutex::new(None),
+            stats: Arc::new(LearningStats::default()),
+        };
+        let address = Address::DomainNameAddress("example.com".into(), 80);
+        router.observe_tunnel(&address, false, Some("EXAMPLE.COM"), 100, 0);
+        assert!(router.state.lock().unwrap().is_none());
+        router.observe_tunnel(&address, true, Some("other.example.com"), 100, 0);
+        let target = Target::from_address(&address).unwrap();
+        let state = router.state.lock().unwrap();
+        let state = state.as_ref().unwrap();
+        assert!(state.history.entries[&target].blocked(Instant::now()));
+        assert_eq!(state.history.entries[&target].direct.count(), 0.0);
+        assert_eq!(state.direct.predict(&target.features()), 0.5);
+        assert_eq!(router.stats.two_way.load(Ordering::Relaxed), 0);
+        assert_eq!(router.stats.host_mismatches.load(Ordering::Relaxed), 1);
     }
 
     #[test]
