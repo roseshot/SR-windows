@@ -1,0 +1,38 @@
+name: GeoIP DAT vs MMDB diagnostic
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/geoip-comparison.yml'
+      - 'scripts/geoip-comparison.rs'
+      - 'scripts/geoip-comparison.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install client Rust toolchain
+        run: |
+          toolchain=$(cat upstream/rust-toolchain.txt)
+          rustup toolchain install "$toolchain" --profile minimal
+          rustup default "$toolchain"
+          rustc --version
+          lscpu
+      - name: Download immutable upstream data and run isolated Rust benchmark
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          python3 scripts/geoip-comparison.py "$work"
+          cargo build --release --manifest-path "$work/Cargo.toml"
+          cargo tree --manifest-path "$work/Cargo.toml"
+          "$work/target/release/geoip-comparison" "$work" | tee -a "$GITHUB_STEP_SUMMARY"
