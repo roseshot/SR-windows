@@ -415,7 +415,7 @@ diff --git a/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs b/c
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/dns/adaptive_candidates.rs
-@@ -0,0 +1,635 @@
+@@ -0,0 +1,658 @@
 +//! Resolve authorized direct domain destinations using only the selected local resolver.
 +//!
 +//! Responses are untrusted candidates, not authenticated DNS data. Never query the
@@ -429,7 +429,7 @@ new file mode 100644
 +};
 +
 +use hickory_resolver::proto::{
-+    op::{Message, MessageType, Query, ResponseCode},
++    op::{Message, MessageType, OpCode, Query, ResponseCode},
 +    rr::{DNSClass, Name, RData, RecordType},
 +};
 +use shadowsocks::{net::ConnectOpts, relay::Address};
@@ -438,7 +438,6 @@ new file mode 100644
 +use crate::local::{
 +    adaptive::DnsFailure,
 +    context::ServiceContext,
-+    net::AutoProxyClientStream,
 +};
 +
 +use super::upstream::stream_query;
@@ -571,8 +570,8 @@ new file mode 100644
 +        } else {
 +            context.observe_candidate_cache(crate::local::adaptive::CandidateCacheEvent::Miss);
 +            let (a, aaaa) = tokio::join!(
-+                tokio::time::timeout(LOOKUP_TIMEOUT, lookup_direct(context, opts, local, &name, RecordType::A)),
-+                tokio::time::timeout(LOOKUP_TIMEOUT, lookup_direct(context, opts, local, &name, RecordType::AAAA)),
++                tokio::time::timeout(LOOKUP_TIMEOUT, lookup_direct(opts, local, &name, RecordType::A)),
++                tokio::time::timeout(LOOKUP_TIMEOUT, lookup_direct(opts, local, &name, RecordType::AAAA)),
 +            );
 +            let a = a.unwrap_or(Err(DnsFailure::Timeout));
 +            let aaaa = aaaa.unwrap_or(Err(DnsFailure::Timeout));
@@ -625,7 +624,6 @@ new file mode 100644
 +}
 +
 +async fn lookup_direct(
-+    context: &ServiceContext,
 +    opts: &ConnectOpts,
 +    local: SocketAddr,
 +    name: &Name,
@@ -635,6 +633,18 @@ new file mode 100644
 +    query.set_name(name.clone());
 +    query.set_query_class(DNSClass::IN);
 +    query.set_query_type(record_type);
++    let answer = lookup_local_message(opts, local, &query).await?;
++    // Transport correlation has already been checked against the request ID.
++    validated_answer(&answer, &query, answer.metadata.id)
++}
++
++/// Shared local DNS transport for candidate selection, bootstrap and relay.
++/// The caller has selected this endpoint before starting the query.
++pub(crate) async fn lookup_local_message(
++    opts: &ConnectOpts,
++    local: SocketAddr,
++    query: &Query,
++) -> Result<Message, DnsFailure> {
 +    let mut request = Message::query();
 +    request.metadata.id = rand::random();
 +    request.metadata.recursion_desired = true;
@@ -655,20 +665,33 @@ new file mode 100644
 +            return None;
 +        }
 +        let answer = Message::from_vec(&buffer[..size]).ok()?;
-+        (answer.metadata.id == request.metadata.id
-+            && answer.metadata.message_type == MessageType::Response
-+            && answer.queries.as_slice() == std::slice::from_ref(&query)).then_some(answer)
++        correlated_response(answer, query, request.metadata.id).ok()
 +    }).await.ok().flatten();
 +    if let Some(answer) = udp {
-+        // Valid NXDOMAIN/SERVFAIL or a rejected alias chain is not a reason
-+        // to issue another query. Only the transport is allowed to fall back.
-+        return validated_answer(&answer, &query, request.metadata.id);
++        // Valid DNS errors are returned without issuing another query.
++        return Ok(answer);
 +    }
-+    let mut stream = AutoProxyClientStream::connect_bypassed_with_opts(
-+        Arc::new(context.clone()), Address::SocketAddress(local), opts,
-+    ).await.map_err(|_| DnsFailure::Unavailable)?;
-+    let answer = stream_query(&mut stream, &request).await.map_err(|_| DnsFailure::Unavailable)?;
-+    validated_answer(&answer, &query, request.metadata.id)
++    // Match the upstream DNS client's TCP timeout. Candidate callers retain
++    // their existing shorter overall lookup deadline.
++    tokio::time::timeout(Duration::from_secs(5), async {
++        let mut stream = shadowsocks::net::TcpStream::connect_with_opts(&local, opts)
++            .await.map_err(|_| DnsFailure::Unavailable)?;
++        let answer = stream_query(&mut stream, &request).await.map_err(|_| DnsFailure::Unavailable)?;
++        correlated_response(answer, query, request.metadata.id)
++    }).await.unwrap_or(Err(DnsFailure::Timeout))
++}
++
++/// Validate the reply to the actual outbound transaction before rewriting its ID.
++pub(crate) fn correlated_response(response: Message, query: &Query, id: u16) -> Result<Message, DnsFailure> {
++    if response.metadata.id != id
++        || response.metadata.message_type != MessageType::Response
++        || response.metadata.op_code != OpCode::Query
++        || response.metadata.truncation
++        || response.queries.as_slice() != std::slice::from_ref(query)
++    {
++        return Err(DnsFailure::InvalidResponse);
++    }
++    Ok(response)
 +}
 +
 +// Keep response errors separate from transport failure and rejected answer data.
@@ -960,18 +983,18 @@ new file mode 100644
 +    #[tokio::test]
 +    async fn udp_only_resolver_and_truncated_same_endpoint_tcp_fallback() {
 +        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, UdpSocket}};
-+        let context = ServiceContext::new();
 +        let opts = ConnectOpts::default();
 +        let name = Name::from_ascii("target.invalid.").unwrap();
-+        for (flags, failure) in [(0x8180, None), (0x8380, None), (0x8183, Some(DnsFailure::NameNotFound)), (0x8182, Some(DnsFailure::ServerFailure))] {
-+            let truncated = flags == 0x8380;
++        for (flags, wrong_id, failure) in [(0x8180, false, None), (0x8380, false, None), (0x8180, true, None), (0x8183, false, Some(DnsFailure::NameNotFound)), (0x8182, false, Some(DnsFailure::ServerFailure))] {
++            let fallback = flags == 0x8380 || wrong_id;
 +            let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
 +            let endpoint = tcp.local_addr().unwrap();
 +            let udp = UdpSocket::bind(endpoint).await.unwrap();
 +            let udp_task = tokio::spawn(async move {
 +                let mut buffer = [0u8; 512];
 +                let (size, peer) = udp.recv_from(&mut buffer).await.unwrap();
-+                let response = fixture_answer(&buffer[..size], flags);
++                let mut response = fixture_answer(&buffer[..size], flags);
++                if wrong_id { response[0] ^= 1; }
 +                udp.send_to(&response, peer).await.unwrap();
 +            });
 +            let tcp_task = tokio::spawn(async move {
@@ -984,7 +1007,7 @@ new file mode 100644
 +                stream.write_all(&response).await.unwrap();
 +            });
 +            let answer = tokio::time::timeout(LOOKUP_TIMEOUT,
-+                lookup_direct(&context, &opts, endpoint, &name, RecordType::A))
++                lookup_direct(&opts, endpoint, &name, RecordType::A))
 +                .await.unwrap();
 +            if let Some(failure) = failure {
 +                assert_eq!(answer.err(), Some(failure));
@@ -992,7 +1015,7 @@ new file mode 100644
 +                assert_eq!(answer.unwrap().addresses, vec![("1.2.3.4".parse().unwrap(), 30)]);
 +            }
 +            udp_task.await.unwrap();
-+            if truncated {
++            if fallback {
 +                tcp_task.await.unwrap();
 +            } else {
 +                // No TCP query is permitted after a valid UDP response.
@@ -2023,12 +2046,12 @@ diff --git a/crates/shadowsocks-service/src/local/dns/dns_resolver/extension.rs 
 new file mode 100644
 --- /dev/null
 +++ b/crates/shadowsocks-service/src/local/dns/dns_resolver/extension.rs
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,92 @@
 +//! Same-source dual-stack resolver for the opt-in extension.
 +use super::*;
 +use crate::local::{
 +    adaptive::DnsFailure,
-+    dns::adaptive_candidates::{AnswerChain, empty_answer_failure, validated_answer},
++    dns::adaptive_candidates::{AnswerChain, empty_answer_failure, lookup_local_message, validated_answer},
 +};
 +
 +pub(crate) struct ExtensionDnsResolver(pub(crate) DnsResolver);
@@ -2039,14 +2062,21 @@ new file mode 100644
 +        query.set_query_class(DNSClass::IN);
 +        query.set_name(name.clone());
 +        query.set_query_type(record_type);
-+        let mut request = Message::query();
-+        request.metadata.recursion_desired = true;
-+        request.add_query(query.clone());
-+        let response = self.0.lookup(request).await.map_err(|error| {
-+            if error.kind() == ErrorKind::TimedOut { DnsFailure::Timeout } else { DnsFailure::Unavailable }
-+        })?;
-+        // The DNS client owns response-ID correlation; validate the original
-+        // question and reachable answer chain rather than trusting every RR.
++        let response = match &self.0.ns {
++            NameServerAddr::SocketAddr(endpoint) => lookup_local_message(&self.0.connect_opts, *endpoint, &query).await?,
++            #[cfg(unix)]
++            NameServerAddr::UnixSocketAddr(_) => {
++                let mut request = Message::query();
++                request.metadata.id = rand::random();
++                request.metadata.recursion_desired = true;
++                request.add_query(query.clone());
++                let id = request.metadata.id;
++                let response = self.0.lookup(request).await.map_err(|error| {
++                    if error.kind() == ErrorKind::TimedOut { DnsFailure::Timeout } else { DnsFailure::Unavailable }
++                })?;
++                crate::local::dns::adaptive_candidates::correlated_response(response, &query, id)?
++            }
++        };
 +        validated_answer(&response, &query, response.metadata.id)
 +    }
 +}
@@ -2146,6 +2176,60 @@ diff --git a/crates/shadowsocks-service/src/local/dns/server.rs b/crates/shadows
          let decider = async {
              let local_response = self.lookup_local(query, local_addr).await;
              if should_forward_by_response(self.context.acl(), &local_response, query) {
+@@ -864,6 +884,37 @@
+     }
+ 
+     async fn lookup_remote_inner(&self, query: &Query, remote_addr: &Address) -> io::Result<Message> {
++        #[cfg(feature = "local-routing-extension")]
++        if self.context.single_source_dns() {
++            use super::adaptive_candidates::correlated_response;
++            let mut request = Message::query();
++            request.metadata.id = rand::random();
++            request.metadata.recursion_desired = true;
++            request.add_query(query.clone());
++            let id = request.metadata.id;
++            // Use only the selected remote endpoint. A truncated or mismatched
++            // UDP reply is not a successful answer; try TCP if enabled.
++            if self.mode.enable_udp() {
++                let server = self.balancer.best_udp_server();
++                let response = self.client_cache
++                    .lookup_remote(&self.context, server.server_config(), remote_addr, request.clone(), true)
++                    .await;
++                if let Ok(response) = response
++                    && let Ok(answer) = correlated_response(response, query, id)
++                {
++                    return Ok(answer);
++                }
++            }
++            if self.mode.enable_tcp() {
++                let server = self.balancer.best_tcp_server();
++                let response = self.client_cache
++                    .lookup_remote(&self.context, server.server_config(), remote_addr, request, false)
++                    .await.map_err(io::Error::other)?;
++                return correlated_response(response, query, id)
++                    .map_err(|failure| io::Error::other(format!("Remote DNS: {failure:?}")));
++            }
++            return Err(io::Error::other("Remote DNS reply unavailable or invalid"));
++        }
+         let mut message = Message::query();
+         message.metadata.recursion_desired = true;
+         message.add_query(query.clone());
+@@ -927,6 +978,15 @@
+     }
+ 
+     async fn lookup_local(&self, query: &Query, local_addr: &NameServerAddr) -> io::Result<Message> {
++        #[cfg(feature = "local-routing-extension")]
++        if self.context.single_source_dns() {
++            match local_addr {
++                NameServerAddr::SocketAddr(endpoint) => return super::adaptive_candidates::lookup_local_message(self.context.connect_opts_ref(), *endpoint, query)
++                    .await.map_err(|failure| io::Error::other(format!("Direct DNS: {failure:?}"))),
++                #[cfg(unix)]
++                NameServerAddr::UnixSocketAddr(_) => {},
++            }
++        }
+         let mut last_err = io::Error::new(ErrorKind::InvalidData, "resolve empty");
+ 
+         for _ in 0..self.attempts {
 diff --git a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs
 --- a/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs
 +++ b/crates/shadowsocks-service/src/local/net/tcp/auto_proxy_stream.rs

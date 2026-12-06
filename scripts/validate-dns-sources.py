@@ -64,16 +64,23 @@ class Resolver:
         self.source = source
         self.lock = threading.Lock()
         self.counts = {}
+        self.transports = {}
 
     def count(self, name, qtype):
         with self.lock:
             return self.counts.get((name, qtype), 0)
 
-    def reply(self, packet):
+    def transport_count(self, name, qtype, transport):
+        with self.lock:
+            return self.transports.get((name, qtype, transport), 0)
+
+    def reply(self, packet, transport):
         name, qtype, end = question(packet)
         with self.lock:
             key = (name, qtype)
             self.counts[key] = self.counts.get(key, 0) + 1
+            transport_key = (*key, transport)
+            self.transports[transport_key] = self.transports.get(transport_key, 0) + 1
         label = name.split(".")[0]
         if label.startswith("slow"):
             time.sleep(1.6)
@@ -83,7 +90,13 @@ class Resolver:
             rcode = 2
         else:
             rcode = 0
-        header = packet[:2] + struct.pack("!5H", 0x8180 | rcode, 1, int(rcode == 0), 0, 0)
+        ident = packet[:2]
+        flags = 0x8180 | rcode
+        if transport == "udp" and label.startswith("truncated"):
+            return ident + struct.pack("!5H", flags | 0x0200, 1, 0, 0, 0) + packet[12:end]
+        if transport == "udp" and label.startswith("wrong-id"):
+            ident = bytes([ident[0] ^ 1, ident[1]])
+        header = ident + struct.pack("!5H", flags, 1, int(rcode == 0), 0, 0)
         answer = b""
         if rcode == 0:
             value = ipaddress.ip_address(marker(self.source, qtype)).packed
@@ -94,7 +107,7 @@ class Resolver:
 class UdpHandler(socketserver.BaseRequestHandler):
     def handle(self):
         data, sock = self.request
-        sock.sendto(self.server.resolver.reply(data), self.client_address)
+        sock.sendto(self.server.resolver.reply(data, "udp"), self.client_address)
 
 
 class TcpHandler(socketserver.BaseRequestHandler):
@@ -103,7 +116,7 @@ class TcpHandler(socketserver.BaseRequestHandler):
         try:
             while True:
                 length = struct.unpack("!H", read_exact(self.request, 2))[0]
-                response = self.server.resolver.reply(read_exact(self.request, length))
+                response = self.server.resolver.reply(read_exact(self.request, length), "tcp")
                 self.request.sendall(struct.pack("!H", len(response)) + response)
         except (OSError, ConnectionError):
             return
@@ -278,6 +291,10 @@ def run(executable, server_executable, output):
                     ("fail", "direct", "direct", 1, "tcp", 2),
                     ("fail", "proxy", "remote", 28, "tcp", 2),
                     ("slow", "unknown", "remote" if default == "proxy" else "direct", 28, "udp", 0),
+                    ("truncated", "direct", "direct", 1, "udp", 0),
+                    ("truncated", "proxy", "remote", 28, "udp", 0),
+                    ("wrong-id", "direct", "direct", 28, "tcp", 0),
+                    ("wrong-id", "proxy", "remote", 1, "tcp", 0),
                 ]
                 for index, (label, suffix, source, qtype, transport, rcode) in enumerate(cases):
                     name = f"{label}-{default}-{index}.{suffix}.invalid"
@@ -293,18 +310,21 @@ def run(executable, server_executable, output):
                     forbidden = remote_count if source == "direct" else local_count
                     if expected < 1 or forbidden:
                         raise AssertionError(f"Cross-source or absent query: {name}, {local_count}/{remote_count}")
+                    selected = direct if source == "direct" else remote
+                    if label in ("truncated", "wrong-id"):
+                        if not all(selected.transport_count(name, qtype, mode) for mode in ("udp", "tcp")):
+                            raise AssertionError(f"Expected same-source UDP/TCP fallback: {name}")
                     results.append({
+                        "name": name,
                         "default": default, "case": label, "rule": suffix, "source": source,
                         "qtype": qtype, "transport": transport, "rcode": rcode,
                         "direct_queries": local_count, "remote_queries": remote_count,
                     })
         # Recheck after both client processes are stopped, including late retries.
-        for default_index, default in enumerate(("proxy", "direct")):
-            for index, row in enumerate(results[default_index * 8:default_index * 8 + 8]):
-                name = f"{row['case']}-{default}-{index}.{row['rule']}.invalid"
-                forbidden = remote if row["source"] == "direct" else direct
-                if forbidden.count(name, row["qtype"]):
-                    raise AssertionError(f"Late cross-source DNS query: {name}")
+        for row in results:
+            forbidden = remote if row["source"] == "direct" else direct
+            if forbidden.count(row["name"], row["qtype"]):
+                raise AssertionError(f"Late cross-source DNS query: {row['name']}")
     report = {"cases": results, "cross_source_queries": 0, "status": "passed"}
     (output / "dns-source-validation.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
