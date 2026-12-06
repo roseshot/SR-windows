@@ -70,40 +70,43 @@ pub(crate) struct CandidateCache {
 impl CandidateCache {
     fn slot(&self, key: CacheKey) -> Result<Slot, DnsFailure> {
         let mut entries = self.entries.lock().map_err(|_| DnsFailure::Unavailable)?;
-        if let Some(slot) = entries.get(&key) {
-            return Ok(slot.clone());
-        }
-        if entries.len() >= CAPACITY {
+        // Clone an existing slot before pruning so the requested key is
+        // protected even if its cached result has expired.
+        let existing = entries.get(&key).cloned();
+        let retained = CAPACITY - usize::from(existing.is_none());
+        if entries.len() > retained {
             let now = Instant::now();
             entries.retain(|_, slot| {
-                // Never remove a slot owned by an in-flight query or waiter.
                 Arc::strong_count(slot) > 1
                     || slot.try_lock().map_or(true, |entry| {
                         entry.as_ref().is_some_and(|entry| entry.expires > now)
                     })
             });
-        }
-        if entries.len() >= CAPACITY {
-            // Prefer the entry closest to expiry. Never evict active queries.
-            let victim = entries
-                .iter()
-                .filter_map(|(key, slot)| {
-                    if Arc::strong_count(slot) != 1 {
-                        return None;
-                    }
-                    let entry = slot.try_lock().ok()?;
-                    Some((key.clone(), entry.as_ref()?.expires))
-                })
-                .min_by_key(|(_, expires)| *expires)
-                .map(|(key, _)| key);
-            if let Some(victim) = victim {
-                entries.remove(&victim);
-            } else {
-                // All retained slots are active. Resolve without retaining a
-                // new cache entry instead of refusing a valid destination.
-                return Ok(Arc::new(AsyncMutex::new(None)));
+            if entries.len() > retained {
+                // Retention pressure may remove completed results, never a
+                // live query or waiter. Sort once even after a large burst.
+                let mut victims: Vec<_> = entries
+                    .iter()
+                    .filter_map(|(key, slot)| {
+                        if Arc::strong_count(slot) != 1 {
+                            return None;
+                        }
+                        let entry = slot.try_lock().ok()?;
+                        Some((entry.as_ref()?.expires, key.clone()))
+                    })
+                    .collect();
+                victims.sort_unstable_by_key(|(expires, _)| *expires);
+                for (_, key) in victims.into_iter().take(entries.len() - retained) {
+                    entries.remove(&key);
+                }
             }
         }
+        if let Some(slot) = existing {
+            return Ok(slot);
+        }
+        // Always register an in-flight key, including when every retained
+        // slot is active. The next lookup can share this resolution, and
+        // completed results become eligible for pruning after callers leave.
         let slot = Arc::new(AsyncMutex::new(None));
         entries.insert(key, slot.clone());
         Ok(slot)
@@ -126,11 +129,10 @@ impl CandidateCache {
         name.set_fqdn(true);
         let key = (name.to_ascii().to_ascii_lowercase(), local, allow_local);
         let slot = self.slot(key)?;
-        // Per-key singleflight; cancellation releases the slot lock.
-        let mut entry =
-            tokio::time::timeout(LOOKUP_TIMEOUT + Duration::from_millis(200), slot.lock())
-                .await
-                .map_err(|_| DnsFailure::Busy)?;
+        // Per-key singleflight; cancellation releases the slot lock. Waiting
+        // for the shared result is not a separate network operation and must
+        // not fail solely because another caller owns the slot.
+        let mut entry = slot.lock().await;
         let now = Instant::now();
         let (answer, proxy_alias) =
             if let Some(cached) = entry.as_ref().filter(|cached| cached.expires > now) {
@@ -514,37 +516,66 @@ mod candidate_tests {
     }
 
     #[tokio::test]
-    async fn full_cache_reuses_inactive_slots_but_never_live_slots() {
+    async fn retention_pressure_never_splits_live_queries() {
         let cache = CandidateCache::default();
         let resolver = "127.0.0.1:53".parse().unwrap();
         let mut live = Vec::new();
-        for index in 0..CAPACITY {
-            let slot = cache
-                .slot((format!("n{index}.invalid."), resolver, false))
-                .unwrap();
+        for index in 0..(CAPACITY + 2) {
+            let key = (format!("n{index}.invalid."), resolver, false);
+            let slot = cache.slot(key.clone()).unwrap();
             *slot.lock().await = Some(Entry {
                 answer: Ok((vec!["1.1.1.1".parse().unwrap()], false)),
                 expires: Instant::now() + Duration::from_secs(60),
             });
+            assert!(Arc::ptr_eq(&slot, &cache.slot(key).unwrap()));
             live.push(slot);
         }
+        assert_eq!(cache.entries.lock().unwrap().len(), CAPACITY + 2);
+        for (index, slot) in live.iter().enumerate() {
+            let key = (format!("n{index}.invalid."), resolver, false);
+            assert!(Arc::ptr_eq(slot, &cache.slot(key).unwrap()));
+        }
+        // Completed inactive results can be reclaimed without affecting any
+        // remaining active key or denying the new request.
+        live.truncate(2);
         let key = ("new.invalid.".to_owned(), resolver, false);
-        let uncached = cache.slot(key.clone()).unwrap();
-        assert!(uncached.lock().await.is_none());
-        assert!(!cache.entries.lock().unwrap().contains_key(&key));
-        assert_eq!(cache.entries.lock().unwrap().len(), CAPACITY);
-        let released = live.pop().unwrap();
-        drop(released);
         let new = cache.slot(key.clone()).unwrap();
         assert!(new.lock().await.is_none());
         assert!(Arc::ptr_eq(&new, &cache.slot(key).unwrap()));
         assert_eq!(cache.entries.lock().unwrap().len(), CAPACITY);
         for (index, slot) in live.iter().enumerate() {
-            let current = cache
-                .slot((format!("n{index}.invalid."), resolver, false))
-                .unwrap();
-            assert!(Arc::ptr_eq(slot, &current));
+            let key = (format!("n{index}.invalid."), resolver, false);
+            assert!(Arc::ptr_eq(slot, &cache.slot(key).unwrap()));
         }
+    }
+
+    #[tokio::test]
+    async fn waiting_for_shared_result_does_not_create_a_dns_failure() {
+        let cache = CandidateCache::default();
+        let endpoint = "127.0.0.1:53".parse().unwrap();
+        let target = Address::DomainNameAddress("shared.invalid".into(), 443);
+        let slot = cache
+            .slot(("shared.invalid.".into(), endpoint, false))
+            .unwrap();
+        let mut guard = slot.lock().await;
+        let context = Engine::new(None, None, Default::default(), false);
+        let opts = ConnectOpts::default();
+        let publish = async move {
+            // Cross the former waiter-only deadline while the original
+            // operation owns the slot. No network query is needed here.
+            tokio::time::sleep(LOOKUP_TIMEOUT + Duration::from_millis(300)).await;
+            *guard = Some(Entry {
+                answer: Ok((vec!["1.1.1.1".parse().unwrap()], false)),
+                expires: Instant::now() + Duration::from_secs(60),
+            });
+        };
+        let (result, ()) = tokio::join!(
+            cache.select_at(&context, &target, &opts, endpoint, false),
+            publish
+        );
+        let result = result.unwrap();
+        assert_eq!(result.addresses, vec!["1.1.1.1:443".parse().unwrap()]);
+        assert!(!result.proxy_alias);
     }
 
     fn wire_name(name: &str) -> Vec<u8> {

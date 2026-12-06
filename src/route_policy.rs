@@ -45,7 +45,6 @@ impl RouteDecision {
 pub enum DnsFailure {
     Unavailable,
     InvalidName,
-    Busy,
     Timeout,
     NameNotFound,
     ServerFailure,

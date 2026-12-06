@@ -362,7 +362,6 @@ impl State {
 
     fn dns_failure(&mut self, target: &Target, failure: DnsFailure, now: Instant) {
         let seconds = match failure {
-            DnsFailure::Busy => 1,
             DnsFailure::Timeout
             | DnsFailure::Unavailable
             | DnsFailure::ServerFailure
@@ -830,7 +829,7 @@ mod tests {
         proxy_evidence(&mut state, &key, now);
         state.dns_failure(&key, DnsFailure::PolicyFiltered, now);
         let blocked = state.history.entries[&key].blocked_until;
-        state.dns_failure(&key, DnsFailure::Busy, now);
+        state.dns_failure(&key, DnsFailure::Timeout, now);
         assert_eq!(state.history.entries[&key].blocked_until, blocked);
         assert_eq!(state.direct.predict(key.features(&mut [0; 6])), 0.5);
         assert_eq!(state.history.entries[&key].direct.count(), 0.0);
