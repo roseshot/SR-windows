@@ -19,6 +19,7 @@ pub struct ProxyList {
     pub local_auth: LocalAuth,
     pub routing: crate::routing::Policy,
     pub dns: crate::dns::Settings,
+    pub tun: crate::tun_ingress::Settings,
     pub system_proxy: bool,
     pub start_minimized: bool,
     pub start_proxy_on_login: bool,
@@ -34,6 +35,7 @@ impl Default for ProxyList {
             local_auth: LocalAuth::default(),
             routing: crate::routing::Policy::default(),
             dns: crate::dns::Settings::default(),
+            tun: crate::tun_ingress::Settings::default(),
             system_proxy: false,
             start_minimized: false,
             start_proxy_on_login: false,
@@ -69,6 +71,7 @@ impl ProxyList {
         self.local_auth.validate()?;
         self.routing.validate()?;
         self.dns.validate(socks, http)?;
+        self.tun.validate(self.system_proxy)?;
         let mut ids = std::collections::HashSet::new();
         for proxy in &self.proxies {
             if proxy.id == 0 || proxy.id > i64::MAX as u64 || !ids.insert(proxy.id) {

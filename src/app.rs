@@ -52,6 +52,8 @@ pub enum Message {
     ProxyRules(String),
     ApplyRules,
     DnsEnabled(bool),
+    TunEnabled(bool),
+    TunOutboundInterface(String),
     DirectEcs(String),
     ProxyEcs(String),
     ApplyEcs,
@@ -202,6 +204,7 @@ impl App {
                     self.proxies.dns.ecs()?,
                     self.proxies.routing.clone(),
                     port,
+                    self.proxies.tun.clone(),
                 )
             });
         match result {
@@ -465,8 +468,13 @@ impl App {
             }
             #[cfg(windows)]
             Message::SystemProxy(enabled) if self.worker.is_none() => {
-                self.proxies.system_proxy = enabled;
-                self.changed("System proxy setting updated.");
+                match self.proxies.tun.validate(enabled) {
+                    Ok(()) => {
+                        self.proxies.system_proxy = enabled;
+                        self.changed("System proxy setting updated.");
+                    }
+                    Err(error) => self.notice = error,
+                }
             }
             Message::RoutingEnabled(enabled) if self.worker.is_none() => {
                 self.proxies.routing.enabled = enabled;
@@ -477,6 +485,20 @@ impl App {
                 self.changed(
                     "Direct domain GeoIP option updated. Update routing databases if needed.",
                 );
+            }
+            Message::TunOutboundInterface(value) if self.worker.is_none() => {
+                self.proxies.tun.outbound_interface = value;
+            }
+            Message::TunEnabled(enabled) if self.worker.is_none() => {
+                let mut staged = self.proxies.clone();
+                staged.tun.enabled = enabled;
+                match staged.validate() {
+                    Ok(()) => {
+                        self.proxies = staged;
+                        self.changed("TUN setting updated. Configure OS routes manually.");
+                    }
+                    Err(error) => self.notice = error,
+                }
             }
             Message::DnsEnabled(enabled) if self.worker.is_none() => {
                 let mut staged = self.proxies.clone();
@@ -912,6 +934,20 @@ impl App {
         ]
         .spacing(8);
 
+        let tun_controls = column![
+            text("TUN (manual routing)").size(22),
+            text_input("Physical outbound interface name", &self.proxies.tun.outbound_interface)
+                .on_input_maybe(editable.then_some(Message::TunOutboundInterface)),
+            button(if self.proxies.tun.enabled {
+                "Disable TUN ingress"
+            } else {
+                "Enable TUN ingress"
+            })
+            .on_press_maybe(editable.then_some(Message::TunEnabled(!self.proxies.tun.enabled))),
+            text("Requires administrator/root privileges. Configure system routes manually; no default route or system DNS takeover. Windows requires a trusted wintun.dll beside the executable.").size(13),
+        ]
+        .spacing(8);
+
         let dns_controls = column![
             text("DNS relay").size(22),
             button(if self.proxies.dns.enabled {
@@ -1028,6 +1064,7 @@ impl App {
                 .on_press_maybe(editable.then_some(Message::ApplyLocalAuth)),
             text("Blank username and password disable authentication. SOCKS5 UDP uses a private relay port returned by UDP ASSOCIATE. Proxy clients must supply credentials themselves.").size(13),
             dns_controls,
+            tun_controls,
             startup_controls,
             system_proxy,
             platform_controls,

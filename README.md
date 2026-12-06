@@ -136,7 +136,7 @@ IDs are unique within the list and selection is independent of order. All proxie
 
 ## GeoSite routing
 
-General IP-only GeoIP remains reserved for a future TUN inbound. The opt-in
+General IP-only GeoIP remains outside the initial TUN data-plane scope. The opt-in
 `[routing].direct_geoip = true` option is a narrow exception for explicit Direct
 domain targets in SOCKS5 TCP/UDP and HTTP. It queries only the configured Direct
 DNS endpoint, prefers a public CN candidate from geoip.dat, otherwise sends a
@@ -290,8 +290,32 @@ Use English for source code, comments, documentation, and commit messages. Comme
 
 ## Scope
 
-This is the native V1 client architecture. It does not yet support TUN. Those features require additional Windows integration and testing.
+This is the native V1 client architecture. TUN ingress initially supports manual routing; automatic system routes and DNS ownership need further platform integration and testing.
 
 ## License
 
 Silvroute is licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only). See [LICENSE](LICENSE). Upstream projects retain their respective licenses; their copyright and license notices must be preserved when distributing binaries.
+
+### TUN ingress (manual routing)
+
+Enable `[tun]` in config.toml or in the desktop TUN controls while the worker
+is stopped. The virtual interface is owned by the same generation as HTTP,
+SOCKS5 and DNS. TCP and UDP IP flows enter the native routing engine and
+unmodified official Shadowsocks transport directly, without an internal
+SOCKS hop or a second policy engine. When the DNS relay is enabled, captured
+TCP/UDP port 53 queries use that same relay, ECS and provenance state.
+
+Set `outbound_interface` to the actual physical egress interface (not the
+TUN interface). Administrator/root privileges are required. Windows requires
+an official signed x64 `wintun.dll` installed beside the executable; it is not
+bundled. Linux uses /dev/net/tun; macOS uses an utun device. The default
+interface address is 198.18.0.1/30. This stage does not install or replace
+system default routes or DNS settings: route selected IPv4 destinations into
+the created interface using your OS's route management, and remove those
+routes before stopping or switching nodes. Keep the physical egress route
+available. System proxy mode and TUN mode are mutually exclusive. TUN is
+not a full-system VPN or a kill switch; IPv6 system capture, non-TCP/UDP
+traffic, fragmentation handling, zero-length UDP responses (the selected IP stack
+currently omits them), automatic route rollback and packaging
+of Windows drivers are not part of this stage. Privileged device operation
+requires separate interactive validation on each supported platform.

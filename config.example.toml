@@ -18,6 +18,17 @@ proxy = []
 enabled = false
 allow_direct_unknown = false
 
+[tun]
+enabled = false
+# Leave the name empty for the platform default (Silvroute, silvroute0 or utun).
+name = ""
+address = "198.18.0.1"
+prefix = 30
+mtu = 1500
+# Required when enabled: the real network interface used for all outbound sockets.
+# Windows uses the interface name accepted by the OS if_nametoindex API.
+outbound_interface = ""
+
 [dns]
 enabled = false
 port = 1053

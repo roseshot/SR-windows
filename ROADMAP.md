@@ -64,8 +64,13 @@ intermediate commits, pull requests or development branches.
 - Unknown network identity never authorizes learned Direct access. Models,
   DNS caches, UDP pins and observations are scoped to the active generation.
   Retain Windows system proxy lease continuity and rollback on errors.
-- General IP-only GeoIP, TUN and system-wide DNS interception are out of scope.
-  No claim of DNS authenticity, leak prevention or verified application success.
+- Native TUN ingress is opt-in, sharing the same routing engine, DNS relay and
+  transport as SOCKS5/HTTP. The IP stack terminates TCP/UDP only; it does not
+  own policy. Explicit physical-interface binding protects egress from capture.
+  Initial TUN scope is manual system routes with an IPv4 interface; automatic
+  route/DNS leases, IPv6 system capture and driver packaging require dedicated
+  platform validation. General IP-only GeoIP remains out of scope. No claim of
+  DNS authenticity, full-system leak prevention or verified application success.
 - Existing configuration schema only; no legacy migration.
 
 ## V1 acceptance

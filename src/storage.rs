@@ -43,6 +43,7 @@ struct ListRef<'a> {
     proxy: Selection,
     routing: &'a crate::routing::Policy,
     dns: &'a crate::dns::Settings,
+    tun: &'a crate::tun_ingress::Settings,
     proxies: Vec<ProxyRef<'a>>,
 }
 
@@ -52,6 +53,8 @@ struct StoredList {
     proxy: Selection,
     routing: crate::routing::Policy,
     dns: crate::dns::Settings,
+    #[serde(default)]
+    tun: crate::tun_ingress::Settings,
     proxies: Vec<StoredProxy>,
 }
 
@@ -85,6 +88,7 @@ fn decode(contents: &str) -> Result<ProxyList, String> {
         local_auth: stored.proxy.local_auth,
         routing: stored.routing,
         dns: stored.dns,
+        tun: stored.tun,
         system_proxy: stored.proxy.system_proxy,
         start_minimized: stored.proxy.start_minimized,
         start_proxy_on_login: stored.proxy.start_proxy_on_login,
@@ -145,6 +149,7 @@ fn save_to(path: &Path, list: &ProxyList) -> Result<(), String> {
             },
             routing: &list.routing,
             dns: &list.dns,
+            tun: &list.tun,
             proxies: list
                 .proxies
                 .iter()

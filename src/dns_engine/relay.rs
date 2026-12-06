@@ -19,7 +19,7 @@ use shadowsocks_service::{
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{TcpListener, TcpStream, UdpSocket},
+    net::{TcpListener, UdpSocket},
     sync::mpsc,
 };
 
@@ -34,7 +34,7 @@ async fn write_tcp_response<W: AsyncWrite + Unpin>(
     stream.write_all(response).await
 }
 
-struct Relay {
+pub(crate) struct Relay {
     outbound: Arc<Outbound>,
     direct: SocketAddr,
     remote: Address,
@@ -147,7 +147,36 @@ impl Relay {
             }
         }
     }
-    async fn tcp(&self, mut stream: TcpStream) -> io::Result<()> {
+    pub(crate) async fn udp(&self, bytes: &[u8], transport_limit: usize) -> io::Result<Vec<u8>> {
+        let request = Message::from_vec(bytes).map_err(io::Error::other)?;
+        let limit = request
+            .edns
+            .as_ref()
+            .map_or(512, |edns| usize::from(edns.max_payload()))
+            .max(512)
+            .min(transport_limit);
+        let response = self.resolve(request).await;
+        let bytes = response.to_vec().map_err(io::Error::other)?;
+        if bytes.len() <= limit {
+            return Ok(bytes);
+        }
+        let mut truncated = Message::response(response.id, response.op_code);
+        truncated.metadata = response.metadata;
+        truncated.metadata.truncation = true;
+        for query in response.queries {
+            truncated.add_query(query);
+        }
+        let bytes = truncated.to_vec().map_err(io::Error::other)?;
+        if bytes.len() > limit {
+            return Err(io::Error::other("Truncated DNS reply exceeds transport MTU"));
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) async fn tcp<S: tokio::io::AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        mut stream: S,
+    ) -> io::Result<()> {
         loop {
             let length =
                 match tokio::time::timeout(Duration::from_secs(30), stream.read_u16()).await {
@@ -168,7 +197,10 @@ impl Relay {
         }
     }
 }
-pub(crate) async fn bind(config: LocalConfig, outbound: Arc<Outbound>) -> io::Result<ListenerRun> {
+pub(crate) async fn bind(
+    config: LocalConfig,
+    outbound: Arc<Outbound>,
+) -> io::Result<(ListenerRun, Arc<Relay>)> {
     let (
         Some(ServerAddr::SocketAddr(addr)),
         Some(NameServerAddr::SocketAddr(direct)),
@@ -187,7 +219,8 @@ pub(crate) async fn bind(config: LocalConfig, outbound: Arc<Outbound>) -> io::Re
     });
     let tcp = TcpListener::bind(addr).await?;
     let udp = Arc::new(UdpSocket::bind(tcp.local_addr()?).await?);
-    Ok(Box::pin(async move {
+    let shared = relay.clone();
+    let run: ListenerRun = Box::pin(async move {
         let mut buffer = vec![0u8; 65535];
         loop {
             tokio::select! {
@@ -208,28 +241,19 @@ pub(crate) async fn bind(config: LocalConfig, outbound: Arc<Outbound>) -> io::Re
                         Err(error) if matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionRefused) => continue,
                         Err(error) => return Err(error),
                     };
-                    let Ok(request) = Message::from_vec(&buffer[..length]) else { continue; };
+                    let bytes = buffer[..length].to_vec();
                     let relay = relay.clone();
                     let socket = udp.clone();
                     drop(tokio::spawn(async move {
-                        let limit = request.edns.as_ref().map_or(512, |edns| usize::from(edns.max_payload())).max(512);
-                        let response = relay.resolve(request).await;
-                        if let Ok(mut bytes) = response.to_vec() {
-                            if bytes.len() > limit {
-                                let mut truncated = Message::response(response.id, response.op_code);
-                                truncated.metadata = response.metadata;
-                                truncated.metadata.truncation = true;
-                                for query in response.queries { truncated.add_query(query); }
-                                let Ok(encoded) = truncated.to_vec() else { return; };
-                                bytes = encoded;
-                            }
-                            let _ = socket.send_to(&bytes, peer).await;
+                        if let Ok(response) = relay.udp(&bytes, 65507).await {
+                            let _ = socket.send_to(&response, peer).await;
                         }
                     }));
                 }
             }
         }
-    }))
+    });
+    Ok((run, shared))
 }
 
 #[cfg(test)]

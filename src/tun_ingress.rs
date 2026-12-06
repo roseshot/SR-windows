@@ -1,0 +1,580 @@
+//! TUN ingress is an IP-stack adapter, not a second routing engine.
+//! The owning generation also owns the device and every forwarding task.
+
+use crate::{dns_engine::relay::Relay, inbound::ListenerRun, outbound::Outbound};
+use serde::{Deserialize, Serialize};
+use shadowsocks_service::config::Config;
+use std::{io, net::Ipv4Addr, sync::Arc};
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    pub enabled: bool,
+    pub name: String,
+    pub address: Ipv4Addr,
+    pub prefix: u8,
+    pub mtu: u16,
+    pub outbound_interface: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            name: String::new(),
+            address: Ipv4Addr::new(198, 18, 0, 1),
+            prefix: 30,
+            mtu: 1500,
+            outbound_interface: String::new(),
+        }
+    }
+}
+
+impl Settings {
+    fn device_name(&self) -> &str {
+        if !self.name.is_empty() {
+            return &self.name;
+        }
+        if cfg!(windows) {
+            "Silvroute"
+        } else if cfg!(target_os = "linux") {
+            "silvroute0"
+        } else {
+            // macOS chooses a free utun unit when no name is provided.
+            ""
+        }
+    }
+
+    pub fn validate(&self, system_proxy: bool) -> Result<(), String> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if !cfg!(any(windows, target_os = "linux", target_os = "macos")) {
+            return Err("TUN ingress is not implemented on this platform.".into());
+        }
+        if system_proxy {
+            return Err("Select either TUN or automatic system proxy.".into());
+        }
+        let outbound = self.outbound_interface.trim();
+        if outbound.is_empty()
+            || outbound.contains('\0')
+            || outbound.eq_ignore_ascii_case(self.device_name())
+        {
+            return Err("Specify a physical outbound interface distinct from TUN.".into());
+        }
+        if self.name.contains('\0')
+            || self.address.is_unspecified()
+            || self.address.is_loopback()
+            || self.address.is_multicast()
+            || self.address.is_broadcast()
+            || !(1..=32).contains(&self.prefix)
+            || self.mtu < 68
+        {
+            return Err("Invalid IPv4 TUN interface configuration.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_egress(&self, config: &mut Config) {
+        if self.enabled {
+            // Official Direct, Proxy, UDP and bootstrap sockets all inherit
+            // this binding. A missing interface is an I/O error, not a bypass.
+            config.outbound_bind_interface = Some(self.outbound_interface.trim().to_owned());
+        }
+    }
+
+    fn netmask(&self) -> Ipv4Addr {
+        Ipv4Addr::from(u32::MAX << (32 - u32::from(self.prefix)))
+    }
+}
+
+pub(crate) struct Ingress {
+    pub(crate) run: ListenerRun,
+    #[cfg(windows)]
+    pub(crate) luid: Option<u64>,
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) use plane::bind;
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub(crate) fn bind(
+    _: &Settings,
+    _: Arc<Outbound>,
+    _: Option<Arc<Relay>>,
+) -> io::Result<Ingress> {
+    Err(io::Error::other("TUN ingress is unavailable on this platform"))
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod plane {
+    use super::*;
+    use crate::outbound::Tunnel;
+    use futures::{Sink, SinkExt, Stream, StreamExt};
+    use lru_time_cache::LruCache;
+    use netstack_smoltcp::{StackBuilder, TcpListener, UdpSocket, udp::WriteHalf};
+    use shadowsocks::relay::Address;
+    use shadowsocks_service::local::net::{UdpAssociationManager, UdpInboundWrite};
+    use std::{ffi::CString, net::SocketAddr, sync::OnceLock};
+    use tokio::{sync::Mutex, task::JoinSet, time};
+    use tun::AbstractDevice;
+    #[cfg(windows)]
+    use windows_sys::Win32::NetworkManagement::IpHelper::if_nametoindex;
+
+    // Resolve the same interface name used by the official socket binding.
+    fn interface_index(name: &str) -> io::Result<u32> {
+        let name = CString::new(name).map_err(io::Error::other)?;
+        // SAFETY: CString contains a valid, live NUL-terminated name.
+        #[cfg(windows)]
+        let index = unsafe { if_nametoindex(name.as_ptr().cast()) };
+        // SAFETY: same CString lifetime and NUL termination on Unix.
+        #[cfg(unix)]
+        let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+        if index == 0 {
+            return Err(io::Error::other("Physical outbound interface not found"));
+        }
+        Ok(index)
+    }
+
+    pub(crate) fn bind(
+        settings: &Settings,
+        outbound: Arc<Outbound>,
+        dns: Option<Arc<Relay>>,
+    ) -> io::Result<Ingress> {
+        settings.validate(false).map_err(io::Error::other)?;
+        let egress = interface_index(settings.outbound_interface.trim())?;
+        let mut config = tun::Configuration::default();
+        config
+            .address(std::net::IpAddr::V4(settings.address))
+            .netmask(std::net::IpAddr::V4(settings.netmask()))
+            .mtu(settings.mtu)
+            .layer(tun::Layer::L3)
+            .up();
+        if !settings.device_name().is_empty() {
+            config.tun_name(settings.device_name());
+        }
+        #[cfg(target_os = "macos")]
+        config.platform_config(|platform| {
+            platform.enable_routing(false);
+        });
+        // Do not let the loader search a mutable working directory or PATH.
+        // The library's signature verification feature is enabled.
+        #[cfg(windows)]
+        {
+            let executable = std::env::current_exe()?;
+            let dll = executable
+                .parent()
+                .ok_or_else(|| io::Error::other("Missing executable directory"))?
+                .join("wintun.dll");
+            if !dll.is_file() {
+                return Err(io::Error::other(
+                    "Install the official signed wintun.dll beside Silvroute",
+                ));
+            }
+            config.platform_config(|platform| platform.wintun_file(dll));
+        }
+        // No destination gateway is supplied: creating the interface must not
+        // replace the default route. System routes remain operator-owned.
+        let device = tun::create_as_async(&config).map_err(io::Error::other)?;
+        let index = device.tun_index().map_err(io::Error::other)?;
+        if u32::try_from(index).ok() == Some(egress) {
+            return Err(io::Error::other("Outbound interface resolves to TUN"));
+        }
+        #[cfg(windows)]
+        let luid = {
+            use tun::AbstractDeviceExt;
+            Some(device.tun_luid())
+        };
+        let mtu = device.mtu().map_err(io::Error::other)?;
+        if mtu < 68 {
+            return Err(io::Error::other("Invalid IPv4 device MTU"));
+        }
+        let (stack, runner, udp, tcp) = StackBuilder::default()
+            .enable_tcp(true)
+            .enable_udp(true)
+            .mtu(usize::from(mtu))
+            .build()?;
+        let runner = runner.ok_or_else(|| io::Error::other("Missing TUN stack runner"))?;
+        let tcp = tcp.ok_or_else(|| io::Error::other("Missing TUN TCP listener"))?;
+        let udp = udp.ok_or_else(|| io::Error::other("Missing TUN UDP socket"))?;
+        let device = device.into_framed();
+        let run: ListenerRun = Box::pin(async move {
+            tokio::select! {
+                result = runner => result,
+                result = pump(device, stack) => result,
+                result = tcp_flows(tcp, outbound.clone(), dns.clone()) => result,
+                result = udp_flows(udp, outbound, dns, mtu) => result,
+            }
+        });
+        Ok(Ingress {
+            run,
+            #[cfg(windows)]
+            luid,
+        })
+    }
+
+    // The initial interface is IPv4. Reject malformed packets before entering
+    // the stack, including incomplete UDP/TCP headers that would close a
+    // datagram stream. Fragmentation and other IP protocols are not supported.
+    fn supported_packet(bytes: &[u8]) -> bool {
+        if bytes.len() < 20 || bytes[0] >> 4 != 4 {
+            return false;
+        }
+        let header = usize::from(bytes[0] & 15) * 4;
+        let length = usize::from(u16::from_be_bytes([bytes[2], bytes[3]]));
+        if header < 20
+            || length != bytes.len()
+            || header > length
+            || u16::from_be_bytes([bytes[6], bytes[7]]) & 0x3fff != 0
+        {
+            return false;
+        }
+        let payload = &bytes[header..];
+        match bytes[9] {
+            6 => netstack_smoltcp::smoltcp::wire::TcpPacket::new_checked(payload).is_ok(),
+            17 => {
+                netstack_smoltcp::smoltcp::wire::UdpPacket::new_checked(payload).is_ok()
+                    && payload.len() >= 8
+                    && usize::from(u16::from_be_bytes([payload[4], payload[5]])) == payload.len()
+            }
+            _ => false,
+        }
+    }
+
+    async fn pump<D, S>(device: D, stack: S) -> io::Result<()>
+    where
+        D: Stream<Item = io::Result<Vec<u8>>> + Sink<Vec<u8>, Error = io::Error> + Unpin,
+        S: Stream<Item = io::Result<Vec<u8>>> + Sink<Vec<u8>, Error = io::Error> + Unpin,
+    {
+        let (mut device_tx, mut device_rx) = device.split();
+        let (mut stack_tx, mut stack_rx) = stack.split();
+        // Independent directions: backpressure on one must not block the
+        // other. Both futures are cancelled when their generation stops.
+        tokio::select! {
+            result = async {
+                while let Some(packet) = device_rx.next().await {
+                    let packet = packet?;
+                    if supported_packet(&packet) {
+                        stack_tx.send(packet).await?;
+                    }
+                }
+                Err(io::Error::other("TUN device closed"))
+            } => result,
+            result = async {
+                while let Some(packet) = stack_rx.next().await {
+                    device_tx.send(packet?).await?;
+                }
+                Err(io::Error::other("TUN IP stack closed"))
+            } => result,
+        }
+    }
+
+    fn dns_destination(target: SocketAddr, dns: Option<&Arc<Relay>>) -> Option<Arc<Relay>> {
+        dns.filter(|_| target.port() == 53).cloned()
+    }
+
+    async fn tcp_flows(
+        mut tcp: TcpListener,
+        outbound: Arc<Outbound>,
+        dns: Option<Arc<Relay>>,
+    ) -> io::Result<()> {
+        let mut tasks = JoinSet::new();
+        loop {
+            tokio::select! {
+                stream = tcp.next() => {
+                    let Some((stream, _, destination)) = stream else {
+                        return Err(io::Error::other("TUN TCP listener closed"));
+                    };
+                    let outbound = outbound.clone();
+                    let relay = dns_destination(destination, dns.as_ref());
+                    tasks.spawn(async move {
+                        if let Some(relay) = relay {
+                            let _ = relay.tcp(stream).await;
+                        } else if let Ok(tunnel) =
+                            Tunnel::connect(&outbound, Address::SocketAddress(destination)).await
+                        {
+                            let _ = tunnel.relay(stream).await;
+                        }
+                    });
+                }
+                _ = tasks.join_next(), if !tasks.is_empty() => {}
+            }
+        }
+    }
+
+    type Flow = (SocketAddr, SocketAddr);
+    type Pins = Arc<OnceLock<Mutex<LruCache<Flow, bool>>>>;
+    type PacketWriter = Arc<Mutex<WriteHalf>>;
+
+    #[derive(Clone)]
+    struct Writer {
+        direct: bool,
+        pins: Pins,
+        output: PacketWriter,
+    }
+
+    impl UdpInboundWrite for Writer {
+        async fn send_to(&self, peer: SocketAddr, remote: &Address, data: &[u8]) -> io::Result<()> {
+            let Address::SocketAddress(remote) = remote else {
+                return Err(io::Error::other("TUN UDP response must be numeric"));
+            };
+            let remote = *remote;
+            let pins = self
+                .pins
+                .get()
+                .ok_or_else(|| io::Error::other("TUN UDP pins unavailable"))?;
+            if pins.lock().await.get(&(peer, remote)).copied() != Some(self.direct) {
+                return Ok(());
+            }
+            self.output
+                .lock()
+                .await
+                .send((data.to_vec(), remote, peer))
+                .await
+        }
+    }
+
+    async fn udp_flows(
+        udp: UdpSocket,
+        outbound: Arc<Outbound>,
+        dns: Option<Arc<Relay>>,
+        mtu: u16,
+    ) -> io::Result<()> {
+        let (mut input, output) = udp.split();
+        let output = Arc::new(Mutex::new(output));
+        // The official manager owns the encrypted sessions. A flow pins only
+        // its selected egress, expiring with the association's idle lifetime.
+        let mut tasks = JoinSet::new();
+        let pins = Arc::new(OnceLock::new());
+        let dns_limit = usize::from(mtu) - 20 - 8;
+        let (mut proxied, interval, mut proxy_keepalive) = UdpAssociationManager::new(
+            outbound.context.clone(),
+            Writer {
+                direct: false,
+                pins: pins.clone(),
+                output: output.clone(),
+            },
+            None,
+            None,
+            outbound.proxy.clone(),
+        );
+        let (mut direct, _, mut direct_keepalive) = UdpAssociationManager::new(
+            outbound.context.clone(),
+            Writer {
+                direct: true,
+                pins: pins.clone(),
+                output: output.clone(),
+            },
+            None,
+            None,
+            outbound.direct.clone(),
+        );
+        // Use the official association lifetime instead of a separate quota.
+        pins.set(Mutex::new(LruCache::with_expiry_duration(interval)))
+            .map_err(|_| io::Error::other("TUN UDP pins already initialized"))?;
+        let pins = pins.get().expect("TUN UDP pins initialized");
+        let mut timer = time::interval(interval);
+        loop {
+            tokio::select! {
+                packet = input.next() => {
+                    let Some((payload, peer, destination)) = packet else {
+                        return Err(io::Error::other("TUN UDP listener closed"));
+                    };
+                    if let Some(relay) = dns_destination(destination, dns.as_ref()) {
+                        let output = output.clone();
+                        tasks.spawn(async move {
+                            if let Ok(response) = relay.udp(&payload, dns_limit).await {
+                                let _ = output.lock().await.send((response, destination, peer)).await;
+                            }
+                        });
+                        continue;
+                    }
+                    let address = Address::SocketAddress(destination);
+                    let flow = (peer, destination);
+                    let existing = pins.lock().await.get(&flow).copied();
+                    let bypass = match existing {
+                        Some(bypass) => bypass,
+                        None => {
+                            let Ok(plan) = outbound.engine.plan(
+                                &address, false, outbound.context.connect_opts_ref(),
+                            ).await else { continue; };
+                            // Numeric TUN flows cannot be silently retargeted.
+                            if plan.targets.as_slice() != std::slice::from_ref(&address) {
+                                continue;
+                            }
+                            let bypass = plan.decision.is_direct();
+                            pins.lock().await.insert(flow, bypass);
+                            bypass
+                        }
+                    };
+                    outbound.engine.observe_quic(&address, bypass, &payload);
+                    if bypass {
+                        let _ = direct.send_to(peer, address, &payload).await;
+                    } else {
+                        let _ = proxied.send_to(peer, address, &payload).await;
+                    }
+                }
+                _ = timer.tick() => {
+                    proxied.cleanup_expired().await;
+                    direct.cleanup_expired().await;
+                    pins.lock().await.iter();
+                }
+                peer = proxy_keepalive.recv() => {
+                    if let Some(peer) = peer { proxied.keep_alive(&peer).await; }
+                }
+                peer = direct_keepalive.recv() => {
+                    if let Some(peer) = peer { direct.keep_alive(&peer).await; }
+                }
+                _ = tasks.join_next(), if !tasks.is_empty() => {}
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn packet(protocol: u8, payload: &[u8]) -> Vec<u8> {
+            let mut packet = vec![0; 20];
+            packet[0] = 0x45;
+            let length = u16::try_from(20 + payload.len()).unwrap();
+            packet[2..4].copy_from_slice(&length.to_be_bytes());
+            packet[8] = 64;
+            packet[9] = protocol;
+            packet[12..16].copy_from_slice(&[198, 18, 0, 1]);
+            packet[16..20].copy_from_slice(&[192, 0, 2, 1]);
+            packet.extend_from_slice(payload);
+            packet
+        }
+
+        #[test]
+        fn rejects_malformed_and_fragmented_packets_without_stopping_stack() {
+            let udp = [0, 1, 0, 53, 0, 8, 0, 0];
+            let valid = packet(17, &udp);
+            assert!(supported_packet(&valid));
+            assert!(!supported_packet(&valid[..valid.len() - 1]));
+            assert!(!supported_packet(&packet(17, &udp[..7])));
+            let mut fragment = valid.clone();
+            fragment[6] = 0x20;
+            assert!(!supported_packet(&fragment));
+            assert!(supported_packet(&valid));
+        }
+
+        #[tokio::test]
+        async fn tun_udp_uses_native_direct_route_without_a_local_proxy_hop() {
+            use crate::config::{Profile, Secret, fixture_secret};
+            use crate::routing::{DefaultRoute, Policy};
+
+            let echo = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let destination = echo.local_addr().unwrap();
+            let profile = Profile {
+                address: "127.0.0.1:8388".into(),
+                password: Secret(fixture_secret()),
+                ..Profile::default()
+            };
+            let mut config = profile.build().unwrap();
+            crate::dns::Settings::default()
+                .apply(&mut config, 1080, 1081)
+                .unwrap();
+            let policy = Policy {
+                enabled: true,
+                default: DefaultRoute::Direct,
+                ..Policy::default()
+            };
+            let (mut config, _acl) = crate::routing::configure(config, &policy).unwrap();
+            let outbound = Outbound::new(&mut config, None, Default::default())
+                .await
+                .unwrap();
+            let (mut stack, _, udp, _) = StackBuilder::default()
+                .enable_udp(true)
+                .build()
+                .unwrap();
+            let worker = tokio::spawn(udp_flows(udp.unwrap(), outbound, None, 1500));
+            let payload = b"routed-tun-udp";
+            let mut datagram = vec![0x12, 0x34];
+            datagram.extend_from_slice(&destination.port().to_be_bytes());
+            datagram.extend_from_slice(&(8 + payload.len() as u16).to_be_bytes());
+            datagram.extend_from_slice(&[0, 0]);
+            datagram.extend_from_slice(payload);
+            let mut incoming = packet(17, &datagram);
+            incoming[16..20].copy_from_slice(&[127, 0, 0, 1]);
+            stack.send(incoming).await.unwrap();
+            let exchange = async {
+                let mut buf = [0; 128];
+                let (n, peer) = echo.recv_from(&mut buf).await.unwrap();
+                assert_eq!(&buf[..n], payload);
+                echo.send_to(&buf[..n], peer).await.unwrap();
+                let reply = stack.next().await.unwrap().unwrap();
+                assert_eq!(&reply[12..16], &[127, 0, 0, 1]);
+                assert_eq!(&reply[16..20], &[198, 18, 0, 1]);
+                assert!(reply.ends_with(payload));
+            };
+            time::timeout(std::time::Duration::from_secs(5), exchange)
+                .await
+                .unwrap();
+            worker.abort();
+            let _ = worker.await;
+        }
+
+        #[tokio::test]
+        async fn packet_stack_preserves_udp_source_destination_and_payload() {
+            let (mut stack, _, udp, _) = StackBuilder::default()
+                .enable_udp(true)
+                .build()
+                .unwrap();
+            let (mut input, mut output) = udp.unwrap().split();
+            let payload = b"tun";
+            let mut datagram = vec![0x12, 0x34, 0, 53, 0, 11, 0, 0];
+            datagram.extend_from_slice(payload);
+            let incoming = packet(17, &datagram);
+            stack.send(incoming).await.unwrap();
+            let (data, source, destination) = input.next().await.unwrap();
+            assert_eq!(source, "198.18.0.1:4660".parse().unwrap());
+            assert_eq!(destination, "192.0.2.1:53".parse().unwrap());
+            assert_eq!(data, payload);
+            output.send((data, destination, source)).await.unwrap();
+            let reply = stack.next().await.unwrap().unwrap();
+            assert_eq!(&reply[12..16], &[192, 0, 2, 1]);
+            assert_eq!(&reply[16..20], &[198, 18, 0, 1]);
+            assert!(reply.ends_with(payload));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tun_is_opt_in_and_does_not_rewrite_disabled_egress() {
+        let settings = Settings::default();
+        assert!(!settings.enabled);
+        assert!(settings.validate(true).is_ok());
+        let mut config = Config::new(shadowsocks_service::config::ConfigType::Local);
+        config.outbound_bind_interface = Some("existing".into());
+        settings.apply_egress(&mut config);
+        assert_eq!(config.outbound_bind_interface.as_deref(), Some("existing"));
+    }
+
+    #[test]
+    fn enabled_tun_requires_distinct_egress() {
+        let mut settings = Settings {
+            enabled: true,
+            ..Settings::default()
+        };
+        assert!(settings.validate(false).is_err());
+        settings.name = "silvroute-test".into();
+        settings.outbound_interface = settings.name.clone();
+        assert!(settings.validate(false).is_err());
+        settings.outbound_interface = "physical-test".into();
+        assert!(settings.validate(true).is_err());
+        settings.validate(false).unwrap();
+        let mut config = Config::new(shadowsocks_service::config::ConfigType::Local);
+        settings.apply_egress(&mut config);
+        assert_eq!(
+            config.outbound_bind_interface.as_deref(),
+            Some("physical-test")
+        );
+        assert_eq!(settings.netmask(), Ipv4Addr::new(255, 255, 255, 252));
+    }
+}

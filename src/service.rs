@@ -42,8 +42,10 @@ impl Worker {
         ecs: crate::dns_engine::DnsEcs,
         policy: crate::routing::Policy,
         system_proxy_port: Option<u16>,
+        tun: crate::tun_ingress::Settings,
     ) -> Result<Self, String> {
         local_auth.validate()?;
+        tun.validate(system_proxy_port.is_some())?;
         #[cfg(not(windows))]
         if system_proxy_port.is_some() {
             return Err("Automatic system proxy is not implemented on this platform.".into());
@@ -70,6 +72,7 @@ impl Worker {
                     // Drop each runtime before allocating the next core, ACL, DNS cache
                     // or learner. No old tunnel observer can train a new generation.
                     let mut config = config;
+                    tun.apply_egress(&mut config);
                     let mut pending_switch = None;
                     let mut first = true;
                     #[cfg(windows)]
@@ -136,10 +139,10 @@ impl Worker {
                                 _ = &mut cancellation => return Ok(GenerationExit::Stop),
                                 result = tokio::time::timeout(
                                     Duration::from_secs(15),
-                                    crate::generation::Generation::bind(&mut generation_config, router, ecs, auth),
+                                    crate::generation::Generation::bind(&mut generation_config, router, ecs, auth, &tun),
                                 ) => match result {
                                     Ok(Ok(server)) => server,
-                                    Ok(Err(_)) => return Err("Unable to start the local proxy. Check the ports and configuration.".to_owned()),
+                                    Ok(Err(error)) => return Err(format!("Unable to start local ingress: {error}")),
                                     Err(_) => return Err("Local proxy startup timed out.".to_owned()),
                                 },
                             };
@@ -170,7 +173,14 @@ impl Worker {
                             }
 
                             #[cfg(windows)]
-                            let network_change = crate::network::changed(network);
+                            let network_change = crate::network::changed_excluding(
+                                if generation.tun_luid.is_some() {
+                                    crate::network::snapshot_excluding(generation.tun_luid)
+                                } else {
+                                    network
+                                },
+                                generation.tun_luid,
+                            );
                             #[cfg(not(windows))]
                             let network_change = std::future::pending::<Option<u64>>();
 
@@ -329,6 +339,7 @@ mod tests {
             Default::default(),
             crate::routing::Policy::default(),
             None,
+            Default::default(),
         )
         .unwrap();
         let ready = worker.events.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -370,6 +381,7 @@ mod tests {
             Default::default(),
             policy,
             None,
+            Default::default(),
         )
         .unwrap();
         let Event::Ready(flow) = worker.events.recv_timeout(Duration::from_secs(20)).unwrap()
@@ -453,6 +465,7 @@ mod tests {
                 Default::default(),
                 policy,
                 None,
+                Default::default(),
             )
             .unwrap();
             let Event::Ready(flow) = event(&worker, &mut peak) else {
@@ -509,6 +522,7 @@ mod tests {
                 Default::default(),
                 policy,
                 None,
+                Default::default(),
             )
             .unwrap();
             let Event::Ready(flow) = worker.events.recv_timeout(Duration::from_secs(20)).unwrap()

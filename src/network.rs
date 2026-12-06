@@ -68,6 +68,10 @@ fn unordered_hash(mut items: Vec<u64>) -> u64 {
 /// IDs, metrics, addresses, gateways and DNS server lists. None means unknown.
 /// Fingerprints are transient process data, never persisted or transmitted.
 pub fn snapshot() -> Option<u64> {
+    snapshot_excluding(None)
+}
+
+pub(crate) fn snapshot_excluding(excluded_luid: Option<u64>) -> Option<u64> {
     let mut size = 15 * 1024;
     for _ in 0..3 {
         if size as usize > MAX_BUFFER {
@@ -102,7 +106,10 @@ pub fn snapshot() -> Option<u64> {
         unsafe {
             while let Some(adapter) = next.as_ref() {
                 next = adapter.Next;
-                if adapter.OperStatus != IfOperStatusUp || adapter.IfType == SOFTWARE_LOOPBACK {
+                if adapter.OperStatus != IfOperStatusUp
+                    || adapter.IfType == SOFTWARE_LOOPBACK
+                    || excluded_luid == Some(adapter.Luid.Value)
+                {
                     continue;
                 }
                 let mut hash = DefaultHasher::new();
@@ -145,10 +152,10 @@ pub fn snapshot() -> Option<u64> {
     None
 }
 
-pub async fn changed(previous: Option<u64>) -> Option<u64> {
+pub async fn changed_excluding(previous: Option<u64>, excluded_luid: Option<u64>) -> Option<u64> {
     loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
-        let current = snapshot();
+        let current = snapshot_excluding(excluded_luid);
         if current != previous {
             return current;
         }
