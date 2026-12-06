@@ -63,8 +63,11 @@ Preserve native Windows x64, Linux x64/ARM64 and macOS ARM64 builds and tests.
 Run formatting, Clippy, shared unit tests, native linking and named loopback
 HTTP/SOCKS5 TCP/UDP/DNS regressions, including independent ECS, authentication,
 CNAME, same-source retries, server-stop isolation and association lifetime.
-Re-run memory and throughput diagnostics on the new architecture; earlier
-patched-core measurements are historical and do not establish V1 performance.
+Run client memory, decision-latency and paired throughput diagnostics on main
+pushes. Report actual phase outcomes separately from functional validation;
+failed or skipped measurements do not establish performance. Earlier patched-core
+measurements are historical and do not establish V1 performance. Optimize only
+against measured bottlenecks; no hard performance threshold on shared runners.
 
 Linux/macOS network identity and desktop integration remain conservative where
 not implemented; X11/XWayland is the initial Linux backend. macOS desktop

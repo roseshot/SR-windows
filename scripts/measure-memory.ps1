@@ -50,10 +50,14 @@ $summary = [ordered]@{
     interval_ms = $IntervalMilliseconds
     warmup_seconds = $WarmupSeconds
     duration_ms = $clock.ElapsedMilliseconds
+    first_private_bytes = [long]$rows[0].private_bytes
+    last_private_bytes = [long]$rows[-1].private_bytes
+    private_bytes_last_minus_first = [long]($rows[-1].private_bytes - $rows[0].private_bytes)
+    min_sampled_private_bytes = [long]$private[0]
     p95_private_bytes = [long]$private[$p95Index]
     max_sampled_private_bytes = $peakPrivate
     peak_working_set_bytes = [long](($rows | Measure-Object -Property peak_working_set_bytes -Maximum).Maximum)
-    note = 'Private peak is sampled, not a kernel lifetime peak; workload is supplied externally.'
+    note = 'Private peak is sampled, not a kernel lifetime peak; first-to-last change is descriptive, not proof of a leak; workload is supplied externally.'
 }
 $rows | Export-Csv -NoTypeInformation -Encoding utf8 (Join-Path $OutputDirectory "$Phase.csv")
 $summary | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $OutputDirectory "$Phase.json")

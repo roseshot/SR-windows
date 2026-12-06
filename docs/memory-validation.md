@@ -20,7 +20,9 @@ In PowerShell, find the PID using `Get-Process silvroute`, then run:
 
 Replace 1234 with the actual PID. The sampler writes per-phase CSV and JSON in
 memory-results/; private bytes, sampled maximum, P95 and kernel peak working set
-are separate. The same sampler is used for all phases; it reports actual
+are separate. First, last, minimum and last-minus-first private bytes are
+reported alongside P95 and maximum; the delta describes the sampled interval,
+not an allocator leak. The same sampler is used for all phases; it reports actual
 measurements without imposing a memory threshold.
 Use a distinct phase name per run; the script overwrites a phase's previous files.
 
@@ -43,8 +45,10 @@ credentials or payload. Compare post-stop/post-switch memory against earlier
 phases to detect sustained growth. Use a controlled server and an externally
 driven workload; this sampler does not generate network traffic.
 
-The optional memory_baseline input of Windows Validation enables diagnostic
-workloads, including a sampler smoke test against PowerShell. It builds
+Main pushes automatically enable the Windows client performance diagnostics.
+For other runs, the memory_baseline workflow input enables them on demand.
+The diagnostic steps reuse the optimized client and official loopback test peer
+already built by functional validation, including a sampler smoke test against PowerShell. It builds
 an optimized release client and samples isolated processes: unconfigured GUI
 idle, configured core idle with adaptive learning enabled and exploration off,
 and a third idle process with 20,000 selected synthetic GeoSite rules (10,000
@@ -52,7 +56,12 @@ suffix direct and 10,000 exact proxy) out of 100,000 domains. The deterministic
 fixture's size, SHA-256 and category counts are recorded alongside samples.
 The test confirms the configured TCP listeners belong to the sampled process.
 No system proxy setting is changed; the synthetic profile targets loopback. The
-results and the selected dependency revision are printed in the CI job log. CSV/JSON samples stay on the runner; no Actions artifacts are created. These are
+results and the selected dependency revision are printed in the CI job log. The
+job summary records the client commit, dependency revision, Rust version, runner
+architecture, logical CPU count and actual outcome of every diagnostic step.
+Each step has a finite execution deadline. Failed or skipped diagnostics are
+reported explicitly and are not evidence of an achieved performance target.
+CSV/JSON samples stay on the runner; no Actions artifacts are created. These are
 baselines only: CI desktop behavior, representative rules and real traffic differ
 from actual use. Diagnostic step failures are visible in the log but do not
 block release packaging. Main and tagged validation keep functional tests and
@@ -130,7 +139,7 @@ private-only Proxy alias rejection. Default-direct unmatched domains now use the
 and repeated cached port selection. Wire-format regressions cover these cases; this is not DNS authenticity
 or DNSSEC verification.
 
-## Recorded baseline
+## Recorded baseline (historical, before the zero-patch V1 architecture)
 
 Commit c074ff6 (Windows Validation run 47520394098) measured 7,798,784 private
 bytes at GUI idle and 8,646,656 at core idle, both sampled maxima and P95.
@@ -324,8 +333,9 @@ targets do not exercise DNS or adaptive named-target selection. Neither
 this paired median nor a single shared-runner result is evidence of
 sub-1% overhead relative to the official standalone upstream client or real traffic. Do not
 enforce the noisy performance threshold as a hard gate. Diagnostic failures
-are reported without blocking release packaging. First measurements pending. The previous lifecycle
-benchmark's exact service.rs rustfmt difference is corrected.
+are reported without blocking release packaging. The V1 baseline must come from
+a completed diagnostic run on the current zero-patch client; earlier patched-core
+results are historical and cannot establish V1 memory or throughput.
 
 ## Final release archive verification
 

@@ -234,7 +234,7 @@ Automatic system proxy is disabled by default. Enable it before starting the loc
 
 The GUI samples the current process once per second. Private committed bytes, working set and peak working set are reported separately. Around 32 MB of private committed memory is a soft design reference, not a runtime or release limit. The private peak is the maximum sampled value, not the OS lifetime peak. The learner display reports only calls reaching adaptive routing and accepted feedback callbacks, not global ACL/UDP route totals or verified application successes. Counters are aggregate, in-memory and reset per service generation. No hostname or payload is logged.
 
-Use [the Windows memory test procedure](docs/memory-validation.md) to compare repeatable samples and investigate sustained growth. Memory and throughput diagnostics are optional and never block a release based on performance targets.
+Use [the Windows memory test procedure](docs/memory-validation.md) to compare repeatable samples and investigate sustained growth. Main pushes run the Windows client memory, decision-latency and paired TCP throughput diagnostics automatically, reusing the release executable and official test peer. Other validation runs may opt in with memory_baseline. The job summary distinguishes successful, failed and skipped diagnostic phases; measurements and failures remain diagnostic and do not impose a performance threshold on releases.
 
 ## Startup and traffic
 
