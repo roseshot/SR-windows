@@ -313,7 +313,6 @@ struct State {
 }
 
 impl State {
-
     fn choose(&mut self, target: &Target, now: Instant) -> bool {
         let Some(history) = self.history.touch(target, now) else {
             return false;

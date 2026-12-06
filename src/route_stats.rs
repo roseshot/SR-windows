@@ -13,6 +13,9 @@ pub struct RouteStats {
     cache: [AtomicU64; 3],
     dns: [AtomicU64; 2],
     rejected: AtomicU64,
+    quic: [AtomicU64; 2],
+    quic_host: AtomicU64,
+    quic_mismatch: AtomicU64,
 }
 
 impl RouteStats {
@@ -24,6 +27,8 @@ impl RouteStats {
             .chain(&self.cache)
             .chain(&self.dns)
             .chain(std::iter::once(&self.rejected))
+            .chain(&self.quic)
+            .chain([&self.quic_host, &self.quic_mismatch])
         {
             counter.store(0, Ordering::Relaxed);
         }
@@ -60,10 +65,20 @@ impl RouteStats {
         self.rejected.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn quic_initial(&self, direct: bool, has_host: bool, mismatch: bool) {
+        self.quic[usize::from(!direct)].fetch_add(1, Ordering::Relaxed);
+        if has_host {
+            self.quic_host.fetch_add(1, Ordering::Relaxed);
+        }
+        if mismatch {
+            self.quic_mismatch.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub fn summary(&self) -> String {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         format!(
-            "Routes (selected): direct {} / proxy {} | ACL {} default {} ML {} DNS history {} CNAME {} GeoIP {}\nDNS relay: direct {} / remote {} | candidate cache +hit {} -hit {} miss {} | rejected {}",
+            "Routes (selected): direct {} / proxy {} | ACL {} default {} ML {} DNS history {} CNAME {} GeoIP {}\nDNS relay: direct {} / remote {} | candidate cache +hit {} -hit {} miss {} | rejected {}\nQUIC Initial packets: direct {} / proxy {} | visible SNI {} | host mismatches {}",
             read(&self.routes[0]),
             read(&self.routes[1]),
             read(&self.reasons[0]),
@@ -78,6 +93,10 @@ impl RouteStats {
             read(&self.cache[1]),
             read(&self.cache[2]),
             read(&self.rejected),
+            read(&self.quic[0]),
+            read(&self.quic[1]),
+            read(&self.quic_host),
+            read(&self.quic_mismatch),
         )
     }
 }
@@ -103,11 +122,16 @@ mod tests {
         stats.dns_source(false);
         stats.dns_source(true);
         stats.reject();
+        stats.quic_initial(true, true, false);
+        stats.quic_initial(false, true, true);
+        stats.quic_initial(false, false, false);
         let summary = stats.summary();
         assert!(summary.contains("direct 1 / proxy 1"));
         assert!(summary.contains("CNAME 1 GeoIP 1"));
         assert!(summary.contains("direct 1 / remote 1"));
         assert!(summary.contains("+hit 1 -hit 1 miss 1 | rejected 1"));
+        assert!(summary.contains("QUIC Initial packets: direct 1 / proxy 2"));
+        assert!(summary.contains("visible SNI 2 | host mismatches 1"));
         stats.reset();
         assert_eq!(stats.summary(), RouteStats::default().summary());
     }

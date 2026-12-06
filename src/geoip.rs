@@ -181,6 +181,16 @@ impl AdaptiveRouter for Policy {
         self.stats.reject();
     }
 
+    fn observe_quic_initial(&self, address: &Address, direct: bool, host: Option<&str>) {
+        let mismatch = match (address, host) {
+            (Address::DomainNameAddress(target, _), Some(host)) => {
+                !target.trim_end_matches('.').eq_ignore_ascii_case(host)
+            }
+            _ => false,
+        };
+        self.stats.quic_initial(direct, host.is_some(), mismatch);
+    }
+
     fn learning_epoch(&self) -> u64 {
         self.inner
             .as_ref()
