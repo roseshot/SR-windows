@@ -3454,6 +3454,7 @@ dependencies = [
  "shadowsocks",
  "shadowsocks-service",
  "smoltcp",
+ "socket2",
  "tempfile",
  "tokio",
  "tokio-rustls",

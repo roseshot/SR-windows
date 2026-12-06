@@ -286,13 +286,27 @@ mod plane {
         };
         let ipv6 = settings.ipv6;
         let echo = super::icmp::LocalEcho::new(settings, mtu);
+        #[cfg(target_os = "linux")]
+        let icmp = (
+            outbound.clone(),
+            settings.outbound_interface.trim().to_owned(),
+            settings.address,
+        );
         let device = device.into_framed();
         let run: ListenerRun = Box::pin(async move {
             #[cfg(any(windows, target_os = "macos"))]
             let _lease = lease;
+            let pump_run = pump(
+                device,
+                stack,
+                ipv6,
+                echo,
+                #[cfg(target_os = "linux")]
+                icmp,
+            );
             tokio::select! {
                 result = runner => result,
-                result = pump(device, stack, ipv6, echo) => result,
+                result = pump_run => result,
                 result = tcp_flows(tcp, outbound.clone(), dns.clone()) => result,
                 result = udp_flows(udp, outbound, dns, mtu) => result,
             }
@@ -367,6 +381,7 @@ mod plane {
         stack: S,
         ipv6: bool,
         echo: super::icmp::LocalEcho,
+        #[cfg(target_os = "linux")] icmp: (Arc<Outbound>, String, Ipv4Addr),
     ) -> io::Result<()>
     where
         D: Stream<Item = io::Result<Vec<u8>>> + Sink<Vec<u8>, Error = io::Error> + Unpin,
@@ -377,16 +392,33 @@ mod plane {
         // Both local ICMP replies and stack packets share the device writer.
         // Backpressure is bounded; no detached task or second device owner.
         let (reply_tx, mut reply_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
+        #[cfg(target_os = "linux")]
+        let (icmp_tx, icmp_rx) = tokio::sync::mpsc::channel(32);
+        #[cfg(target_os = "linux")]
+        let icmp_worker = super::icmp::linux::run(icmp_rx, reply_tx.clone(), icmp.0, icmp.1);
+        #[cfg(not(target_os = "linux"))]
+        let icmp_worker = std::future::pending::<io::Result<()>>();
         // Independent directions: backpressure on one must not block the
         // other. Both futures are cancelled when their generation stops.
         tokio::select! {
+            result = icmp_worker => result,
             result = async {
                 while let Some(packet) = device_rx.next().await {
                     let packet = packet?;
                     if let Some(reply) = echo.reply(&packet) {
-                        reply_tx.send(reply).await.map_err(io::Error::other)?;
-                    } else if supported_packet(&packet, ipv6) {
+                        // A congested local control channel must not block
+                        // ordinary transport ingress.
+                        let _ = reply_tx.try_send(reply);
+                        continue;
+                    }
+                    if supported_packet(&packet, ipv6) {
                         stack_tx.send(packet).await?;
+                        continue;
+                    }
+                    #[cfg(target_os = "linux")]
+                    if let Some(request) = super::icmp::linux::Request::parse(&packet, echo, icmp.2) {
+                        // ICMP overload must not stall TCP/UDP ingress.
+                        let _ = icmp_tx.try_send(request);
                     }
                 }
                 Err(io::Error::other("TUN device closed"))

@@ -10,6 +10,10 @@ use smoltcp::{
 };
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+#[cfg(target_os = "linux")]
+#[path = "tun_icmp_linux.rs"]
+pub(super) mod linux;
+
 const LOCAL_V4: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 const PEER_V4: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 const LOCAL_V6: Ipv6Addr = Ipv6Addr::new(0xfd7a, 0x51b2, 0x8c93, 0, 0, 0, 0, 1);
@@ -49,7 +53,10 @@ fn encode_v4(ip: Ipv4Repr, icmp: Icmpv4Repr<'_>) -> Vec<u8> {
     let mut bytes = vec![0; ip.buffer_len() + icmp.buffer_len()];
     let mut packet = Ipv4Packet::new_unchecked(bytes.as_mut_slice());
     ip.emit(&mut packet, &caps);
-    icmp.emit(&mut Icmpv4Packet::new_unchecked(packet.payload_mut()), &caps);
+    icmp.emit(
+        &mut Icmpv4Packet::new_unchecked(packet.payload_mut()),
+        &caps,
+    );
     bytes
 }
 

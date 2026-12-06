@@ -380,10 +380,22 @@ With the default IPv4 address/prefix, the synthetic peer 198.18.0.2 answers
 Echo Requests from 198.18.0.1. With IPv6 ingress enabled and the operator
 assigning fd7a:51b2:8c93::1/64, the local virtual peer
 fd7a:51b2:8c93::2 answers IPv6 Echo Requests. These replies indicate only
-local tunnel ingress health, not remote reachability. Requests to any other
-destination are not answered or forwarded. Standard Shadowsocks does not
-carry raw ICMP; Direct ICMP, PMTU error propagation and ICMPv6 control
-messages remain outside this implementation. The netstack adapter continues
+local tunnel ingress health, not remote reachability.
+
+Linux Direct ICMP Echo uses a kernel ICMP datagram socket bound to the
+selected physical interface before sending. Numeric targets use the shared
+non-TCP routing policy, including conservative DNS provenance. Proxy targets
+are never sent via this path. Native smoltcp verifies the reply's checksum,
+identifier, sequence, payload and address family; the kernel socket's actual
+remote source must match the target. The original TUN identifier is restored
+only after a matching reply. A three-second deadline and bounded control
+queue keep ping requests from blocking TCP/UDP; overload drops ICMP requests.
+IPv6 requires the manually configured virtual address described above.
+The reconstructed packet has a local hop limit, not the remote TTL. Linux
+CI exercises the kernel ping socket in an isolated namespace using loopback,
+not a public internet endpoint. Windows/macOS remote Echo, PMTU error
+propagation and other ICMP control messages remain outside this implementation.
+Standard Shadowsocks cannot carry raw ICMP. The netstack adapter continues
 to serve TCP/UDP, without blanket ICMP auto-replies.
 
 System proxy mode and TUN mode are mutually exclusive. The optional local

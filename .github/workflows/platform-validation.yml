@@ -322,6 +322,7 @@ jobs:
             sudo mknod /dev/net/tun c 10 200
           fi
           sudo unshare --net "$test_bin" --ignored --exact tun_system::tests::privileged_ipv4_capture_lease --nocapture
+          sudo unshare --net "$test_bin" --ignored --exact tun_ingress::icmp::linux::tests::privileged_ping_socket_uses_kernel_echo_and_bound_egress --nocapture
       - name: Link native application
         run: cargo build --locked
       - name: Build official loopback peer for client tests
