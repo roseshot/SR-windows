@@ -29,11 +29,8 @@ fn status(code: u32) -> io::Result<()> {
 
 fn sockaddr(address: Ipv4Addr) -> SOCKADDR_INET {
     let mut result = SOCKADDR_INET::default();
-    // SAFETY: initialize the IPv4 member of the zeroed sockaddr union.
-    unsafe {
-        result.Ipv4.sin_family = AF_INET;
-        result.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes(address.octets());
-    }
+    result.Ipv4.sin_family = AF_INET;
+    result.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes(address.octets());
     result
 }
 

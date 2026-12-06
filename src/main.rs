@@ -34,6 +34,8 @@ mod traffic;
 #[cfg(windows)]
 mod tray;
 mod tun_ingress;
+#[cfg(target_os = "macos")]
+mod tun_macos;
 #[cfg(target_os = "linux")]
 mod tun_system;
 #[cfg(windows)]

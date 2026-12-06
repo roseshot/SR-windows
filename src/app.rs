@@ -962,10 +962,10 @@ impl App {
                 "Use automatic IPv4 routes and DNS"
             })
             .on_press_maybe(
-                (editable && cfg!(any(windows, target_os = "linux")))
+                (editable && cfg!(any(windows, target_os = "linux", target_os = "macos")))
                     .then_some(Message::TunAutomatic(!self.proxies.tun.automatic)),
             ),
-            text("Requires administrator/root privileges. Automatic mode supports Windows and Linux; Linux requires iproute2 and systemd-resolved. Windows requires a trusted wintun.dll beside the executable. macOS uses manual routes. Not a kill switch.").size(13),
+            text("Requires administrator/root privileges. Automatic mode supports Windows, Linux and macOS; Linux requires iproute2 and systemd-resolved. Windows requires a trusted wintun.dll beside the executable. Not a kill switch.").size(13),
         ]
         .spacing(8);
 

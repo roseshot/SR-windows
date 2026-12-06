@@ -20,7 +20,7 @@ allow_direct_unknown = false
 
 [tun]
 enabled = false
-# Windows/Linux: automatic IPv4 split routes and per-interface DNS.
+# Windows/Linux/macOS: automatic IPv4 split routes and per-interface DNS.
 # Linux requires iproute2 and systemd-resolved; Windows requires signed Wintun.
 # Requires an empty name, default address/prefix and MTU >= 576.
 automatic = false

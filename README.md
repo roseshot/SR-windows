@@ -343,7 +343,16 @@ The route lease deletes only successfully added entries on failure or stop,
 and the fresh adapter is closed with its generation. No physical route or
 other adapter DNS configuration is replaced. Windows DNS selection may still
 use other adapters or policies; this is not an exclusive resolver guarantee.
-The driver must be installed as described above. macOS remains manual.
+The driver must be installed as described above.
+
+macOS automatic mode uses a kernel-allocated utun and the same synthetic
+IPv4 peer. It adds two on-link /1 routes using the system route tool and
+checks scoped physical route lookups before and after acquisition. A unique
+temporary SystemConfiguration Dynamic Store session publishes IPv4 and DNS
+service dictionaries without changing persistent preferences or global DNS.
+The session removes its temporary keys when closed; the utun descriptor owns
+its routes. Readiness requires the synthetic resolver to appear in scutil
+--dns. Resolver visibility does not establish exclusive DNS selection.
 No automatic fallback to manual mode.
 
 System proxy mode and TUN mode are mutually exclusive. Non-TCP/UDP traffic,
@@ -365,4 +374,13 @@ cargo test --locked --bin silvroute tun_windows::tests::privileged_windows_captu
 
 The privileged test modifies the VM's active routes and must not run on a
 normal desktop or CI host. It checks repeated acquisition and cleanup, not
-end-to-end system resolver preference.
+end-to-end system resolver preference. On an elevated disposable macOS VM,
+the analogous test checks route acquisition, resolver publication and cleanup:
+
+```sh
+sudo env SILVROUTE_DISPOSABLE_MACOS_VM=1 "$(command -v cargo)" test --locked --bin silvroute tun_macos::tests::privileged_macos_capture_lease -- --ignored --exact --nocapture
+```
+
+Build and run only inside a disposable VM with a working physical IPv4 route.
+Ordinary macOS CI tests the dictionary and route parsing without modifying
+system settings.

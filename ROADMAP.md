@@ -81,12 +81,14 @@ intermediate commits, pull requests or development branches.
   Windows automatic capture owns a generation-specific Wintun adapter, its
   interface DNS and two active-store IPv4 /1 routes. Native IP Helper adds
   routes and the lease removes only successfully created rows by LUID.
-  Physical egress is checked before and after acquisition. Manual routing
-  remains on macOS. Linux privileged namespace tests cover route acquisition,
-  conflict rollback and repeated device lifetimes; Windows tests cover native
-  route construction and rollback, with an opt-in privileged disposable VM
-  test. Real desktop DNS validation, macOS automatic leases, IPv6 system
-  capture and driver packaging remain separate acceptance work. General IP-only GeoIP remains out of scope. No claim of
+  Physical egress is checked before and after acquisition. macOS automatic
+  capture owns a new utun, add-only IPv4 routes and temporary Dynamic Store
+  service keys; resolver publication is checked before readiness. Manual
+  routing remains available on all three platforms. Linux privileged namespace
+  tests cover acquisition, conflict rollback and repeated device lifetimes.
+  Windows and macOS have unprivileged contract tests and opt-in privileged
+  disposable VM tests. Real desktop DNS validation, IPv6 system capture and
+  driver packaging remain separate acceptance work. General IP-only GeoIP remains out of scope. No claim of
   DNS authenticity, full-system leak prevention or verified application success.
 - Existing configuration schema only; no legacy migration.
 

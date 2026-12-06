@@ -57,20 +57,15 @@ impl Settings {
         if system_proxy {
             return Err("Select either TUN or automatic system proxy.".into());
         }
-        if self.automatic {
-            if !cfg!(any(windows, target_os = "linux")) {
-                return Err("Automatic TUN capture currently requires Windows or Linux.".into());
-            }
-            if !self.name.is_empty()
+        if self.automatic
+            && (!self.name.is_empty()
                 || self.address != Ipv4Addr::new(198, 18, 0, 1)
                 || self.prefix != 30
-                || self.mtu < 576
-            {
-                return Err(
-                    "Automatic TUN requires an unnamed 198.18.0.1/30 interface and MTU >= 576."
-                        .into(),
-                );
-            }
+                || self.mtu < 576)
+        {
+            return Err(
+                "Automatic TUN requires an unnamed 198.18.0.1/30 interface and MTU >= 576.".into(),
+            );
         }
         let outbound = self.outbound_interface.trim();
         if outbound.is_empty()
@@ -181,7 +176,10 @@ mod plane {
             config.tun_name(settings.device_name());
         }
         #[cfg(target_os = "macos")]
-        if !settings.device_name().is_empty() {
+        if settings.automatic {
+            crate::tun_macos::check_egress(settings.outbound_interface.trim())?;
+            config.destination(std::net::IpAddr::V4(Ipv4Addr::new(198, 18, 0, 2)));
+        } else if !settings.device_name().is_empty() {
             config.tun_name(settings.device_name());
         }
         #[cfg(target_os = "macos")]
@@ -245,9 +243,19 @@ mod plane {
         } else {
             None
         };
+        #[cfg(target_os = "macos")]
+        let lease = if settings.automatic {
+            let name = device.tun_name().map_err(io::Error::other)?;
+            Some(crate::tun_macos::acquire(
+                &name,
+                settings.outbound_interface.trim(),
+            )?)
+        } else {
+            None
+        };
         let device = device.into_framed();
         let run: ListenerRun = Box::pin(async move {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let _lease = lease;
             tokio::select! {
                 result = runner => result,
@@ -758,7 +766,7 @@ mod tests {
         };
         assert_eq!(
             settings.validate(false).is_ok(),
-            cfg!(any(windows, target_os = "linux"))
+            cfg!(any(windows, target_os = "linux", target_os = "macos"))
         );
         settings.name = "existing".into();
         assert!(settings.validate(false).is_err());
