@@ -71,12 +71,11 @@ modules without reintroducing upstream source changes.
 
 ## Official dependency and release
 
-The exact official tag/commit is recorded in the manifest, lockfile and
-upstream selector. Candidate validation uses an isolated checkout and can
+The exact official Git revision is pinned in Cargo.toml and Cargo.lock. Candidate validation uses an isolated checkout and can
 update only the disposable client manifest/lockfile; never modify official
 source. Promote candidates deliberately after testing. Tagged packaging requires
-the full validation workflow, exact receipts, matching archive metadata and
+the full validation workflow, exact client asset sets, matching archive metadata and
 PE/ELF/Mach-O architecture checks. Publish only Silvroute client binaries,
-client packages, dependency identity, licenses and checksums. Users obtain
+client packages, licenses and checksums. Users obtain
 standard Shadowsocks servers independently. No Actions artifacts are stored;
 upload only to an incomplete draft release and never publish automatically.

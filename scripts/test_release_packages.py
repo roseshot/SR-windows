@@ -57,11 +57,9 @@ class PackageChecks(unittest.TestCase):
             dependency_license.write_bytes(b"dependency license")
             config = b"[client]\n"
             (root / "config.example.toml").write_bytes(config)
-            receipt = b'{"commit": "fixture"}\n'
             (dist / "silvroute.exe").write_bytes(pe())
             (dist / "LICENSE-Silvroute.txt").write_bytes(license_path.read_bytes())
             (dist / "LICENSE-shadowsocks-rust.txt").write_bytes(dependency_license.read_bytes())
-            (dist / "UPSTREAM.json").write_bytes(receipt)
             for platform, kind, machine in CLIENT_ARCHIVES:
                 binary = elf(machine) if kind == "elf" else macho(machine)
                 members = {
@@ -69,7 +67,6 @@ class PackageChecks(unittest.TestCase):
                     "LICENSE.txt": license_path.read_bytes(),
                     "LICENSE-shadowsocks-rust.txt": dependency_license.read_bytes(),
                     "config.example.toml": config,
-                    "UPSTREAM.json": receipt,
                 }
                 with tarfile.open(dist / f"silvroute-{platform}.tar.gz", "w:gz") as archive:
                     for name, data in members.items():
@@ -88,7 +85,7 @@ class PackageChecks(unittest.TestCase):
                 verify(dist, dependency_license, license_path)
 
     def test_tar_executable_mode_and_link(self):
-        expected = {"silvroute": ("elf", 62), "UPSTREAM.json": b"receipt"}
+        expected = {"silvroute": ("elf", 62), "LICENSE.txt": b"license"}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "package.tar.gz"
             for mode, link in [(0o755, False), (0o644, False), (0o755, True)]:
@@ -102,9 +99,9 @@ class PackageChecks(unittest.TestCase):
                     else:
                         binary.size = len(elf())
                         archive.addfile(binary, io.BytesIO(elf()))
-                    unit = tarfile.TarInfo("./UPSTREAM.json")
+                    unit = tarfile.TarInfo("./LICENSE.txt")
                     unit.size = 7
-                    archive.addfile(unit, io.BytesIO(b"receipt"))
+                    archive.addfile(unit, io.BytesIO(b"license"))
                 if mode == 0o755 and not link:
                     verify_tar(path, expected)
                 else:

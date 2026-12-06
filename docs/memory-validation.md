@@ -35,7 +35,7 @@ Use a distinct phase name per run; the script overwrites a phase's previous file
 | post-switch | After reconnect and steady workload, 60 seconds |
 | post-stop | After repeated start/stop cycles, worker stopped, 60 seconds |
 
-Keep the workload details (OS, build commit, upstream receipt, GeoSite file size
+Keep the workload details (OS, build commit, official dependency revision, GeoSite file size
 and selected categories, connection counts, traffic duration, concurrency,
 adaptive/DNS flags) alongside results. Check both direct and proxied flows
 without creating cross-source DNS requests. Do not record real domain history,
@@ -52,7 +52,7 @@ suffix direct and 10,000 exact proxy) out of 100,000 domains. The deterministic
 fixture's size, SHA-256 and category counts are recorded alongside samples.
 The test confirms the configured TCP listeners belong to the sampled process.
 No system proxy setting is changed; the synthetic profile targets loopback. The
-results and build receipt are printed in the CI job log. CSV/JSON samples stay on the runner; no Actions artifacts are created. These are
+results and the selected dependency revision are printed in the CI job log. CSV/JSON samples stay on the runner; no Actions artifacts are created. These are
 baselines only: CI desktop behavior, representative rules and real traffic differ
 from actual use. Diagnostic step failures are visible in the log but do not
 block release packaging. Main and tagged validation keep functional tests and
@@ -147,14 +147,14 @@ within 32,000,000 bytes, and the server-stop negative control passed.
 ## Build identity and historical measurements
 
 The reusable validation workflow resolves the application lockfile once and uses
---locked for its subsequent builds. It records the lockfile hash, core receipt and compiler versions in the CI log. The committed client
+--locked for its subsequent builds. It records the lockfile hash, dependency revision and compiler versions in the CI log. The committed client
 Cargo.lock was recovered from two successful independent no-artifact runs
 47525191821 and 47525499405; both copies were byte-identical and independently
 hashed to ea4f7406fb3177d293db7be5d36bcbead826dbb83dc7c10f8c9387428fd37dff.
 It contains 484 package entries. Selected CI and release builds require it
 and use --locked; candidate upstream checks may resolve a new lockfile only
 in their isolated checkout. No automatic lockfile changes on main. GitHub Actions artifacts are not used. Each validation
-job independently verifies the unmodified official upstream tree and compares its receipt hash
+job independently verifies the unmodified official upstream checkout against the pinned or resolved candidate revision
 against the prepare job output. Candidate dependency resolution differences
 cause a failure, not silent divergence.
 
@@ -332,7 +332,7 @@ benchmark's exact service.rs rustfmt difference is corrected.
 The no-artifact draft finalization job additionally validates native PE32+
 x64 and little-endian ELF64 x64/arm64 headers, executable mode on Linux,
 exact archive member sets (no links, traversal or duplicates), byte-identical
-embedded UPSTREAM.json and upstream LICENSE, the separate Windows dependency
+embedded client and upstream licenses and example configuration, the separate Windows dependency
 license, and the exact client-only asset set before creating SHA256SUMS. Server
 binaries, deployment files and standalone upstream archives are rejected. The standalone checker reads archive members
 without extracting paths, and ordinary Windows validation runs synthetic

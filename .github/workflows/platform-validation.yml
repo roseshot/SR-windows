@@ -35,7 +35,6 @@ jobs:
     outputs:
       candidate_tag: ${{ steps.resolve.outputs.candidate_tag }}
       commit: ${{ steps.resolve.outputs.commit }}
-      receipt_sha256: ${{ steps.resolve.outputs.receipt_sha256 }}
       toolchain: ${{ steps.resolve.outputs.toolchain }}
     steps:
       - uses: actions/checkout@v7
@@ -66,10 +65,8 @@ jobs:
           else
             python3 scripts/fetch-official-source.py
           fi
-          cat official-receipt/UPSTREAM.json
           echo "candidate_tag=$CANDIDATE_TAG" >> "$GITHUB_OUTPUT"
-          echo "commit=$(python3 -c 'import json; print(json.load(open("official-receipt/UPSTREAM.json"))["commit"])')" >> "$GITHUB_OUTPUT"
-          echo "receipt_sha256=$(sha256sum official-receipt/UPSTREAM.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git -C official-upstream rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
 
   formatting:
@@ -110,17 +107,12 @@ jobs:
       - name: Fetch and verify unmodified official source
         env:
           CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
-          RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt_sha256 }}
           UPSTREAM_COMMIT: ${{ needs.prepare.outputs.commit }}
         run: |
           $arguments = @('--commit', $env:UPSTREAM_COMMIT)
           if ($env:CANDIDATE_TAG) { $arguments += @('--tag', $env:CANDIDATE_TAG, '--candidate-client') }
           python scripts/fetch-official-source.py @arguments
           if ($LASTEXITCODE -ne 0) { throw "Official source verification failed." }
-          if ((Get-FileHash official-receipt/UPSTREAM.json -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:RECEIPT_SHA256) {
-            throw "Official source differs from validation receipt."
-          }
-          Get-Content official-receipt/UPSTREAM.json
       - name: Verify committed client lockfile or resolve candidate
         env:
           CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
@@ -247,14 +239,12 @@ jobs:
       - name: Fetch and verify unmodified official source
         env:
           CANDIDATE_TAG: ${{ needs.prepare.outputs.candidate_tag }}
-          RECEIPT_SHA256: ${{ needs.prepare.outputs.receipt_sha256 }}
           UPSTREAM_COMMIT: ${{ needs.prepare.outputs.commit }}
         run: |
           set -euo pipefail
           args=(--commit "$UPSTREAM_COMMIT")
           if [ -n "$CANDIDATE_TAG" ]; then args+=(--tag "$CANDIDATE_TAG" --candidate-client); fi
           python3 scripts/fetch-official-source.py "${args[@]}"
-          echo "$RECEIPT_SHA256  official-receipt/UPSTREAM.json" | shasum -a 256 -c
           if [ -n "$CANDIDATE_TAG" ]; then cargo generate-lockfile; fi
       - name: Lint native client
         run: cargo clippy --locked --all-targets -- -D warnings

@@ -97,7 +97,7 @@ CLIENT_ARCHIVES = (
 )
 CLIENT_ASSETS = {
     "silvroute.exe", "LICENSE-Silvroute.txt",
-    "LICENSE-shadowsocks-rust.txt", "UPSTREAM.json",
+    "LICENSE-shadowsocks-rust.txt",
     *(f"silvroute-{platform}.tar.gz" for platform, _, _ in CLIENT_ARCHIVES),
 }
 
@@ -105,9 +105,8 @@ CLIENT_ASSETS = {
 def verify(dist, dependency_license, client_license):
     require({path.name for path in dist.iterdir()} == CLIENT_ASSETS,
             "Unexpected or missing client release assets")
-    receipt = (dist / "UPSTREAM.json").read_bytes()
     license_bytes = dependency_license.read_bytes()
-    require(0 < len(receipt) <= MAX_METADATA and 0 < len(license_bytes) <= MAX_METADATA,
+    require(0 < len(license_bytes) <= MAX_METADATA,
             "Invalid reference metadata")
     # Windows may check out the client license with CRLF line endings.
     actual = (dist / "LICENSE-Silvroute.txt").read_bytes()
@@ -123,13 +122,12 @@ def verify(dist, dependency_license, client_license):
         "LICENSE.txt": client_license.read_bytes(),
         "LICENSE-shadowsocks-rust.txt": license_bytes,
         "config.example.toml": (client_license.parent / "config.example.toml").read_bytes(),
-        "UPSTREAM.json": receipt,
     }
     for platform, kind, machine in CLIENT_ARCHIVES:
         verify_tar(dist / f"silvroute-{platform}.tar.gz", {
             **client_common, "silvroute": (kind, machine),
         })
-    print("Verified client-only release assets, PE/ELF/Mach-O architectures, archive members, dependency receipts and licenses.")
+    print("Verified client-only release assets, PE/ELF/Mach-O architectures, archive members and licenses.")
 
 
 if __name__ == "__main__":

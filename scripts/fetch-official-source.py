@@ -5,8 +5,6 @@ Normal client builds resolve the pinned Cargo git dependencies directly.
 No standalone upstream products are built, tested, or distributed by this script.
 """
 import argparse
-import hashlib
-import json
 from pathlib import Path
 import re
 import subprocess
@@ -27,27 +25,38 @@ def main():
     parser.add_argument("--commit")
     parser.add_argument("--candidate-client", action="store_true")
     args = parser.parse_args()
-    selection = json.loads((ROOT / "upstream/shadowsocks-rust.json").read_text(encoding="utf-8"))
-    if selection["repository"] != OFFICIAL:
-        raise ValueError("Only the official repository is allowed")
-    tag = args.tag or selection["tag"]
-    expected = args.commit or (selection["commit"] if tag == selection["tag"] else None)
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
-        raise ValueError("Expected an official stable tag")
-    if expected is not None and not re.fullmatch(r"[0-9a-f]{40}", expected):
-        raise ValueError("Invalid expected revision")
     manifest = ROOT / "Cargo.toml"
     original = manifest.read_text(encoding="utf-8")
-    dependency = f'git = "{OFFICIAL}", rev = "{selection["commit"]}"'
+    # Derive the revision from the committed Cargo dependency declarations.
+    # No additional version selector or generated receipt is needed.
+    revisions = [
+        re.search(
+            rf'^\s*{name}\s*=\s*\{{[^\n]*git = "{re.escape(OFFICIAL)}", rev = "([0-9a-f]{{40}})"',
+            original, re.MULTILINE,
+        )
+        for name in ("shadowsocks", "shadowsocks-service")
+    ]
+    if not all(revisions) or revisions[0][1] != revisions[1][1]:
+        raise ValueError("Both client dependencies must pin the same official revision")
+    selected = revisions[0][1]
+    dependency = f'git = "{OFFICIAL}", rev = "{selected}"'
     if original.count(dependency) != 2:
-        raise ValueError("Manifest and official revision selector disagree")
+        raise ValueError("Unexpected official dependency declarations")
+    if args.tag and not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args.tag):
+        raise ValueError("Expected an official stable tag")
+    if args.commit and not re.fullmatch(r"[0-9a-f]{40}", args.commit):
+        raise ValueError("Invalid expected revision")
+    if not args.tag and args.commit and args.commit != selected:
+        raise ValueError("Selected revision must match Cargo.toml")
+    if args.candidate_client and not (args.tag and args.commit):
+        raise ValueError("Candidate builds require an explicit verified tag and commit")
     tracked = git(ROOT, "ls-files").splitlines()
     if any(path.startswith("patches/") or path == "scripts/prepare-core.py" for path in tracked):
         raise ValueError("Silvroute V1 must not contain upstream source patches")
     if re.search(r"(?m)^\[patch\.", original) or "local-routing-extension" in original:
         raise ValueError("Upstream source overrides and custom upstream features are forbidden")
     lock = (ROOT / "Cargo.lock").read_text(encoding="utf-8")
-    source_id = f'git+{OFFICIAL}?rev={selection["commit"]}#{selection["commit"]}'
+    source_id = f'git+{OFFICIAL}?rev={selected}#{selected}'
     for name in ("shadowsocks", "shadowsocks-service"):
         entries = [
             block for block in lock.split("[[package]]")
@@ -62,30 +71,24 @@ def main():
     git(source, "init", "--quiet")
     git(source, "config", "core.autocrlf", "false")
     git(source, "remote", "add", "origin", OFFICIAL)
-    git(source, "fetch", "--quiet", "--depth", "1", "origin", f"refs/tags/{tag}:refs/tags/{tag}")
-    commit = git(source, "rev-parse", f"refs/tags/{tag}^{{commit}}")
-    if expected is not None and commit != expected:
-        raise ValueError("Official tag does not match its expected commit")
+    if args.tag:
+        git(source, "fetch", "--quiet", "--depth", "1", "origin",
+            f"refs/tags/{args.tag}:refs/tags/{args.tag}")
+        commit = git(source, "rev-parse", f"refs/tags/{args.tag}^{{commit}}")
+        if args.commit and commit != args.commit:
+            raise ValueError("Official tag does not match its expected commit")
+    else:
+        git(source, "fetch", "--quiet", "--depth", "1", "origin", selected)
+        commit = git(source, "rev-parse", "FETCH_HEAD^{commit}")
+        if commit != selected:
+            raise ValueError("Official checkout does not match Cargo.toml")
     git(source, "checkout", "--quiet", "--detach", commit)
     if git(source, "status", "--porcelain", "--untracked-files=all"):
         raise ValueError("Official checkout is not clean")
-    receipt = {
-        "repository": OFFICIAL,
-        "tag": tag,
-        "commit": commit,
-        "tree": git(source, "rev-parse", "HEAD^{tree}"),
-        "cargo_lock_sha256": hashlib.sha256((source / "Cargo.lock").read_bytes()).hexdigest(),
-    }
-    output = ROOT / "official-receipt"
-    output.mkdir(exist_ok=True)
-    data = (json.dumps(receipt, sort_keys=True, indent=2) + "\n").encode("utf-8")
-    (output / "UPSTREAM.json").write_bytes(data)
     if args.candidate_client:
-        if not args.tag or not args.commit:
-            raise ValueError("Candidate builds require an explicit verified tag and commit")
-        # Only Silvroute's disposable CI manifest is changed, never upstream.
+        # Only the disposable client manifest changes, never upstream.
         manifest.write_text(original.replace(dependency, f'git = "{OFFICIAL}", rev = "{commit}"'), encoding="utf-8")
-    print(data.decode("utf-8"), end="")
+    print(f"Official dependency revision: {commit}")
 
 
 if __name__ == "__main__":

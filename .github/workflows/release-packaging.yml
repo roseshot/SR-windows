@@ -74,7 +74,6 @@ jobs:
           Copy-Item target/x86_64-pc-windows-msvc/release/silvroute.exe dist/silvroute.exe
           Copy-Item LICENSE dist/LICENSE-Silvroute.txt
           Copy-Item official-upstream/LICENSE dist/LICENSE-shadowsocks-rust.txt
-          Copy-Item official-receipt/UPSTREAM.json dist/windows-client-receipt.json
       - name: Upload Windows release assets directly to draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -131,9 +130,8 @@ jobs:
           cp target/release/silvroute client-package/
           cp LICENSE client-package/LICENSE.txt
           cp official-upstream/LICENSE client-package/LICENSE-shadowsocks-rust.txt
-          cp config.example.toml official-receipt/UPSTREAM.json client-package/
+          cp config.example.toml client-package/
           tar -C client-package -czf "dist/silvroute-linux-$ARCH.tar.gz" .
-          cp official-receipt/UPSTREAM.json "dist/linux-$ARCH-client-receipt.json"
       - name: Upload Linux release assets directly to draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -172,9 +170,8 @@ jobs:
           cp target/release/silvroute client-package/
           cp LICENSE client-package/LICENSE.txt
           cp official-upstream/LICENSE client-package/LICENSE-shadowsocks-rust.txt
-          cp config.example.toml official-receipt/UPSTREAM.json client-package/
+          cp config.example.toml client-package/
           COPYFILE_DISABLE=1 tar -C client-package -czf dist/silvroute-macos-arm64.tar.gz .
-          cp official-receipt/UPSTREAM.json dist/macos-arm64-client-receipt.json
       - name: Upload macOS release assets directly to draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -204,26 +201,19 @@ jobs:
           set -euo pipefail
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
           mkdir -p dist
-          gh release download "$RELEASE_TAG" --dir dist --pattern 'silvroute.exe' --pattern 'silvroute-*.tar.gz' --pattern 'LICENSE-Silvroute.txt' --pattern 'LICENSE-shadowsocks-rust.txt' --pattern '*-client-receipt.json'
-      - name: Verify client dependency identity and receipts
-        run: |
-          set -euo pipefail
-          python3 scripts/fetch-official-source.py
-          cp official-receipt/UPSTREAM.json dist/UPSTREAM.json
-          for receipt in windows-client-receipt.json linux-x64-client-receipt.json linux-arm64-client-receipt.json macos-arm64-client-receipt.json; do
-            cmp dist/UPSTREAM.json "dist/$receipt"
-            rm "dist/$receipt"
-          done
+          gh release download "$RELEASE_TAG" --dir dist --pattern 'silvroute.exe' --pattern 'silvroute-*.tar.gz' --pattern 'LICENSE-Silvroute.txt' --pattern 'LICENSE-shadowsocks-rust.txt'
+      - name: Fetch pinned dependency license
+        run: python3 scripts/fetch-official-source.py
       - name: Verify archive contents and native executable architectures
         run: python3 scripts/verify_release_packages.py --dist dist --dependency-license official-upstream/LICENSE --client-license LICENSE
       - name: Verify complete asset set and create checksums
         run: |
           set -euo pipefail
           cd dist
-          for name in silvroute.exe LICENSE-Silvroute.txt LICENSE-shadowsocks-rust.txt silvroute-linux-x64.tar.gz silvroute-linux-arm64.tar.gz silvroute-macos-arm64.tar.gz UPSTREAM.json; do
+          for name in silvroute.exe LICENSE-Silvroute.txt LICENSE-shadowsocks-rust.txt silvroute-linux-x64.tar.gz silvroute-linux-arm64.tar.gz silvroute-macos-arm64.tar.gz; do
             test -s "$name"
           done
-          sha256sum silvroute.exe LICENSE-Silvroute.txt LICENSE-shadowsocks-rust.txt silvroute-linux-x64.tar.gz silvroute-linux-arm64.tar.gz silvroute-macos-arm64.tar.gz UPSTREAM.json > SHA256SUMS.txt
+          sha256sum silvroute.exe LICENSE-Silvroute.txt LICENSE-shadowsocks-rust.txt silvroute-linux-x64.tar.gz silvroute-linux-arm64.tar.gz silvroute-macos-arm64.tar.gz > SHA256SUMS.txt
       - name: Complete verified draft release (never publish automatically)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -232,11 +222,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
-          gh release upload "$RELEASE_TAG" dist/UPSTREAM.json dist/SHA256SUMS.txt
-          for receipt in windows-client-receipt.json linux-x64-client-receipt.json linux-arm64-client-receipt.json macos-arm64-client-receipt.json; do
-            gh release delete-asset "$RELEASE_TAG" "$receipt" --yes
-          done
-          expected=$(printf '%s\n' silvroute.exe LICENSE-Silvroute.txt LICENSE-shadowsocks-rust.txt silvroute-linux-x64.tar.gz silvroute-linux-arm64.tar.gz silvroute-macos-arm64.tar.gz UPSTREAM.json SHA256SUMS.txt | sort)
+          gh release upload "$RELEASE_TAG" dist/SHA256SUMS.txt
+          expected=$(printf '%s\n' silvroute.exe LICENSE-Silvroute.txt LICENSE-shadowsocks-rust.txt silvroute-linux-x64.tar.gz silvroute-linux-arm64.tar.gz silvroute-macos-arm64.tar.gz SHA256SUMS.txt | sort)
           actual=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | sort)
           test "$expected" = "$actual"
           gh release edit "$RELEASE_TAG" --draft --title "$RELEASE_TAG" --notes "All automated packaging and controlled release gates passed. Review binaries and licenses before publishing. See SHA256SUMS.txt."
