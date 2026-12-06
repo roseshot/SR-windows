@@ -22,7 +22,9 @@ intermediate commits, pull requests or development branches.
   changes and network identity changes discard the old runtime and its tasks.
 - Native HTTP, SOCKS5 and DNS loopback ingress. Local authentication and UDP
   control connection ownership stay within Silvroute.
-- Native routing decisions and explicit egress transport. Reuse official
+- Try all eligible Direct TCP candidates in plan order until connected, using
+  native transport outcomes rather than artificial dial budgets. Preserve TCP
+  half-close semantics, including EOF before encrypted payload. Reuse official
   encrypted TCP copy, UDP association/session handling and flow counters,
   without an extra forwarding hop.
 - Native DNS candidate resolver, ECS, CNAME validation, cache, relay and

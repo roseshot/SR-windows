@@ -379,6 +379,30 @@ def http_connect(stream, target, name, credentials=None):
     return status[1]
 
 
+class HalfCloseEcho(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(5)
+        data = self.request.recv(1)
+        if not data:
+            self.request.sendall(b"response-after-eof")
+            self.request.shutdown(socket.SHUT_WR)
+
+
+def check_empty_half_close(ports, target, name, protocol, credentials):
+    with ExitStack() as stack:
+        if protocol == "socks-tcp":
+            stream = stack.enter_context(connect_socks(ports[0], target, host=name, credentials=credentials))
+        else:
+            stream = stack.enter_context(socket.create_connection(("127.0.0.1", ports[1]), timeout=5))
+            if http_connect(stream, target, name, credentials) != b"200":
+                raise ConnectionError("HTTP CONNECT failed before half-close")
+        stream.shutdown(socket.SHUT_WR)
+        if read_exact(stream, len(b"response-after-eof")) != b"response-after-eof":
+            raise AssertionError("Reverse TCP payload lost after initial EOF")
+        if stream.recv(1) != b"":
+            raise AssertionError("Reverse TCP EOF was not forwarded")
+
+
 class HttpEcho(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -608,6 +632,8 @@ def run(executable, server_executable, output):
         udp_echo = stack.enter_context(UdpResolver(("127.0.0.1", target), UdpEcho))
         serve(stack, tcp_echo)
         serve(stack, udp_echo)
+        half_close = stack.enter_context(EchoServer(("127.0.0.1", 0), HalfCloseEcho))
+        serve(stack, half_close)
         http_echo = stack.enter_context(http.server.ThreadingHTTPServer(("127.0.0.1", 0), HttpEcho))
         http_target = http_echo.server_address[1]
         serve(stack, http_echo)
@@ -638,6 +664,21 @@ def run(executable, server_executable, output):
                     raise RuntimeError("ssserver exited")
                 if scenario == "both":
                     transport_isolation = check_dns_transport_isolation(ports[2], direct, remote)
+                    for protocol in ("socks-tcp", "http-connect"):
+                        for rule in ("direct", "proxy"):
+                            name = f"target-half-close-{protocol}.{rule}.example.com"
+                            check_empty_half_close(
+                                ports, half_close.server_address[1], name, protocol, credentials,
+                            )
+                            row = {
+                                "name": name, "ecs_scenario": scenario,
+                                "protocol": protocol, "rule": rule,
+                                "source": "direct" if rule == "direct" else "remote",
+                                "ecs": direct_ecs if rule == "direct" else "",
+                                "initial_half_close": "passed",
+                            }
+                            check_forwarding_dns(row, resolvers)
+                            forwarding.append(row)
                 cases = [
                     ("ok", "direct", "direct", 1, "udp", 0),
                     ("ok", "proxy", "remote", 28, "tcp", 0),

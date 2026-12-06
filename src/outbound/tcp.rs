@@ -11,6 +11,7 @@ use shadowsocks::{
 };
 use shadowsocks_service::local::net::AutoProxyClientStream;
 use std::{
+    future::Future,
     io,
     net::SocketAddr,
     sync::Arc,
@@ -49,47 +50,17 @@ impl Tunnel {
         let opts = outbound.context.connect_opts_ref();
         let (stream, method) = if plan.decision.is_direct() {
             let started = Instant::now();
-            let result = if matches!(&original, Address::DomainNameAddress(..)) {
-                tokio::time::timeout(Duration::from_secs(4), async {
-                    let mut last = io::Error::other("No direct candidate connected");
-                    for target in plan.targets {
-                        match tokio::time::timeout(
-                            Duration::from_secs(1),
-                            AutoProxyClientStream::connect_bypassed_with_opts(
-                                outbound.context.clone(),
-                                target,
-                                opts,
-                            ),
-                        )
-                        .await
-                        {
-                            Ok(Ok(stream)) => return Ok(stream),
-                            Ok(Err(error)) => last = error,
-                            Err(_) => {
-                                last = io::Error::new(
-                                    io::ErrorKind::TimedOut,
-                                    "Direct candidate timed out",
-                                )
-                            }
-                        }
-                    }
-                    Err(last)
-                })
-                .await
-                .unwrap_or_else(|_| {
-                    Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "Direct dial budget exhausted",
-                    ))
-                })
-            } else {
+            // Use the same official numeric dial for every authorized target.
+            // A preceding failed candidate must not consume a separate
+            // application-wide deadline and prevent the next from being tried.
+            let result = connect_candidates(plan.targets, |target| {
                 AutoProxyClientStream::connect_bypassed_with_opts(
                     outbound.context.clone(),
-                    original.clone(),
+                    target,
                     opts,
                 )
-                .await
-            };
+            })
+            .await;
             if outbound.engine.adaptive_router().is_some()
                 && (plan.decision.reason == DecisionReason::Adaptive
                     || matches!(&original, Address::SocketAddress(..)))
@@ -155,6 +126,21 @@ impl Tunnel {
     }
 }
 
+async fn connect_candidates<T, F, Fut>(targets: Vec<Address>, mut connect: F) -> io::Result<T>
+where
+    F: FnMut(Address) -> Fut,
+    Fut: Future<Output = io::Result<T>>,
+{
+    let mut last = io::Error::other("No direct candidate connected");
+    for target in targets {
+        match connect(target).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
 async fn relay<P: AsyncRead + AsyncWrite + Unpin, S: AsyncRead + AsyncWrite + Unpin>(
     plain: &mut P,
     shadow: &mut S,
@@ -165,12 +151,14 @@ async fn relay<P: AsyncRead + AsyncWrite + Unpin, S: AsyncRead + AsyncWrite + Un
         // protocols need an empty write after a bounded wait for client data.
         let mut buffer = [0; 8192];
         match tokio::time::timeout(Duration::from_millis(500), plain.read(&mut buffer)).await {
-            Ok(Ok(0)) => return Ok(()),
-            Ok(Ok(n)) => shadow.write_all(&buffer[..n]).await?,
-            Ok(Err(error)) => return Err(error),
-            Err(_) => {
+            Ok(Ok(0)) | Err(_) => {
+                // EOF before payload is still a valid TCP half-close. Send
+                // the destination header, then let the official bidirectional
+                // copy propagate EOF while preserving the reverse direction.
                 let _ = shadow.write(&[]).await?;
             }
+            Ok(Ok(n)) => shadow.write_all(&buffer[..n]).await?,
+            Ok(Err(error)) => return Err(error),
         }
         copy_encrypted_bidirectional(method, shadow, plain).await?;
     } else {
@@ -197,6 +185,59 @@ mod tests {
         let mut response = Vec::new();
         client.read_to_end(&mut response).await.unwrap();
         assert_eq!(response, b"response");
+        worker.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn direct_dial_tries_every_candidate_until_one_connects() {
+        let targets: Vec<_> = (1..=8)
+            .map(|n| Address::SocketAddress(SocketAddr::from(([127, 0, 0, 1], n))))
+            .collect();
+        let mut attempts = Vec::new();
+        let connected = connect_candidates(targets.clone(), |target| {
+            let success = attempts.len() == targets.len() - 1;
+            attempts.push(target.clone());
+            std::future::ready(if success {
+                Ok(target)
+            } else {
+                Err(io::Error::from(io::ErrorKind::ConnectionRefused))
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(attempts, targets);
+        assert_eq!(connected, *targets.last().unwrap());
+    }
+
+    #[tokio::test]
+    async fn failed_direct_dial_preserves_last_network_error() {
+        let targets = vec![Address::SocketAddress("127.0.0.1:80".parse().unwrap())];
+        let error = connect_candidates(targets, |_| {
+            std::future::ready(Err::<(), _>(io::Error::from(
+                io::ErrorKind::ConnectionRefused,
+            )))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+    }
+
+    #[tokio::test]
+    async fn encrypted_relay_keeps_reverse_direction_after_initial_eof() {
+        let (mut client, mut left) = tokio::io::duplex(128);
+        let (mut right, mut server) = tokio::io::duplex(128);
+        let worker = tokio::spawn(async move {
+            relay(&mut left, &mut right, Some(CipherKind::AES_256_GCM)).await
+        });
+        client.shutdown().await.unwrap();
+        let mut request = Vec::new();
+        server.read_to_end(&mut request).await.unwrap();
+        assert!(request.is_empty());
+        server.write_all(b"after eof").await.unwrap();
+        server.shutdown().await.unwrap();
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).await.unwrap();
+        assert_eq!(response, b"after eof");
         worker.await.unwrap().unwrap();
     }
 }
