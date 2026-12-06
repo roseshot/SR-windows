@@ -14,10 +14,12 @@ use smoltcp::{
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
+#[cfg(target_os = "linux")]
+use std::net::Ipv6Addr;
 #[cfg(target_os = "linux")]
 use tokio::net::UdpSocket;
 use tokio::{sync::mpsc, task::JoinSet, time};
@@ -185,7 +187,12 @@ async fn probe(interface: &str, request: &Request) -> io::Result<()> {
             IpAddr::V6(Ipv6Addr::UNSPECIFIED),
         ),
     };
-    let socket = Socket::new(domain, Type::DGRAM, Some(protocol))?;
+    let socket = Socket::new(domain, Type::DGRAM, Some(protocol)).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("Creating kernel ICMP ping socket: {error}"),
+        )
+    })?;
     // Failure to bind never falls back to an unbound socket.
     socket.bind_device(Some(interface.as_bytes()))?;
     if request.destination.is_ipv4() {
@@ -352,8 +359,7 @@ async fn probe(interface: &str, request: &Request) -> io::Result<()> {
         match socket.recv_from(&mut buffer) {
             Ok((n, source)) => {
                 // SAFETY: recv_from initialized exactly the first n bytes.
-                let bytes =
-                    unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), n) };
+                let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), n) };
                 if source
                     .as_socket()
                     .is_some_and(|source| source.ip() == request.destination)
@@ -552,13 +558,7 @@ mod tests {
                 &caps,
             );
             assert_eq!(
-                matching_reply(
-                    &bytes,
-                    local.ip(),
-                    &request,
-                    local.port(),
-                    request.sequence,
-                ),
+                matching_reply(&bytes, local.ip(), &request, local.port(), request.sequence,),
                 expected
             );
         }
@@ -605,6 +605,15 @@ mod tests {
                 .unwrap()
                 .success()
         );
+        // A fresh Linux network namespace may default to a disabled ping
+        // group range even for root. Set only this namespace's effective GID.
+        // SAFETY: getegid has no pointer arguments or failure condition.
+        let gid = unsafe { libc::getegid() };
+        std::fs::write(
+            "/proc/sys/net/ipv4/ping_group_range",
+            format!("{gid} {gid}\n"),
+        )
+        .expect("enable ping sockets in the disposable test namespace");
         for destination in ["127.0.0.1", "::1"] {
             let request = request(destination.parse().unwrap());
             time::timeout(DEADLINE, probe("lo", &request))

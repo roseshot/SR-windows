@@ -295,7 +295,7 @@ mod plane {
         let run: ListenerRun = Box::pin(async move {
             #[cfg(any(windows, target_os = "macos"))]
             let _lease = lease;
-            let pump_run = pump(device, stack, ipv6, echo, icmp);
+            let pump_run = pump(device, stack, ipv6, echo, icmp, mtu);
             tokio::select! {
                 result = runner => result,
                 result = pump_run => result,
@@ -374,6 +374,7 @@ mod plane {
         ipv6: bool,
         echo: super::icmp::LocalEcho,
         icmp: (Arc<Outbound>, String, Ipv4Addr),
+        mtu: u16,
     ) -> io::Result<()>
     where
         D: Stream<Item = io::Result<Vec<u8>>> + Sink<Vec<u8>, Error = io::Error> + Unpin,
@@ -393,6 +394,14 @@ mod plane {
             result = async {
                 while let Some(packet) = device_rx.next().await {
                     let packet = packet?;
+                    if packet.len() > usize::from(mtu) {
+                        // Oversized frames must never enter the TCP/UDP stack
+                        // or the remote ICMP worker. Only local MTU is known.
+                        if let Some(reply) = echo.mtu_error(&packet) {
+                            let _ = reply_tx.try_send(reply);
+                        }
+                        continue;
+                    }
                     if let Some(reply) = echo.reply(&packet) {
                         // A congested local control channel must not block
                         // ordinary transport ingress.
@@ -420,7 +429,9 @@ mod plane {
                             reply.ok_or_else(|| io::Error::other("TUN ICMP reply channel closed"))?
                         }
                     };
-                    device_tx.send(packet).await?;
+                    if packet.len() <= usize::from(mtu) {
+                        device_tx.send(packet).await?;
+                    }
                 }
             } => result,
         }

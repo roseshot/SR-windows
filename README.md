@@ -401,8 +401,21 @@ tests and an opt-in elevated kernel loopback test. Set
 SILVROUTE_ICMP_TEST_INTERFACE to the actual loopback interface name
 (macOS lo0; Windows name accepted by if_nametoindex), then run
 `cargo test --locked --bin silvroute tun_ingress::icmp::direct::tests::privileged_raw_echo_uses_bound_kernel_socket -- --ignored --exact --nocapture`
-with administrator/root privileges. This checks Echo only; PMTU error
-propagation and other ICMP control messages remain outside this implementation.
+with administrator/root privileges. On Linux the isolated namespace test
+enables ping sockets only for its own effective group; production never
+changes ping_group_range. Linux installations must already permit ping
+sockets for the client process.
+
+Ingress and egress enforce the actual generation TUN MTU. For oversized
+valid packets addressed from the designated virtual client, the local
+gateway reports IPv4 Fragmentation Needed (DF set) or IPv6 Packet Too Big
+with the actual local link MTU. Errors quote the original packet and are
+bounded to 576/1280 bytes, respectively (or the smaller IPv4 interface MTU).
+Invalid packets, other ICMP errors, unsupported fragments and ambiguous
+addresses are dropped, not answered. This is local MTU feedback, not
+end-to-end remote PMTUD. Remote transport errors and oversized inbound UDP
+responses do not establish a trustworthy remote path MTU; no fabricated
+remote error or Direct fallback is emitted.
 Standard Shadowsocks cannot carry raw ICMP. The netstack adapter continues
 to serve TCP/UDP, without blanket ICMP auto-replies.
 

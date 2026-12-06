@@ -93,8 +93,12 @@ intermediate commits, pull requests or development branches.
   raw ICMP sockets after the shared numeric non-TCP policy decision; reply
   correlation precedes reconstruction with smoltcp. Raw sockets use
   independent randomized wire identities. Bound only ICMP control work, not
-  TCP/UDP admission. Privileged Windows/macOS Echo and end-to-end PMTU error
-  propagation remain separate acceptance work.
+  TCP/UDP admission. Enforce the actual TUN MTU on both packet directions.
+  Generate local IPv4 DF/Fragmentation Needed and IPv6 Packet Too Big only
+  from validated oversized ingress frames, quoting the original packet.
+  No ICMP errors in response to ICMP errors; never invent a remote PMTU.
+  Privileged Windows/macOS Echo and end-to-end PMTU error propagation remain
+  separate acceptance work.
   Linux automatic IPv4 capture is opt-in and owns a fresh nonpersistent TUN
   link, two add-only /1 routes and systemd-resolved per-link DNS. Closing the
   link removes its routes and DNS state; the physical default and other links
