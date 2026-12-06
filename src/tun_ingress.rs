@@ -58,8 +58,8 @@ impl Settings {
             return Err("Select either TUN or automatic system proxy.".into());
         }
         if self.automatic {
-            if !cfg!(target_os = "linux") {
-                return Err("Automatic TUN capture currently requires Linux.".into());
+            if !cfg!(any(windows, target_os = "linux")) {
+                return Err("Automatic TUN capture currently requires Windows or Linux.".into());
             }
             if !self.name.is_empty()
                 || self.address != Ipv4Addr::new(198, 18, 0, 1)
@@ -173,7 +173,14 @@ mod plane {
         } else if !settings.device_name().is_empty() {
             config.tun_name(settings.device_name());
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        if settings.automatic {
+            crate::tun_windows::check_egress(egress)?;
+            crate::tun_windows::configure_device(&mut config)?;
+        } else if !settings.device_name().is_empty() {
+            config.tun_name(settings.device_name());
+        }
+        #[cfg(target_os = "macos")]
         if !settings.device_name().is_empty() {
             config.tun_name(settings.device_name());
         }
@@ -198,7 +205,7 @@ mod plane {
             config.platform_config(|platform| platform.wintun_file(dll));
         }
         // Creating the interface never replaces the physical default route.
-        // Automatic Linux capture is installed only on the newly owned link.
+        // Automatic capture is installed only on the newly owned link.
         let device = tun::create_as_async(&config).map_err(io::Error::other)?;
         let index = device.tun_index().map_err(io::Error::other)?;
         if u32::try_from(index).ok() == Some(egress) {
@@ -227,8 +234,21 @@ mod plane {
             let index = u32::try_from(index).map_err(io::Error::other)?;
             crate::tun_system::acquire(&name, index, settings.outbound_interface.trim())?;
         }
+        #[cfg(windows)]
+        let lease = if settings.automatic {
+            let index = u32::try_from(index).map_err(io::Error::other)?;
+            Some(crate::tun_windows::acquire(
+                luid.expect("Windows TUN LUID"),
+                index,
+                egress,
+            )?)
+        } else {
+            None
+        };
         let device = device.into_framed();
         let run: ListenerRun = Box::pin(async move {
+            #[cfg(windows)]
+            let _lease = lease;
             tokio::select! {
                 result = runner => result,
                 result = pump(device, stack) => result,
@@ -729,14 +749,17 @@ mod tests {
     }
 
     #[test]
-    fn automatic_capture_requires_linux_and_a_fresh_default_interface() {
+    fn automatic_capture_requires_supported_platform_and_fresh_default_interface() {
         let mut settings = Settings {
             enabled: true,
             automatic: true,
             outbound_interface: "physical-test".into(),
             ..Settings::default()
         };
-        assert_eq!(settings.validate(false).is_ok(), cfg!(target_os = "linux"));
+        assert_eq!(
+            settings.validate(false).is_ok(),
+            cfg!(any(windows, target_os = "linux"))
+        );
         settings.name = "existing".into();
         assert!(settings.validate(false).is_err());
         settings.name.clear();

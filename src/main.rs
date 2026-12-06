@@ -36,6 +36,8 @@ mod tray;
 mod tun_ingress;
 #[cfg(target_os = "linux")]
 mod tun_system;
+#[cfg(windows)]
+mod tun_windows;
 
 fn main() -> iced::Result {
     #[cfg(windows)]

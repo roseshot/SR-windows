@@ -78,9 +78,14 @@ intermediate commits, pull requests or development branches.
   link, two add-only /1 routes and systemd-resolved per-link DNS. Closing the
   link removes its routes and DNS state; the physical default and other links
   are never overwritten. Check physical bound egress before and after capture.
-  Manual routing remains on Windows/macOS. Linux privileged namespace tests
-  cover route acquisition, conflict rollback and repeated device lifetimes;
-  real desktop DNS validation, Windows/macOS automatic leases, IPv6 system
+  Windows automatic capture owns a generation-specific Wintun adapter, its
+  interface DNS and two active-store IPv4 /1 routes. Native IP Helper adds
+  routes and the lease removes only successfully created rows by LUID.
+  Physical egress is checked before and after acquisition. Manual routing
+  remains on macOS. Linux privileged namespace tests cover route acquisition,
+  conflict rollback and repeated device lifetimes; Windows tests cover native
+  route construction and rollback, with an opt-in privileged disposable VM
+  test. Real desktop DNS validation, macOS automatic leases, IPv6 system
   capture and driver packaging remain separate acceptance work. General IP-only GeoIP remains out of scope. No claim of
   DNS authenticity, full-system leak prevention or verified application success.
 - Existing configuration schema only; no legacy migration.

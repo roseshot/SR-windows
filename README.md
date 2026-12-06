@@ -332,7 +332,19 @@ routes and per-link resolver settings. A node switch rebuilds the interface;
 direct system access can resume during that interval. Other resolver links with
 more-specific or equal routing domains may still receive queries. Automatic
 mode does not cover IPv6, application-controlled DNS, policy routing or a
-kill switch. Windows/macOS remain manual. No automatic fallback to manual mode.
+kill switch.
+
+Windows automatic mode uses the same unnamed default IPv4 configuration.
+A generation-specific Wintun alias and GUID are generated; its IPv4/IPv6
+interface metric is set to 1 and its DNS server to the synthetic IPv4 peer.
+Native IP Helper adds two active-store on-link /1 routes, identified by the
+adapter LUID. Bound physical egress is checked before and after capture.
+The route lease deletes only successfully added entries on failure or stop,
+and the fresh adapter is closed with its generation. No physical route or
+other adapter DNS configuration is replaced. Windows DNS selection may still
+use other adapters or policies; this is not an exclusive resolver guarantee.
+The driver must be installed as described above. macOS remains manual.
+No automatic fallback to manual mode.
 
 System proxy mode and TUN mode are mutually exclusive. Non-TCP/UDP traffic,
 fragmentation, zero-length UDP responses (the IP stack currently omits them),
@@ -340,4 +352,17 @@ IPv6 system capture and Windows driver packaging remain outside this stage.
 Linux CI exercises real IPv4 route ownership in a disposable network namespace
 and unit-tests the per-link DNS command sequence. Desktop systemd-resolved
 integration and privileged Windows/macOS device operation still require
-interactive validation.
+interactive validation. Windows CI checks native route construction and
+transaction rollback without changing runner routes. For the real Windows
+lease test, use an elevated disposable VM with an absolute path to a trusted
+official x64 Wintun DLL:
+
+```powershell
+$env:SILVROUTE_DISPOSABLE_WINDOWS_VM = "1"
+$env:SILVROUTE_WINTUN_DLL = "C:\path\to\wintun.dll"
+cargo test --locked --bin silvroute tun_windows::tests::privileged_windows_capture_lease -- --ignored --exact --nocapture
+```
+
+The privileged test modifies the VM's active routes and must not run on a
+normal desktop or CI host. It checks repeated acquisition and cleanup, not
+end-to-end system resolver preference.

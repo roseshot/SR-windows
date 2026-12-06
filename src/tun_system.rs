@@ -56,7 +56,9 @@ fn route_device(destination: &str, bound: Option<&str>) -> io::Result<String> {
 fn check_egress(physical: &str) -> io::Result<()> {
     for destination in PROBES {
         if route_device(destination, Some(physical))? != physical {
-            return Err(io::Error::other("Physical IPv4 egress route is unavailable"));
+            return Err(io::Error::other(
+                "Physical IPv4 egress route is unavailable",
+            ));
         }
     }
     Ok(())
@@ -71,7 +73,9 @@ fn install_routes(name: &str, physical: &str) -> io::Result<()> {
     }
     for destination in PROBES {
         if route_device(destination, None)? != name {
-            return Err(io::Error::other("Automatic IPv4 capture route is not active"));
+            return Err(io::Error::other(
+                "Automatic IPv4 capture route is not active",
+            ));
         }
     }
     check_egress(physical)
@@ -92,7 +96,9 @@ pub(crate) fn acquire(name: &str, index: u32, physical: &str) -> io::Result<()> 
     if route_device(DNS_PEER, Some(name))? != name {
         return Err(io::Error::other("Synthetic TUN DNS peer is not reachable"));
     }
-    configure_dns(index, |args| command("/usr/bin/resolvectl", args).map(|_| ()))
+    configure_dns(index, |args| {
+        command("/usr/bin/resolvectl", args).map(|_| ())
+    })
 }
 
 #[cfg(test)]

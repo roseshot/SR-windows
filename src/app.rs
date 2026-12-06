@@ -959,13 +959,13 @@ impl App {
             button(if self.proxies.tun.automatic {
                 "Use manual system routes"
             } else {
-                "Use automatic IPv4 routes and DNS (Linux)"
+                "Use automatic IPv4 routes and DNS"
             })
             .on_press_maybe(
-                (editable && cfg!(target_os = "linux"))
+                (editable && cfg!(any(windows, target_os = "linux")))
                     .then_some(Message::TunAutomatic(!self.proxies.tun.automatic)),
             ),
-            text("Requires administrator/root privileges. Automatic mode requires Linux, iproute2 and systemd-resolved; other platforms use manual routes. Windows requires a trusted wintun.dll beside the executable. Not a kill switch.").size(13),
+            text("Requires administrator/root privileges. Automatic mode supports Windows and Linux; Linux requires iproute2 and systemd-resolved. Windows requires a trusted wintun.dll beside the executable. macOS uses manual routes. Not a kill switch.").size(13),
         ]
         .spacing(8);
 
@@ -988,7 +988,7 @@ impl App {
             button("Apply client subnets").on_press_maybe(editable.then_some(Message::ApplyEcs)),
             text("IPv4 or IPv6 CIDR. Each resolver receives only its configured subnet. Blank sends no ECS.")
                 .size(13),
-            text("Configure upstream DNS endpoints in config.toml. System DNS is not modified.")
+            text("Configure upstream DNS endpoints in config.toml. Only automatic TUN mode configures system DNS.")
                 .size(13),
         ]
         .spacing(8);
