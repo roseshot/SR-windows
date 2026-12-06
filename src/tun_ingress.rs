@@ -6,6 +6,21 @@ use serde::{Deserialize, Serialize};
 use shadowsocks_service::config::Config;
 use std::{io, net::Ipv4Addr, sync::Arc};
 
+// Project-owned IPv6 ULA pair shared by automatic capture and ICMP.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) const IPV6_LOCAL: std::net::Ipv6Addr =
+    std::net::Ipv6Addr::new(0xfd7a, 0x51b2, 0x8c93, 0, 0, 0, 0, 1);
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) const IPV6_PEER: std::net::Ipv6Addr =
+    std::net::Ipv6Addr::new(0xfd7a, 0x51b2, 0x8c93, 0, 0, 0, 0, 2);
+// Route lookups only: no traffic is sent to these addresses. The second
+// lookup exercises the upper half of the IPv6 address space.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) const IPV6_PROBES: [std::net::Ipv6Addr; 2] = [
+    std::net::Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111),
+    std::net::Ipv6Addr::new(0x9000, 0, 0, 0, 0, 0, 0, 1),
+];
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -261,7 +276,12 @@ mod plane {
         if settings.automatic {
             let name = device.tun_name().map_err(io::Error::other)?;
             let index = u32::try_from(index).map_err(io::Error::other)?;
-            crate::tun_system::acquire(&name, index, settings.outbound_interface.trim())?;
+            crate::tun_system::acquire(
+                &name,
+                index,
+                settings.outbound_interface.trim(),
+                settings.ipv6,
+            )?;
         }
         #[cfg(windows)]
         let lease = if settings.automatic {
@@ -270,6 +290,7 @@ mod plane {
                 luid.expect("Windows TUN LUID"),
                 index,
                 egress,
+                settings.ipv6,
             )?)
         } else {
             None
@@ -280,6 +301,7 @@ mod plane {
             Some(crate::tun_macos::acquire(
                 &name,
                 settings.outbound_interface.trim(),
+                settings.ipv6,
             )?)
         } else {
             None

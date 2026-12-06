@@ -12,14 +12,14 @@ use smoltcp::{
     },
 };
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+#[cfg(target_os = "linux")]
+use std::net::Ipv6Addr;
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
-#[cfg(target_os = "linux")]
-use std::net::Ipv6Addr;
 #[cfg(target_os = "linux")]
 use tokio::net::UdpSocket;
 use tokio::{sync::mpsc, task::JoinSet, time};

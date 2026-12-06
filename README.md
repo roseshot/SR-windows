@@ -1,12 +1,12 @@
 # Silvroute V1
 
-A TUN-first cross-platform Shadowsocks network client with automatic IPv4 system capture, adaptive routing, optional native HTTP/SOCKS5 ingress, independent DNS routing, [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust) transport, and an [Iced](https://github.com/iced-rs/iced) desktop interface.
+A TUN-first cross-platform Shadowsocks network client with automatic IPv4 and opt-in IPv6 system capture, adaptive routing, optional native HTTP/SOCKS5 ingress, independent DNS routing, [shadowsocks-rust](https://github.com/shadowsocks/shadowsocks-rust) transport, and an [Iced](https://github.com/iced-rs/iced) desktop interface.
 
 Silvroute is a client-only project. It connects to standard, independently deployed Shadowsocks servers. It does not develop, modify, test as a standalone product, package or distribute server implementations or server deployment services. An unmodified official peer is used only as a disposable loopback fixture for client interoperability and performance tests.
 
 ## Features
 
-- Connect/disconnect system tunnel with automatic IPv4 route and DNS leases, automatically selected egress (optional explicit override), and in-process Shadowsocks transport; no external sslocal process.
+- Connect/disconnect system tunnel with automatic route and DNS leases, automatically selected egress (optional explicit override), and in-process Shadowsocks transport; no external sslocal process.
 - Optional native HTTP/SOCKS5 frontend, disabled for new profiles.
 - Iced with the tiny-skia software renderer; no WebView2, .NET, or Electron.
 - Standard Shadowsocks AEAD and AEAD-2022 encryption methods.
@@ -315,9 +315,21 @@ does not select an arbitrary upstream resolver. The loopback listener toggle
 only controls binding of its local TCP/UDP port. Other DNS transports (such
 as DoH or DoT) remain ordinary routed traffic.
 
+The synthetic IPv4 DNS peer remains the single configured resolver for both
+A and AAAA queries. No separate IPv6 DNS configuration is required.
+Windows owns IPv6 addresses through IP Helper and waits for preferred DAD
+state; macOS owns the utun IPv6 address and temporary service state.
+Closing the generation removes owned routes and addresses. Existing
+more-specific routes and policy routes can still bypass capture; this is
+not a kill switch. For the existing elevated Windows/macOS lease fixtures,
+set SILVROUTE_TEST_IPV6=1 on a disposable VM with native IPv6 egress.
+
 Opt in to `[tun].ipv6 = true` to accept native IPv6 TCP/UDP packets with
-MTU at least 1280. Configure IPv6 interface addresses and routes manually;
-automatic mode still installs IPv4 routes only. IPv6 UDP uses the same pinned
+MTU at least 1280. In automatic mode the generation assigns
+fd7a:51b2:8c93::1/64 and installs add-only ::/1 and 8000::/1 capture routes.
+The selected physical interface must support both IPv4 and IPv6 bound route
+lookups; otherwise connection fails without falling back to IPv4-only mode.
+Manual mode requires operator-owned addresses and routes. IPv6 UDP uses the same pinned
 routing policy and preserves native IPv6 endpoints; mapped IPv4 replies are
 accepted only for IPv4 pins. DNS reply limits account for the actual IP
 header (20 bytes for IPv4, 40 for IPv6) and UDP header. Oversized UDP replies
@@ -350,7 +362,7 @@ Failure, stop, reconnect and process exit close the device, removing its
 routes and per-link resolver settings. A node switch rebuilds the interface;
 direct system access can resume during that interval. Other resolver links with
 more-specific or equal routing domains may still receive queries. Automatic
-mode does not cover IPv6, application-controlled DNS, policy routing or a
+mode does not cover application-controlled DNS, policy routing or a
 kill switch.
 
 Windows automatic mode uses the same unnamed default IPv4 configuration.
@@ -377,8 +389,8 @@ No automatic fallback to manual mode.
 Local ICMP Echo uses the native smoltcp 0.14 IP/ICMP wire representations,
 including IPv4 header and ICMP checksums and IPv6 pseudo-header checksums.
 With the default IPv4 address/prefix, the synthetic peer 198.18.0.2 answers
-Echo Requests from 198.18.0.1. With IPv6 ingress enabled and the operator
-assigning fd7a:51b2:8c93::1/64, the local virtual peer
+Echo Requests from 198.18.0.1. With IPv6 ingress enabled and the assigned
+fd7a:51b2:8c93::1/64, the local virtual peer
 fd7a:51b2:8c93::2 answers IPv6 Echo Requests. These replies indicate only
 local tunnel ingress health, not remote reachability.
 
@@ -393,7 +405,7 @@ identifier, sequence, payload and address family; the kernel socket's actual
 remote source must match the target. The original TUN identifier is restored
 only after a matching reply. A three-second deadline and bounded control
 queue keep ping requests from blocking TCP/UDP; overload drops ICMP requests.
-IPv6 requires the manually configured virtual address described above.
+IPv6 requires the virtual address described above (automatic or manual).
 The reconstructed packet has a local hop limit, not the remote TTL. Linux
 CI exercises the kernel ping socket in an isolated namespace using loopback,
 not a public internet endpoint. Windows/macOS have packet correlation
@@ -424,8 +436,8 @@ listeners may coexist with TUN without enabling system proxy. This is an
 OpenVPN-like client experience over Shadowsocks TCP/UDP, not a raw IP
 tunneling protocol or an OpenVPN server-compatible client. Other non-TCP/UDP traffic,
 fragmentation, zero-length UDP responses (the IP stack currently omits them),
-automatic IPv6 system capture and Windows driver packaging remain outside this stage.
-Linux CI exercises real IPv4 route ownership in a disposable network namespace
+Windows driver packaging remains outside this stage.
+Linux CI exercises IPv4 and dual-stack route ownership in disposable network namespaces
 and unit-tests the per-link DNS command sequence. Desktop systemd-resolved
 integration and privileged Windows/macOS device operation still require
 interactive validation. Windows CI checks native route construction and

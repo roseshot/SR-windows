@@ -1,6 +1,7 @@
-//! macOS IPv4 capture using a fresh utun and a temporary Dynamic Store session.
+//! macOS dual-stack capture using a fresh utun and a temporary Dynamic Store session.
 //! Do not replace physical routes or persist System Configuration preferences.
 
+use crate::tun_ingress::{IPV6_LOCAL, IPV6_PEER, IPV6_PROBES};
 use std::{
     ffi::{CString, c_char, c_void},
     io,
@@ -93,7 +94,7 @@ unsafe impl Send for Lease {}
 
 impl Lease {
     fn new() -> io::Result<Self> {
-        let name = Owned::string("Silvroute IPv4 DNS lease")?;
+        let name = Owned::string("Silvroute DNS lease")?;
         // SAFETY: name is live and no callback/context is registered.
         let store = Owned::new(unsafe {
             SCDynamicStoreCreate(null(), name.0, None, std::ptr::null_mut())
@@ -132,11 +133,12 @@ fn route_interface(output: &str) -> io::Result<&str> {
         .lines()
         .find_map(|line| line.trim().strip_prefix("interface:").map(str::trim))
         .filter(|name| !name.is_empty())
-        .ok_or_else(|| io::Error::other("IPv4 route lookup did not return an interface"))
+        .ok_or_else(|| io::Error::other("IP route lookup did not return an interface"))
 }
 
 fn lookup(address: &str, scope: Option<&str>) -> io::Result<String> {
-    let mut args = vec!["-n", "get", "-inet"];
+    let family = if address.contains(':') { "-inet6" } else { "-inet" };
+    let mut args = vec!["-n", "get", family];
     if let Some(name) = scope {
         args.extend(["-ifscope", name]);
     }
@@ -187,6 +189,50 @@ fn install_routes(name: &str, physical: &str) -> io::Result<()> {
     check_egress(physical)
 }
 
+fn check_ipv6_egress(physical: &str) -> io::Result<()> {
+    for address in IPV6_PROBES {
+        if lookup(&address.to_string(), Some(physical))? != physical {
+            return Err(io::Error::other(
+                "Physical IPv6 egress route is unavailable",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn install_ipv6(name: &str, physical: &str) -> io::Result<()> {
+    check_ipv6_egress(physical)?;
+    let local = IPV6_LOCAL.to_string();
+    command(
+        "/sbin/ifconfig",
+        &[name, "inet6", &local, "prefixlen", "64", "alias"],
+    )?;
+    for prefix in ["::/1", "8000::/1"] {
+        command(
+            "/sbin/route",
+            &["-n", "add", "-inet6", "-net", prefix, "-interface", name],
+        )?;
+    }
+    for address in IPV6_PROBES.into_iter().chain([IPV6_PEER]) {
+        if lookup(&address.to_string(), None)? != name {
+            return Err(io::Error::other(
+                "Automatic IPv6 capture route is not active",
+            ));
+        }
+    }
+    check_ipv6_egress(physical)
+}
+
+fn ipv6_dictionary(name: &str) -> io::Result<String> {
+    // Reuse the validated kernel interface-name contract.
+    ipv4_dictionary(name)?;
+    Ok(format!(
+        "<key>InterfaceName</key><string>{name}</string>\
+         <key>Addresses</key><array><string>{IPV6_LOCAL}</string></array>\
+         <key>PrefixLength</key><array><integer>64</integer></array>"
+    ))
+}
+
 fn ipv4_dictionary(name: &str) -> io::Result<String> {
     // Only kernel-allocated utun names are accepted; no untrusted XML content.
     if !name
@@ -221,8 +267,11 @@ fn resolver_visible(output: &str) -> bool {
     })
 }
 
-pub(crate) fn acquire(name: &str, physical: &str) -> io::Result<Lease> {
+pub(crate) fn acquire(name: &str, physical: &str, ipv6: bool) -> io::Result<Lease> {
     let ipv4 = ipv4_dictionary(name)?;
+    if ipv6 {
+        install_ipv6(name, physical)?;
+    }
     install_routes(name, physical)?;
     let lease = Lease::new()?;
     let id: u128 = rand::random();
@@ -230,6 +279,9 @@ pub(crate) fn acquire(name: &str, physical: &str) -> io::Result<Lease> {
     // A fresh service identity and temporary values never overwrite global DNS
     // or another service. The IPv4 dictionary deliberately has no Router key.
     lease.publish(&format!("{service}/IPv4"), &ipv4)?;
+    if ipv6 {
+        lease.publish(&format!("{service}/IPv6"), &ipv6_dictionary(name)?)?;
+    }
     lease.publish(&format!("{service}/DNS"), &dns_dictionary())?;
     // configd publishes resolver changes asynchronously. Readiness requires
     // the synthetic resolver to appear, not just successful dictionary writes.
@@ -263,6 +315,10 @@ mod tests {
         assert!(!ipv4.contains("<key>Router</key>"));
         assert!(ipv4_dictionary("utun<3").is_err());
         Owned::dictionary(&ipv4).unwrap();
+        let ipv6 = ipv6_dictionary("utun3").unwrap();
+        assert!(!ipv6.contains("<key>Router</key>"));
+        assert!(ipv6_dictionary("utun<3").is_err());
+        Owned::dictionary(&ipv6).unwrap();
         Owned::dictionary(&dns_dictionary()).unwrap();
     }
 
@@ -277,6 +333,10 @@ mod tests {
         let physical = lookup(PROBES[0], None).unwrap();
         assert!(!physical.starts_with("utun"));
         check_egress(&physical).unwrap();
+        let ipv6 = std::env::var("SILVROUTE_TEST_IPV6").as_deref() == Ok("1");
+        if ipv6 {
+            check_ipv6_egress(&physical).unwrap();
+        }
         for _ in 0..2 {
             let mut config = tun::Configuration::default();
             config
@@ -290,7 +350,12 @@ mod tests {
             });
             let device = tun::create(&config).unwrap();
             let name = device.tun_name().unwrap();
-            let lease = acquire(&name, &physical).unwrap();
+            let lease = acquire(&name, &physical, ipv6).unwrap();
+            if ipv6 {
+                for address in IPV6_PROBES {
+                    assert_eq!(lookup(&address.to_string(), None).unwrap(), name);
+                }
+            }
             assert!(resolver_visible(
                 &command("/usr/sbin/scutil", &["--dns"]).unwrap()
             ));
@@ -298,6 +363,11 @@ mod tests {
             drop(device);
             for address in PROBES {
                 assert_eq!(lookup(address, None).unwrap(), physical);
+            }
+            if ipv6 {
+                for address in IPV6_PROBES {
+                    assert_eq!(lookup(&address.to_string(), None).unwrap(), physical);
+                }
             }
             for _ in 0..20 {
                 if !resolver_visible(&command("/usr/sbin/scutil", &["--dns"]).unwrap()) {

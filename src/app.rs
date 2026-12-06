@@ -533,7 +533,7 @@ impl App {
                 match staged.validate() {
                     Ok(()) => {
                         self.proxies = staged;
-                        self.changed("TUN IPv6 data plane setting updated.");
+                        self.changed("TUN IPv6 setting updated.");
                     }
                     Err(error) => self.notice = error,
                 }
@@ -989,19 +989,19 @@ impl App {
             button(if self.proxies.tun.automatic {
                 "Use manual system routes"
             } else {
-                "Use automatic IPv4 routes and DNS"
+                "Use automatic routes and DNS"
             })
             .on_press_maybe(
                 (editable && cfg!(any(windows, target_os = "linux", target_os = "macos")))
                     .then_some(Message::TunAutomatic(!self.proxies.tun.automatic)),
             ),
             button(if self.proxies.tun.ipv6 {
-                "Disable IPv6 data plane"
+                "Disable IPv6"
             } else {
-                "Enable IPv6 data plane (manual IPv6 routes)"
+                "Enable IPv6"
             })
             .on_press_maybe(editable.then_some(Message::TunIpv6(!self.proxies.tun.ipv6))),
-            text("IPv6 requires MTU >= 1280; configure IPv6 addresses and routes manually. Automatic mode installs IPv4 routes only.").size(13),
+            text("IPv6 requires MTU >= 1280. Automatic mode manages IPv6 addresses and routes and requires physical IPv6 egress; manual mode requires operator configuration.").size(13),
             text("Requires administrator/root privileges. Automatic mode supports Windows, Linux and macOS; Linux requires iproute2 and systemd-resolved. Windows requires a trusted wintun.dll beside the executable. Not a kill switch.").size(13),
         ]
         .spacing(8);

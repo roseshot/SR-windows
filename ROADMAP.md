@@ -80,8 +80,10 @@ intermediate commits, pull requests or development branches.
   generation DNS relay, independently of loopback DNS listener enablement;
   its selected upstream is never the arbitrary captured destination. The IP
   stack terminates TCP/UDP only; it does not own policy. Explicit physical-interface binding protects egress from capture.
-  Native IPv6 TCP/UDP ingress is opt-in with MTU >= 1280 and operator-owned
-  IPv6 addresses/routes. Reject unsupported extension headers, fragments,
+  Native IPv6 TCP/UDP ingress is opt-in with MTU >= 1280. Automatic mode
+  owns a fixed ULA address and two add-only IPv6 /1 routes on all three
+  platforms; require physical IPv6 route availability and verify capture.
+  Manual mode uses operator-owned IPv6 addresses/routes. Reject unsupported extension headers, fragments,
   jumbograms and scoped link-local endpoints before stack dispatch.
   Normalize IPv4-mapped UDP responses only into IPv4 pins; preserve native
   IPv6 pins and reject cross-family, unrelated and wrong-egress replies.
@@ -99,7 +101,7 @@ intermediate commits, pull requests or development branches.
   No ICMP errors in response to ICMP errors; never invent a remote PMTU.
   Privileged Windows/macOS Echo and end-to-end PMTU error propagation remain
   separate acceptance work.
-  Linux automatic IPv4 capture is opt-in and owns a fresh nonpersistent TUN
+  Linux automatic IPv4 capture is the default and owns a fresh nonpersistent TUN
   link, two add-only /1 routes and systemd-resolved per-link DNS. Closing the
   link removes its routes and DNS state; the physical default and other links
   are never overwritten. Check physical bound egress before and after capture.
@@ -112,8 +114,8 @@ intermediate commits, pull requests or development branches.
   routing remains available on all three platforms. Linux privileged namespace
   tests cover acquisition, conflict rollback and repeated device lifetimes.
   Windows and macOS have unprivileged contract tests and opt-in privileged
-  disposable VM tests. Real desktop DNS validation, automatic IPv6 system capture and
-  driver packaging remain separate acceptance work. General IP-only GeoIP remains out of scope. No claim of
+  disposable VM tests. Real desktop DNS validation, privileged Windows/macOS dual-stack capture
+  and driver packaging remain separate acceptance work. General IP-only GeoIP remains out of scope. No claim of
   DNS authenticity, full-system leak prevention or verified application success.
 - Existing configuration schema only; no legacy migration.
 

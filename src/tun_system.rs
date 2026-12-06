@@ -1,9 +1,10 @@
-//! Linux automatic IPv4 capture on a fresh, nonpersistent TUN link.
+//! Linux automatic dual-stack capture on a fresh, nonpersistent TUN link.
 //!
 //! The device itself is the lease: closing its last descriptor deletes the
 //! interface, its routes and systemd-resolved's per-link DNS configuration.
 //! Never replace existing routes, edit resolv.conf, or modify another link.
 
+use crate::tun_ingress::{IPV6_LOCAL, IPV6_PEER, IPV6_PROBES};
 use std::{io, path::Path, process::Command};
 
 const CAPTURE: [&str; 2] = ["0.0.0.0/1", "128.0.0.0/1"];
@@ -39,7 +40,8 @@ fn ip(args: &[&str]) -> io::Result<String> {
 }
 
 fn route_device(destination: &str, bound: Option<&str>) -> io::Result<String> {
-    let mut args = vec!["-j", "-4", "route", "get", destination];
+    let family = if destination.contains(':') { "-6" } else { "-4" };
+    let mut args = vec!["-j", family, "route", "get", destination];
     if let Some(name) = bound {
         args.extend(["oif", name]);
     }
@@ -50,7 +52,7 @@ fn route_device(destination: &str, bound: Option<&str>) -> io::Result<String> {
         .and_then(|route| route.get("dev"))
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| io::Error::other("IPv4 route lookup did not return an interface"))
+        .ok_or_else(|| io::Error::other("IP route lookup did not return an interface"))
 }
 
 pub(crate) fn discover_egress() -> io::Result<String> {
@@ -102,7 +104,39 @@ fn configure_dns(index: u32, mut run: impl FnMut(&[&str]) -> io::Result<()>) -> 
     Ok(())
 }
 
-pub(crate) fn acquire(name: &str, index: u32, physical: &str) -> io::Result<()> {
+fn check_ipv6_egress(physical: &str) -> io::Result<()> {
+    for address in IPV6_PROBES {
+        if route_device(&address.to_string(), Some(physical))? != physical {
+            return Err(io::Error::other(
+                "Physical IPv6 egress route is unavailable",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn install_ipv6(name: &str, physical: &str) -> io::Result<()> {
+    check_ipv6_egress(physical)?;
+    // A fresh point-to-point link owns the address and its connected route.
+    let address = format!("{IPV6_LOCAL}/64");
+    ip(&["-6", "addr", "add", &address, "dev", name, "nodad"])?;
+    for prefix in ["::/1", "8000::/1"] {
+        ip(&["-6", "route", "add", prefix, "dev", name])?;
+    }
+    for address in IPV6_PROBES.into_iter().chain([IPV6_PEER]) {
+        if route_device(&address.to_string(), None)? != name {
+            return Err(io::Error::other(
+                "Automatic IPv6 capture route is not active",
+            ));
+        }
+    }
+    check_ipv6_egress(physical)
+}
+
+pub(crate) fn acquire(name: &str, index: u32, physical: &str, ipv6: bool) -> io::Result<()> {
+    if ipv6 {
+        install_ipv6(name, physical)?;
+    }
     install_routes(name, physical)?;
     if route_device(DNS_PEER, Some(name))? != name {
         return Err(io::Error::other("Synthetic TUN DNS peer is not reachable"));
@@ -151,6 +185,64 @@ mod tests {
             .layer(tun::Layer::L3)
             .up();
         tun::create(&config).unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires root in a disposable network namespace"]
+    fn privileged_dual_stack_capture_lease() {
+        assert_ne!(
+            std::fs::read_link("/proc/self/ns/net").unwrap(),
+            std::fs::read_link("/proc/1/ns/net").unwrap()
+        );
+        ip(&["link", "add", "fixture0", "type", "dummy"]).unwrap();
+        ip(&["link", "set", "fixture0", "up"]).unwrap();
+        ip(&["addr", "add", "192.0.2.2/24", "dev", "fixture0"]).unwrap();
+        ip(&["-4", "route", "add", "default", "dev", "fixture0"]).unwrap();
+        ip(&[
+            "-6",
+            "addr",
+            "add",
+            "2001:db8::2/64",
+            "dev",
+            "fixture0",
+            "nodad",
+        ])
+        .unwrap();
+        ip(&["-6", "route", "add", "default", "dev", "fixture0"]).unwrap();
+
+        for _ in 0..2 {
+            let device = fixture_device();
+            let name = device.tun_name().unwrap();
+            install_ipv6(&name, "fixture0").unwrap();
+            install_routes(&name, "fixture0").unwrap();
+            for destination in IPV6_PROBES {
+                let destination = destination.to_string();
+                assert_eq!(route_device(&destination, None).unwrap(), name);
+                assert_eq!(
+                    route_device(&destination, Some("fixture0")).unwrap(),
+                    "fixture0"
+                );
+            }
+            assert_eq!(route_device(&IPV6_PEER.to_string(), None).unwrap(), name);
+            drop(device);
+            for destination in IPV6_PROBES {
+                assert_eq!(
+                    route_device(&destination.to_string(), None).unwrap(),
+                    "fixture0"
+                );
+            }
+        }
+
+        // A conflicting upper-half route must survive failed acquisition.
+        ip(&["-6", "route", "add", "8000::/1", "dev", "fixture0"]).unwrap();
+        let device = fixture_device();
+        let name = device.tun_name().unwrap();
+        assert!(install_ipv6(&name, "fixture0").is_err());
+        drop(device);
+        let routes = ip(&["-6", "route", "show", "table", "main"]).unwrap();
+        assert!(routes.contains("8000::/1 dev fixture0"));
+        assert!(!routes.contains(&name));
+        assert!(!routes.contains("::/1 dev silvroute"));
     }
 
     #[test]

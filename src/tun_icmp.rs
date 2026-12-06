@@ -1,6 +1,7 @@
 //! Local ICMP termination with the official smoltcp wire representations.
 //! Never turn arbitrary remote Echo Requests into successful local replies.
 
+use super::{IPV6_LOCAL as LOCAL_V6, IPV6_PEER as PEER_V6};
 use smoltcp::{
     phy::ChecksumCapabilities,
     wire::{
@@ -8,15 +9,13 @@ use smoltcp::{
         IpProtocol, Ipv4Packet, Ipv4Repr, Ipv6Packet, Ipv6Repr,
     },
 };
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::Ipv4Addr;
 
 #[path = "tun_icmp_direct.rs"]
 pub(super) mod direct;
 
 const LOCAL_V4: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 const PEER_V4: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
-const LOCAL_V6: Ipv6Addr = Ipv6Addr::new(0xfd7a, 0x51b2, 0x8c93, 0, 0, 0, 0, 1);
-const PEER_V6: Ipv6Addr = Ipv6Addr::new(0xfd7a, 0x51b2, 0x8c93, 0, 0, 0, 0, 2);
 
 #[derive(Clone, Copy)]
 pub(super) struct LocalEcho {
@@ -137,13 +136,11 @@ fn mtu_v4(bytes: &[u8], mtu: usize) -> Option<Vec<u8>> {
 fn can_report_v4(protocol: IpProtocol, payload: &[u8]) -> bool {
     match protocol {
         IpProtocol::Tcp | IpProtocol::Udp => transport_length_valid(protocol, payload),
-        IpProtocol::Icmp => {
-            Icmpv4Packet::new_checked(payload).is_ok_and(|packet| {
-                packet.msg_type() == Icmpv4Message::EchoRequest
-                    && packet.msg_code() == 0
-                    && packet.verify_checksum()
-            })
-        }
+        IpProtocol::Icmp => Icmpv4Packet::new_checked(payload).is_ok_and(|packet| {
+            packet.msg_type() == Icmpv4Message::EchoRequest
+                && packet.msg_code() == 0
+                && packet.verify_checksum()
+        }),
         _ => false,
     }
 }
@@ -185,13 +182,11 @@ fn mtu_v6(bytes: &[u8], mtu: usize) -> Option<Vec<u8>> {
         IpProtocol::Udp => {
             transport_length_valid(ip.next_header, payload) && payload[6..8] != [0, 0]
         }
-        IpProtocol::Icmpv6 => {
-            Icmpv6Packet::new_checked(payload).is_ok_and(|packet| {
-                packet.msg_type() == Icmpv6Message::EchoRequest
-                    && packet.msg_code() == 0
-                    && packet.verify_checksum(&ip.src_addr, &ip.dst_addr)
-            })
-        }
+        IpProtocol::Icmpv6 => Icmpv6Packet::new_checked(payload).is_ok_and(|packet| {
+            packet.msg_type() == Icmpv6Message::EchoRequest
+                && packet.msg_code() == 0
+                && packet.verify_checksum(&ip.src_addr, &ip.dst_addr)
+        }),
         _ => false,
     };
     if !valid {
