@@ -244,6 +244,62 @@ def verify(response, name, qtype, ident, source, rcode):
         raise AssertionError(f"Wrong resolver answer for {name}: {address}")
 
 
+def probe_dns_tcp(stream, ident):
+    # RD=0 is rejected locally with NOTIMP. No upstream resolver traffic is
+    # needed to prove that a persistent TCP connection owns an admission slot.
+    packet = bytearray(query_packet("admission.invalid", 1, ident))
+    packet[2] &= ~1
+    stream.sendall(struct.pack("!H", len(packet)) + packet)
+    length = struct.unpack("!H", read_exact(stream, 2))[0]
+    response = read_exact(stream, length)
+    got_id, flags, _, answers, _, _ = struct.unpack_from("!6H", response)
+    if got_id != ident or not flags & 0x8000 or flags & 15 != 4 or answers:
+        raise AssertionError("Unexpected local TCP admission probe response")
+
+
+def check_dns_transport_isolation(port, direct, remote):
+    # Functional capacity regression, not a throughput benchmark. Fill the
+    # TCP reservation using acknowledged idle connections, then exercise UDP.
+    with ExitStack() as peers:
+        streams = []
+        for index in range(64):
+            stream = peers.enter_context(socket.create_connection(("127.0.0.1", port), timeout=3))
+            probe_dns_tcp(stream, 1000 + index)
+            streams.append(stream)
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as extra:
+            try:
+                probe_dns_tcp(extra, 2000)
+            except ConnectionError:
+                pass
+            else:
+                raise AssertionError("DNS TCP admitted a connection beyond its limit")
+
+        for index, (name, source, selected, forbidden) in enumerate((
+            ("admission.direct.invalid", "direct", direct, remote),
+            ("admission.proxy.invalid", "remote", remote, direct),
+        )):
+            response = request(port, name, 1, "udp", 2100 + index, timeout=5)
+            verify(response, name, 1, 2100 + index, source, 0)
+            if not selected.count(name, 1) or forbidden.count(name, 1):
+                raise AssertionError("DNS UDP lost source isolation under TCP saturation")
+
+        # Release one persistent connection. A fresh TCP probe must succeed
+        # once the relay observes EOF and returns the permit.
+        streams.pop().close()
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=2) as stream:
+                    probe_dns_tcp(stream, 2200)
+                break
+            except ConnectionError:
+                if time.monotonic() >= deadline:
+                    raise AssertionError("DNS TCP permit not released after EOF")
+                time.sleep(0.05)
+    return {"tcp_capacity": 64, "udp_direct": "passed", "udp_proxy": "passed",
+            "tcp_overflow": "rejected", "tcp_recovery": "passed"}
+
+
 def varint(value):
     result = bytearray()
     while value >= 128:
@@ -545,6 +601,7 @@ def run(executable, server_executable, output):
     stopped = []
     rejected = []
     auth_cases = []
+    transport_isolation = None
     with tempfile.TemporaryDirectory(prefix="silvroute-dns-") as directory, ExitStack() as stack:
         folder = Path(directory)
         binary = folder / executable.name
@@ -592,6 +649,8 @@ def run(executable, server_executable, output):
                 wait_listener(client, ports[0], credentials)
                 if server.poll() is not None:
                     raise RuntimeError("ssserver exited")
+                if scenario == "both":
+                    transport_isolation = check_dns_transport_isolation(ports[2], direct, remote)
                 cases = [
                     ("ok", "direct", "direct", 1, "udp", 0),
                     ("ok", "proxy", "remote", 28, "tcp", 0),
@@ -681,6 +740,13 @@ def run(executable, server_executable, output):
                         stopped.append({"protocol": protocol, "name": proxy_name})
                     if client.poll() is not None:
                         raise RuntimeError("Client exited during server-stop isolation")
+        if transport_isolation is None:
+            raise AssertionError("DNS transport isolation regression did not run")
+        for name, forbidden in (("admission.direct.invalid", remote), ("admission.proxy.invalid", direct)):
+            if forbidden.observations(name) or server_dns.observations(name):
+                raise AssertionError(f"Late cross-source admission query: {name}")
+        if any(resolver.observations("admission.invalid") for resolver in resolvers.values()):
+            raise AssertionError("Local non-recursive DNS probe reached upstream")
         # All clients are stopped. Recheck the independently counted sources
         # for late requests, including ordinary server hostname resolution.
         for row in results:
@@ -700,6 +766,7 @@ def run(executable, server_executable, output):
         "cases": results, "named_forwarding": forwarding,
         "server_stop_negative_control": stopped,
         "local_authentication": auth_cases,
+        "dns_transport_isolation": transport_isolation,
         "cross_source_queries": 0, "status": "passed",
     }
     (output / "dns-source-validation.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

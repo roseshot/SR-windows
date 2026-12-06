@@ -45,7 +45,9 @@ intermediate commits, pull requests or development branches.
 - UDP uses immutable route pins for live association destinations. Each control
   connection owns a bounded destination cache; pressure never evicts a live pin.
   Closing the control stream cancels outstanding route resolution. DNS TCP
-  writes have a finite deadline. No TCP learner decisions for UDP or DNS relay. Official AEAD-2022 session and packet
+  writes have a finite deadline. TCP connection and UDP request admission
+  have independent reservations within the existing 128-slot DNS budget.
+  No TCP learner decisions for UDP or DNS relay. Official AEAD-2022 session and packet
   controls remain in the transport library.
 - Unknown network identity never authorizes learned Direct access. Models,
   DNS caches, UDP pins and observations are scoped to the active generation.

@@ -27,6 +27,11 @@ use tokio::{
 // client that stops reading must not permanently occupy a relay permit.
 const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+// Keep the existing total budget, but reserve capacity for both transports.
+// Idle persistent TCP clients cannot consume UDP query slots.
+const TCP_CONNECTION_LIMIT: usize = 64;
+const UDP_QUERY_LIMIT: usize = 64;
+
 async fn write_tcp_response<W: AsyncWrite + Unpin>(
     stream: &mut W,
     response: &[u8],
@@ -194,21 +199,32 @@ pub(crate) async fn bind(config: LocalConfig, outbound: Arc<Outbound>) -> io::Re
     });
     let tcp = TcpListener::bind(addr).await?;
     let udp = Arc::new(UdpSocket::bind(tcp.local_addr()?).await?);
-    let limit = Arc::new(Semaphore::new(128));
+    let tcp_limit = Arc::new(Semaphore::new(TCP_CONNECTION_LIMIT));
+    let udp_limit = Arc::new(Semaphore::new(UDP_QUERY_LIMIT));
     Ok(Box::pin(async move {
         let mut buffer = vec![0u8; 65535];
         loop {
             tokio::select! {
                 accepted = tcp.accept() => {
-                    let (stream, _) = accepted?;
-                    let Ok(permit) = limit.clone().try_acquire_owned() else { continue; };
+                    let (stream, _) = match accepted {
+                        Ok(connection) => connection,
+                        Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => continue,
+                        Err(error) => return Err(error),
+                    };
+                    let Ok(permit) = tcp_limit.clone().try_acquire_owned() else { continue; };
                     let relay = relay.clone();
                     drop(tokio::spawn(async move { let _permit = permit; let _ = relay.tcp(stream).await; }));
                 }
                 received = udp.recv_from(&mut buffer) => {
-                    let (length, peer) = received?;
+                    let (length, peer) = match received {
+                        Ok(packet) => packet,
+                        // A local UDP client may close its socket before the reply.
+                        // An ICMP port-unreachable notification is not a listener failure.
+                        Err(error) if matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionRefused) => continue,
+                        Err(error) => return Err(error),
+                    };
+                    let Ok(permit) = udp_limit.clone().try_acquire_owned() else { continue; };
                     let Ok(request) = Message::from_vec(&buffer[..length]) else { continue; };
-                    let Ok(permit) = limit.clone().try_acquire_owned() else { continue; };
                     let relay = relay.clone();
                     let socket = udp.clone();
                     drop(tokio::spawn(async move {

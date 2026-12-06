@@ -93,7 +93,10 @@ names under both defaults, A/AAAA, inbound TCP/UDP, NXDOMAIN, SERVFAIL and
 delayed answers are exercised. Each fixture returns a distinct reserved IP.
 The test checks response ID, question, type, answer and RCODE, requires at least
 one query at the selected source and zero at the other, and checks again for
-late requests after client shutdown. Same-source UDP/TCP retry is permitted.
+late requests after client shutdown. Same-source UDP/TCP retry is permitted. The functional admission regression
+fills the 64 TCP slots, rejects overflow, verifies both Direct and Proxy UDP
+queries retain source isolation, and confirms TCP capacity recovers after EOF.
+It runs with ordinary functional validation, not performance diagnostics.
 The test records 16 synthetic cases in dns-source-validation.json. This does not
 authenticate public DNS or cover real network interference, DNS candidate
 timeouts, or direct exploration; those remain separate validation items.
