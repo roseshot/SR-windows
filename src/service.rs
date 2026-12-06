@@ -39,12 +39,13 @@ impl Worker {
     pub fn start(
         config: Config,
         local_auth: crate::config::LocalAuth,
-        ecs: crate::dns_engine::DnsEcs,
+        dns: crate::dns::Settings,
         policy: crate::routing::Policy,
         system_proxy_port: Option<u16>,
         tun: crate::tun_ingress::Settings,
     ) -> Result<Self, String> {
         local_auth.validate()?;
+        dns.ecs()?;
         tun.validate(system_proxy_port.is_some())?;
         #[cfg(not(windows))]
         if system_proxy_port.is_some() {
@@ -139,7 +140,7 @@ impl Worker {
                                 _ = &mut cancellation => return Ok(GenerationExit::Stop),
                                 result = tokio::time::timeout(
                                     Duration::from_secs(15),
-                                    crate::generation::Generation::bind(&mut generation_config, router, ecs, auth, &tun),
+                                    crate::generation::Generation::bind(&mut generation_config, router, &dns, auth, &tun),
                                 ) => match result {
                                     Ok(Ok(server)) => server,
                                     Ok(Err(error)) => return Err(format!("Unable to start local ingress: {error}")),

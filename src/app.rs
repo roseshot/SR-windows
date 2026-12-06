@@ -201,7 +201,7 @@ impl App {
                 Worker::start(
                     config,
                     self.proxies.local_auth.clone(),
-                    self.proxies.dns.ecs()?,
+                    self.proxies.dns.clone(),
                     self.proxies.routing.clone(),
                     port,
                     self.proxies.tun.clone(),
@@ -506,7 +506,7 @@ impl App {
                 match staged.validate() {
                     Ok(()) => {
                         self.proxies = staged;
-                        self.changed("DNS relay setting updated.");
+                        self.changed("Loopback DNS listener setting updated.");
                     }
                     Err(error) => self.notice = error,
                 }
@@ -949,14 +949,15 @@ impl App {
         .spacing(8);
 
         let dns_controls = column![
-            text("DNS relay").size(22),
+            text("Loopback DNS listener").size(22),
             button(if self.proxies.dns.enabled {
-                "Disable DNS relay"
+                "Disable loopback DNS"
             } else {
-                "Enable DNS relay"
+                "Enable loopback DNS"
             })
             .on_press_maybe(editable.then_some(Message::DnsEnabled(!self.proxies.dns.enabled))),
             text(format!("Loopback port: {}", self.proxies.dns.port)),
+            text("TUN always intercepts captured TCP/UDP port 53 using the same DNS policy.").size(13),
             text("Direct DNS EDNS Client Subnet"),
             text_input("Default (no ECS override)", &self.direct_ecs)
                 .on_input_maybe(editable.then_some(Message::DirectEcs)),

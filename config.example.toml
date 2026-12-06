@@ -30,6 +30,8 @@ mtu = 1500
 outbound_interface = ""
 
 [dns]
+# Enables only the optional loopback TCP/UDP DNS listener.
+# Captured TUN port 53 always uses these resolver settings.
 enabled = false
 port = 1053
 direct = "223.5.5.5:53"

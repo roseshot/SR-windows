@@ -302,8 +302,13 @@ Enable `[tun]` in config.toml or in the desktop TUN controls while the worker
 is stopped. The virtual interface is owned by the same generation as HTTP,
 SOCKS5 and DNS. TCP and UDP IP flows enter the native routing engine and
 unmodified official Shadowsocks transport directly, without an internal
-SOCKS hop or a second policy engine. When the DNS relay is enabled, captured
-TCP/UDP port 53 queries use that same relay, ECS and provenance state.
+SOCKS hop or a second policy engine. Captured TCP/UDP port 53 queries always
+use the generation's DNS relay, configured Direct/Proxy resolvers, ECS and
+provenance state, even when the separate loopback DNS listener is disabled.
+The original packet's destination is retained as the response source; it
+does not select an arbitrary upstream resolver. The loopback listener toggle
+only controls binding of its local TCP/UDP port. Other DNS transports (such
+as DoH or DoT) remain ordinary routed traffic.
 
 Set `outbound_interface` to the actual physical egress interface (not the
 TUN interface). Administrator/root privileges are required. Windows requires

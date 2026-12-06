@@ -1,4 +1,4 @@
-//! Loopback DNS relay: select one source, validate the transaction, never cross egress.
+//! Shared DNS relay: select one source, validate the transaction, never cross egress.
 use super::{
     candidates::{correlated_response, dns_query, lookup_local_message},
     stream_query,
@@ -9,18 +9,15 @@ use hickory_resolver::proto::{
     rr::{DNSClass, RecordType},
 };
 use shadowsocks::{config::ServerAddr, relay::Address};
-use shadowsocks_service::{
-    config::LocalConfig,
-    local::{
-        dns::NameServerAddr,
-        net::{AutoProxyClientStream, UdpAssociationManager, UdpInboundWrite},
-    },
+use shadowsocks_service::local::net::{
+    AutoProxyClientStream, UdpAssociationManager, UdpInboundWrite,
 };
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, UdpSocket},
     sync::mpsc,
+    task::JoinSet,
 };
 
 // DNS-over-TCP uses the protocol's 16-bit length prefix. Let socket
@@ -49,6 +46,18 @@ impl UdpInboundWrite for Reply {
     }
 }
 impl Relay {
+    pub(crate) fn new(
+        outbound: Arc<Outbound>,
+        direct: SocketAddr,
+        remote: SocketAddr,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            outbound,
+            direct,
+            remote: Address::SocketAddress(remote),
+        })
+    }
+
     fn proxy(&self, query: &Query) -> bool {
         let host = query.name().to_ascii();
         if self.outbound.proxy.servers().any(|server| matches!(server.server_config().addr(), ServerAddr::DomainName(name, _) if name.trim_end_matches('.').eq_ignore_ascii_case(host.trim_end_matches('.')))) {
@@ -199,30 +208,14 @@ impl Relay {
         }
     }
 }
-pub(crate) async fn bind(
-    config: LocalConfig,
-    outbound: Arc<Outbound>,
-) -> io::Result<(ListenerRun, Arc<Relay>)> {
-    let (
-        Some(ServerAddr::SocketAddr(addr)),
-        Some(NameServerAddr::SocketAddr(direct)),
-        Some(remote),
-    ) = (config.addr, config.local_dns_addr, config.remote_dns_addr)
-    else {
-        return Err(io::Error::other("Invalid native DNS listener"));
-    };
+pub(crate) async fn bind(addr: SocketAddr, relay: Arc<Relay>) -> io::Result<ListenerRun> {
     if !addr.ip().is_loopback() {
         return Err(io::Error::other("DNS listener must be loopback"));
     }
-    let relay = Arc::new(Relay {
-        outbound,
-        direct,
-        remote,
-    });
     let tcp = TcpListener::bind(addr).await?;
     let udp = Arc::new(UdpSocket::bind(tcp.local_addr()?).await?);
-    let shared = relay.clone();
     let run: ListenerRun = Box::pin(async move {
+        let mut tasks = JoinSet::new();
         let mut buffer = vec![0u8; 65535];
         loop {
             tokio::select! {
@@ -233,7 +226,7 @@ pub(crate) async fn bind(
                         Err(error) => return Err(error),
                     };
                     let relay = relay.clone();
-                    drop(tokio::spawn(async move { let _ = relay.tcp(stream).await; }));
+                    tasks.spawn(async move { let _ = relay.tcp(stream).await; });
                 }
                 received = udp.recv_from(&mut buffer) => {
                     let (length, peer) = match received {
@@ -246,16 +239,17 @@ pub(crate) async fn bind(
                     let bytes = buffer[..length].to_vec();
                     let relay = relay.clone();
                     let socket = udp.clone();
-                    drop(tokio::spawn(async move {
+                    tasks.spawn(async move {
                         if let Ok(response) = relay.udp(&bytes, 65507).await {
                             let _ = socket.send_to(&response, peer).await;
                         }
-                    }));
+                    });
                 }
+                _ = tasks.join_next(), if !tasks.is_empty() => {}
             }
         }
     });
-    Ok((run, shared))
+    Ok(run)
 }
 
 #[cfg(test)]

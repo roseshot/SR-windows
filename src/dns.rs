@@ -1,12 +1,11 @@
-//! Configure the native loopback DNS relay without changing system DNS.
+//! Configure generation-owned DNS without changing system DNS.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 
 use crate::dns_engine::DnsEcs;
 use serde::{Deserialize, Serialize};
-use shadowsocks::config::Mode;
 use shadowsocks_service::{
-    config::{Config, DnsConfig, LocalConfig, LocalInstanceConfig, ProtocolType},
+    config::{Config, DnsConfig},
     local::dns::NameServerAddr,
 };
 
@@ -66,22 +65,8 @@ impl Settings {
         // One configured direct resolver for named connections, bootstrap and DNS relay.
         // The listener toggle does not select a different resolver.
         config.dns = DnsConfig::LocalDns(NameServerAddr::SocketAddr(self.direct));
-        if !self.enabled {
-            return Ok(());
-        }
-        let mut listener = LocalConfig::new_with_addr(
-            SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)).into(),
-            ProtocolType::Dns,
-        );
-        listener.mode = Mode::TcpAndUdp;
-        listener.local_dns_addr = Some(NameServerAddr::SocketAddr(self.direct));
-        listener.remote_dns_addr = Some(self.remote.into());
-        config
-            .local
-            .push(LocalInstanceConfig::with_local_config(listener));
-        config
-            .check_integrity()
-            .map_err(|_| "Invalid DNS relay configuration.".into())
+        // The native generation binds the optional loopback frontend itself.
+        Ok(())
     }
 }
 
@@ -118,6 +103,21 @@ mod tests {
         settings.proxy_ecs.clear();
         settings.direct_ecs = "192.0.2.1".into();
         assert!(settings.validate(1080, 1081).is_err());
+    }
+
+    #[test]
+    fn loopback_toggle_does_not_add_an_official_dns_listener() {
+        let mut config = Config::new(ConfigType::Local);
+        let settings = Settings {
+            enabled: true,
+            ..Settings::default()
+        };
+        settings.apply(&mut config, 1080, 1081).unwrap();
+        assert!(config.local.is_empty());
+        assert!(matches!(
+            config.dns,
+            DnsConfig::LocalDns(NameServerAddr::SocketAddr(address)) if address == settings.direct
+        ));
     }
 
     #[test]

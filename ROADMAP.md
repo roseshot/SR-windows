@@ -68,8 +68,10 @@ intermediate commits, pull requests or development branches.
   DNS caches, UDP pins and observations are scoped to the active generation.
   Retain Windows system proxy lease continuity and rollback on errors.
 - Native TUN ingress is opt-in, sharing the same routing engine, DNS relay and
-  transport as SOCKS5/HTTP. The IP stack terminates TCP/UDP only; it does not
-  own policy. Explicit physical-interface binding protects egress from capture.
+  transport as SOCKS5/HTTP. Captured TCP/UDP port 53 always uses the shared
+  generation DNS relay, independently of loopback DNS listener enablement;
+  its selected upstream is never the arbitrary captured destination. The IP
+  stack terminates TCP/UDP only; it does not own policy. Explicit physical-interface binding protects egress from capture.
   Normalize IPv4-mapped UDP responses before matching the pinned IPv4 flow;
   reject unrelated sources and responses from the other egress.
   Initial TUN scope is manual system routes with an IPv4 interface; automatic

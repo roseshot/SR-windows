@@ -98,7 +98,7 @@ pub(crate) struct Ingress {
 pub(crate) use plane::bind;
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-pub(crate) fn bind(_: &Settings, _: Arc<Outbound>, _: Option<Arc<Relay>>) -> io::Result<Ingress> {
+pub(crate) fn bind(_: &Settings, _: Arc<Outbound>, _: Arc<Relay>) -> io::Result<Ingress> {
     Err(io::Error::other(
         "TUN ingress is unavailable on this platform",
     ))
@@ -137,7 +137,7 @@ mod plane {
     pub(crate) fn bind(
         settings: &Settings,
         outbound: Arc<Outbound>,
-        dns: Option<Arc<Relay>>,
+        dns: Arc<Relay>,
     ) -> io::Result<Ingress> {
         settings.validate(false).map_err(io::Error::other)?;
         let egress = interface_index(settings.outbound_interface.trim())?;
@@ -267,14 +267,10 @@ mod plane {
         }
     }
 
-    fn dns_destination(target: SocketAddr, dns: Option<&Arc<Relay>>) -> Option<Arc<Relay>> {
-        dns.filter(|_| target.port() == 53).cloned()
-    }
-
     async fn tcp_flows(
         mut tcp: TcpListener,
         outbound: Arc<Outbound>,
-        dns: Option<Arc<Relay>>,
+        dns: Arc<Relay>,
     ) -> io::Result<()> {
         let mut tasks = JoinSet::new();
         loop {
@@ -284,9 +280,9 @@ mod plane {
                         return Err(io::Error::other("TUN TCP listener closed"));
                     };
                     let outbound = outbound.clone();
-                    let relay = dns_destination(destination, dns.as_ref());
+                    let relay = dns.clone();
                     tasks.spawn(async move {
-                        if let Some(relay) = relay {
+                        if destination.port() == 53 {
                             let _ = relay.tcp(stream).await;
                         } else if let Ok(tunnel) =
                             Tunnel::connect(&outbound, Address::SocketAddress(destination)).await
@@ -344,7 +340,7 @@ mod plane {
     async fn udp_flows(
         udp: UdpSocket,
         outbound: Arc<Outbound>,
-        dns: Option<Arc<Relay>>,
+        dns: Arc<Relay>,
         mtu: u16,
     ) -> io::Result<()> {
         let (mut input, output) = udp.split();
@@ -387,7 +383,8 @@ mod plane {
                     let Some((payload, peer, destination)) = packet else {
                         return Err(io::Error::other("TUN UDP listener closed"));
                     };
-                    if let Some(relay) = dns_destination(destination, dns.as_ref()) {
+                    if destination.port() == 53 {
+                        let relay = dns.clone();
                         let output = output.clone();
                         tasks.spawn(async move {
                             if let Ok(response) = relay.udp(&payload, dns_limit).await {
@@ -493,7 +490,9 @@ mod plane {
                 .await
                 .unwrap();
             let (mut stack, _, udp, _) = StackBuilder::default().enable_udp(true).build().unwrap();
-            let worker = tokio::spawn(udp_flows(udp.unwrap(), outbound, None, 1500));
+            let dns = crate::dns::Settings::default();
+            let relay = Relay::new(outbound.clone(), dns.direct, dns.remote);
+            let worker = tokio::spawn(udp_flows(udp.unwrap(), outbound, relay, 1500));
             let payload = b"routed-tun-udp";
             let mut datagram = vec![0x12, 0x34];
             datagram.extend_from_slice(&destination.port().to_be_bytes());
@@ -521,6 +520,92 @@ mod plane {
             assert!(reply.ends_with(payload));
             worker.abort();
             let _ = worker.await;
+        }
+
+        #[tokio::test]
+        async fn captured_dns_uses_shared_relay_without_loopback_listener() {
+            use crate::config::{Profile, Secret, fixture_secret};
+            use crate::dns_engine::{candidates::dns_query, stream_query};
+            use crate::routing::{DefaultRoute, Policy};
+            use hickory_resolver::proto::{
+                op::{Message, Query, ResponseCode},
+                rr::{DNSClass, Name, RecordType},
+            };
+
+            let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let dns = crate::dns::Settings {
+                enabled: false,
+                direct: upstream.local_addr().unwrap(),
+                ..Default::default()
+            };
+            let profile = Profile {
+                address: "127.0.0.1:8388".into(),
+                password: Secret(fixture_secret()),
+                ..Profile::default()
+            };
+            let mut config = profile.build().unwrap();
+            dns.apply(&mut config, 1080, 1081).unwrap();
+            let policy = Policy {
+                enabled: true,
+                default: DefaultRoute::Direct,
+                ..Policy::default()
+            };
+            let (mut config, _acl) = crate::routing::configure(config, &policy).unwrap();
+            let outbound = Outbound::new(&mut config, None, dns.ecs().unwrap())
+                .await
+                .unwrap();
+            let relay = Relay::new(outbound.clone(), dns.direct, dns.remote);
+            let fixture = tokio::spawn(async move {
+                let mut buffer = [0; 512];
+                for _ in 0..2 {
+                    let (n, peer) = upstream.recv_from(&mut buffer).await.unwrap();
+                    let request = Message::from_vec(&buffer[..n]).unwrap();
+                    assert_eq!(request.queries[0].name().to_ascii(), "captured.invalid.");
+                    let mut answer = Message::response(request.id, request.op_code);
+                    answer.add_query(request.queries[0].clone());
+                    answer.metadata.response_code = ResponseCode::NXDomain;
+                    upstream
+                        .send_to(&answer.to_vec().unwrap(), peer)
+                        .await
+                        .unwrap();
+                }
+            });
+
+            let mut query = Query::new();
+            query.set_name(Name::from_ascii("captured.invalid.").unwrap());
+            query.set_query_class(DNSClass::IN);
+            query.set_query_type(RecordType::A);
+            let request = dns_query(&query, None);
+            let payload = request.to_vec().unwrap();
+            let mut datagram = vec![0x12, 0x34, 0, 53];
+            datagram.extend_from_slice(&(8 + payload.len() as u16).to_be_bytes());
+            datagram.extend_from_slice(&[0, 0]);
+            datagram.extend_from_slice(&payload);
+            let (mut stack, _, udp, _) = StackBuilder::default().enable_udp(true).build().unwrap();
+            let mut tasks = JoinSet::new();
+            tasks.spawn(udp_flows(udp.unwrap(), outbound, relay.clone(), 1500));
+            let (mut client, server) = tokio::io::duplex(4096);
+            tasks.spawn(async move { relay.tcp(server).await });
+
+            // The packet names a different DNS destination; its original
+            // source/port must be restored on reply, not used as the resolver.
+            stack.send(packet(17, &datagram)).await.unwrap();
+            time::timeout(std::time::Duration::from_secs(5), async {
+                let reply = stack.next().await.unwrap().unwrap();
+                assert_eq!(&reply[12..16], &[192, 0, 2, 1]);
+                assert_eq!(&reply[16..20], &[198, 18, 0, 1]);
+                assert_eq!(&reply[20..24], &[0, 53, 0x12, 0x34]);
+                let response = Message::from_vec(&reply[28..]).unwrap();
+                assert_eq!(response.id, request.id);
+                assert_eq!(response.metadata.response_code, ResponseCode::NXDomain);
+                let response = stream_query(&mut client, &request).await.unwrap();
+                assert_eq!(response.id, request.id);
+                assert_eq!(response.metadata.response_code, ResponseCode::NXDomain);
+                fixture.await.unwrap();
+            })
+            .await
+            .unwrap();
+            tasks.shutdown().await;
         }
 
         #[tokio::test]
