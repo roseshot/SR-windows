@@ -159,8 +159,10 @@ jobs:
           ./scripts/measure-client-baseline.ps1 -Executable target/x86_64-pc-windows-msvc/release/sr-windows.exe
       - name: Test release archive integrity checker
         run: python scripts/test_release_packages.py
+      - name: Test named feedback pacing and release evidence
+        run: python scripts/test_named_feedback.py
       - name: Check Python memory workload syntax
-        run: python -m py_compile scripts/memory_fixture.py scripts/measure-client-workload.py scripts/measure-proxy-workload.py scripts/generate-geosite-fixture.py scripts/validate-dns-sources.py scripts/measure-ml-feedback.py scripts/measure-throughput.py scripts/verify-release-evidence.py
+        run: python -m py_compile scripts/memory_fixture.py scripts/measure-client-workload.py scripts/measure-proxy-workload.py scripts/generate-geosite-fixture.py scripts/validate-dns-sources.py scripts/measure-ml-feedback.py scripts/named_feedback.py scripts/measure-throughput.py scripts/verify-release-evidence.py
       - name: Sample concurrent local direct TCP traffic
         if: ${{ github.event_name == 'push' || inputs.memory_baseline == true || inputs.release_gate == true }}
         run: python scripts/measure-client-workload.py --executable target/x86_64-pc-windows-msvc/release/sr-windows.exe

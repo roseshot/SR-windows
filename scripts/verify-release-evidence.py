@@ -7,6 +7,8 @@ import json
 import math
 from pathlib import Path
 
+from named_feedback import validate_feedback
+
 BUDGET = 32_000_000
 PHASES = (
     "release-idle",
@@ -86,16 +88,7 @@ def validate(root, commit):
                 and report["geosite_selected_rules"] == (20000 if combined else 0)
                 and report["geoip_cn_cidrs"] == (10000 if combined else 0),
                 f"Incorrect feature combination: {phase}")
-    feedback = load(root / "release-ml-named-feedback-workload.json")
-    require(feedback["warmup_unique_names"] == 2304
-            and feedback["completed_unique_names"] == 2304 + feedback["sampled_named_tunnels"]
-            and feedback["sampled_named_tunnels"] >= 8 and feedback["concurrent_workers"] == 8
-            and feedback["remote_unique_names"] >= feedback["completed_unique_names"]
-            and feedback["direct_dns_queries"] == 0
-            and feedback["adaptive_enabled"] is True and feedback["exploration_configured"] is True
-            and feedback["server_stop_negative_control"] == "passed"
-            and feedback["system_proxy_enabled"] is False,
-            "Missing verified named feedback workload")
+    validate_feedback(load(root / "release-ml-named-feedback-workload.json"))
     dns = load(root / "dns-source-validation.json")
     require(dns["status"] == "passed" and dns["cross_source_queries"] == 0 and len(dns["cases"]) == 16,
             "Missing exclusive DNS validation")

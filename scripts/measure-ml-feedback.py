@@ -22,11 +22,10 @@ import tempfile
 import threading
 import time
 
-from memory_fixture import Echo, EchoServer, PAYLOAD, connect_socks, exchange, reserve_ports, stop_process, wait_ready
+from memory_fixture import Echo, EchoServer, connect_socks, exchange, negotiate_socks, reserve_ports, stop_process, wait_ready
+from named_feedback import ConnectionPacer, MAX_TUNNELS, STARTS_PER_SECOND, WARMUP_NAMES, WORKERS, validate_feedback
 
 PHASE = "release-ml-named-feedback"
-WARMUP_NAMES = 2304
-WORKERS = 8
 SUFFIX = ".sr-ci.example.com"
 
 
@@ -81,7 +80,8 @@ def resolver(stack, answer):
     return serve(stack, server)
 
 
-def tunnel(socks, target, index):
+def tunnel(socks, target, index, pacer):
+    pacer.admit()
     name = f"n{index}{SUFFIX}"
     with connect_socks(socks, target, host=name) as stream:
         exchange(stream)
@@ -150,8 +150,9 @@ method = "aes-256-gcm"
         stack.callback(stop_process, client)
         wait_ready(client, socks, target)
         completed = set()
+        pacer = ConnectionPacer()
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            completed.update(pool.map(lambda index: tunnel(socks, target, index), range(WARMUP_NAMES)))
+            completed.update(pool.map(lambda index: tunnel(socks, target, index, pacer), range(WARMUP_NAMES)))
             if len(completed) != WARMUP_NAMES:
                 raise AssertionError("Warmup tunnels missing")
             indices = itertools.count(WARMUP_NAMES)
@@ -160,8 +161,7 @@ method = "aes-256-gcm"
             def traffic():
                 names = []
                 while not stop.is_set():
-                    names.append(tunnel(socks, target, next(indices)))
-                    stop.wait(0.05)
+                    names.append(tunnel(socks, target, next(indices), pacer))
                 return names
 
             jobs = [pool.submit(traffic) for _ in range(WORKERS)]
@@ -184,13 +184,16 @@ method = "aes-256-gcm"
         # Server-stop control: a new numeric tunnel must no longer echo.
         # Payload corruption is an assertion failure, not acceptable evidence.
         stop_process(server)
-        try:
-            with connect_socks(socks, target) as stream:
+        # A local TCP connection must still succeed; local port exhaustion
+        # or a missing SOCKS listener is not proof of server dependency.
+        with socket.create_connection(("127.0.0.1", socks), timeout=5) as stream:
+            try:
+                negotiate_socks(stream, target)
                 exchange(stream)
-        except OSError:
-            pass
-        else:
-            raise AssertionError("Traffic succeeded after ssserver stopped")
+            except OSError:
+                pass
+            else:
+                raise AssertionError("Traffic succeeded after ssserver stopped")
         if client.poll() is not None:
             raise RuntimeError("Client exited during negative control")
         time.sleep(0.5)
@@ -202,7 +205,12 @@ method = "aes-256-gcm"
                 "warmup_unique_names": WARMUP_NAMES,
                 "completed_unique_names": len(completed),
                 "sampled_named_tunnels": sum(map(len, sampled)),
+                "sampled_tunnels_per_worker": list(map(len, sampled)),
                 "concurrent_workers": WORKERS,
+                "admitted_tunnels": pacer.issued,
+                "connection_budget": MAX_TUNNELS,
+                "start_rate_limit_per_second": STARTS_PER_SECOND,
+                "admission_span_seconds": pacer.span_seconds,
                 "remote_unique_names": len(remote.names),
                 "direct_dns_queries": direct.queries,
                 "adaptive_enabled": True,
@@ -212,6 +220,7 @@ method = "aes-256-gcm"
                 "system_proxy_enabled": False,
                 "scope": "real release process, named bidirectional feedback; no internal occupancy assertion",
             }
+        validate_feedback(report)
         (output / f"{PHASE}-workload.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, indent=2))
 

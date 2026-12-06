@@ -253,12 +253,22 @@ remain unmeasured. No Actions artifacts are created.
 The named-feedback phase warms up with 2,304 unique SOCKS domain targets
 under the reserved example.com suffix, then eight workers continue creating
 new names during the standard 10-second warmup and 30-second sampling
-window. The standalone AEAD server uses its explicitly configured loopback
+window. A single no-burst admission limiter covers warmup and sampling at
+16 new tunnels per second, with a hard 4,096-tunnel budget (exhaustion fails
+the workload). This allows roughly 144 seconds of warmup, within the
+30-minute learner history TTL, and avoids unbounded short-connection churn
+across the three TCP legs. The limit is on fixture admissions, not an OS
+port-allocation guarantee; Windows CI must verify it. The standalone AEAD
+server uses its explicitly configured loopback
 UDP DNS fixture, built with the upstream hickory-dns feature. The client
 Direct DNS endpoint is a separate counted negative resolver. Every
 completed tunnel verifies bidirectional bytes and closes before counting.
 Every completed name must be observed at the server resolver, with zero
-Direct DNS requests. Stopping the server must prevent a fresh numeric tunnel.
+Direct DNS requests. Stopping the server must prevent a fresh numeric tunnel,
+while a new TCP connection to the client SOCKS listener must still succeed.
+Local connection allocation errors cannot satisfy the server-stop control.
+The evidence checker requires eight nonempty worker counts, their exact sum,
+the admission count, connection cap, rate and minimum admission span.
 The entire release GUI/core client process is sampled; echo server, resolvers
 and ssserver are excluded. A payload mismatch cannot satisfy the negative
 control.
@@ -270,6 +280,11 @@ that the runner's network snapshot enabled learning. The optimized separate
 learner benchmark proves 2,048-entry capacity; neither measurement proves
 simultaneous full model occupancy with all resources or real-network learning
 quality. The eighth controlled phase is required by the evidence checker.
+Deterministic regressions cover concurrent admissions, idle burst prevention,
+budget exhaustion and malformed workload evidence. Baseline ac170d8 failed
+this workload with WinError 10048 during local TCP connect; the sampled
+named phase peak was 10,891,264 private bytes, but its workload evidence
+was incomplete. The paced workload requires a new successful Windows run.
 No new client runtime instrumentation or Actions Artifact is used.
 The previous reset commit failed Windows formatting only; the exact geoip.rs
 rustfmt difference was corrected in this change. New workload and reset

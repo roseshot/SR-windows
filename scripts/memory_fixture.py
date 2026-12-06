@@ -45,32 +45,37 @@ def reserve_ports(count):
             stream.close()
 
 
+def negotiate_socks(stream, target, host=None):
+    """Negotiate CONNECT on an already established local SOCKS connection."""
+    stream.sendall(bytes([5, 1, 0]))
+    if read_exact(stream, 2) != bytes([5, 0]):
+        raise ConnectionError("SOCKS authentication negotiation failed")
+    if host is None:
+        destination = bytes([1, 127, 0, 0, 1])
+    else:
+        encoded = host.encode("ascii")
+        if not 1 <= len(encoded) <= 253:
+            raise ValueError("Invalid fixture hostname")
+        destination = bytes([3, len(encoded)]) + encoded
+    stream.sendall(bytes([5, 1, 0]) + destination + struct.pack("!H", target))
+    version, status, reserved, address_type = read_exact(stream, 4)
+    if (version, status, reserved) != (5, 0, 0):
+        raise ConnectionError("SOCKS CONNECT failed")
+    if address_type == 1:
+        read_exact(stream, 4)
+    elif address_type == 4:
+        read_exact(stream, 16)
+    elif address_type == 3:
+        read_exact(stream, read_exact(stream, 1)[0])
+    else:
+        raise ConnectionError("Unknown SOCKS address type")
+    read_exact(stream, 2)
+
+
 def connect_socks(socks, target, host=None):
     stream = socket.create_connection(("127.0.0.1", socks), timeout=5)
     try:
-        stream.sendall(bytes([5, 1, 0]))
-        if read_exact(stream, 2) != bytes([5, 0]):
-            raise ConnectionError("SOCKS authentication negotiation failed")
-        if host is None:
-            destination = bytes([1, 127, 0, 0, 1])
-        else:
-            encoded = host.encode("ascii")
-            if not 1 <= len(encoded) <= 253:
-                raise ValueError("Invalid fixture hostname")
-            destination = bytes([3, len(encoded)]) + encoded
-        stream.sendall(bytes([5, 1, 0]) + destination + struct.pack("!H", target))
-        version, status, reserved, address_type = read_exact(stream, 4)
-        if (version, status, reserved) != (5, 0, 0):
-            raise ConnectionError("SOCKS CONNECT failed")
-        if address_type == 1:
-            read_exact(stream, 4)
-        elif address_type == 4:
-            read_exact(stream, 16)
-        elif address_type == 3:
-            read_exact(stream, read_exact(stream, 1)[0])
-        else:
-            raise ConnectionError("Unknown SOCKS address type")
-        read_exact(stream, 2)
+        negotiate_socks(stream, target, host)
         return stream
     except BaseException:
         stream.close()
